@@ -269,6 +269,13 @@ class ControlPanelWindow(QWidget):
         sub_row.addWidget(self.floating_subtitles_checkbox, 1)
         sub_row.addWidget(self.reset_subtitles_btn)
         opt_layout.addLayout(sub_row)
+
+        self.auto_gender_checkbox = QCheckBox("Auto-Match Speaker Voice (Male / Female)")
+        self.auto_gender_checkbox.setObjectName("ModeSwitch")
+        self.auto_gender_checkbox.setChecked(True)
+        self.auto_gender_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auto_gender_checkbox.toggled.connect(self._emit_selection_changed)
+        opt_layout.addWidget(self.auto_gender_checkbox)
         layout.addWidget(opt_card)
 
         # 4. Giant Primary Action Button
@@ -783,6 +790,7 @@ class ControlPanelWindow(QWidget):
             self.youtube_prebuffer_checkbox.setChecked(bool(config.youtube_prebuffer_mode))
             self.youtube_url_input.setText(config.last_youtube_url or "")
             self.floating_subtitles_checkbox.setChecked(bool(config.show_floating_subtitles))
+            self.auto_gender_checkbox.setChecked(bool(config.auto_gender_match))
             self._sync_youtube_controls_visibility()
 
             self._refresh_detail_labels()
@@ -926,6 +934,23 @@ class ControlPanelWindow(QWidget):
                 self.youtube_url_input.setText(text)
                 self._emit_selection_changed()
 
+    def selected_auto_gender_match(self) -> bool:
+        return bool(self.auto_gender_checkbox.isChecked())
+
+    def select_voice_silently(self, voice_id: str) -> None:
+        """Programmatically select a voice in the dropdown (e.g. auto-gender) without manual trigger."""
+        self._updating_combos = True
+        try:
+            idx = self.voice_combo.findData(voice_id)
+            if idx >= 0:
+                self.voice_combo.setCurrentIndex(idx)
+                if self._direction == "es_to_en":
+                    self._saved_en_voice = voice_id
+                else:
+                    self._saved_es_voice = voice_id
+        finally:
+            self._updating_combos = False
+
     def selected_floating_subtitles(self) -> bool:
         return bool(self.floating_subtitles_checkbox.isChecked())
 
@@ -967,7 +992,9 @@ class ControlPanelWindow(QWidget):
         self.sink_combo.setEnabled(controls_enabled)
         self.whisper_combo.setEnabled(controls_enabled and not yt_on)
         self.translator_combo.setEnabled(controls_enabled)
-        self.voice_combo.setEnabled(controls_enabled)
+        # Keep voice selector & auto-gender toggle LIVE even while ACTIVE (red STOP button)!
+        self.voice_combo.setEnabled(status != SessionStatus.PREPARING)
+        self.auto_gender_checkbox.setEnabled(status != SessionStatus.PREPARING)
         self.preview_voice_btn.setEnabled(controls_enabled)
         self.refresh_btn.setEnabled(controls_enabled)
         self.youtube_prebuffer_checkbox.setEnabled(controls_enabled)

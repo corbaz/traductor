@@ -166,3 +166,77 @@ def format_for_output_device(
     if channels == 1:
         return pcm.reshape(-1, 1)
     return np.column_stack([pcm, pcm]).astype(np.float32, copy=False)
+
+
+def estimate_frame_f0_yin(
+    frame: NDArray[np.float32],
+    sample_rate: int = 16000,
+    min_hz: float = 75.0,
+    max_hz: float = 300.0,
+    threshold: float = 0.20,
+) -> float | None:
+    """Estimate vocal fundamental frequency (F0 in Hz) of one audio frame via YIN CMNDF."""
+    n = frame.size
+    if n < 320 or sample_rate <= 0:
+        return None
+    centered = frame - float(np.mean(frame))
+    rms = float(np.sqrt(np.mean(centered * centered)))
+    if rms < 0.012:
+        return None
+
+    w = n // 2
+    tau_min = max(2, int(sample_rate / max_hz))
+    tau_max = min(w - 1, int(sample_rate / min_hz))
+    if tau_max <= tau_min + 2:
+        return None
+
+    sq = centered * centered
+    prefix = np.concatenate((np.zeros(1, dtype=np.float64), np.cumsum(sq, dtype=np.float64)))
+    e0 = prefix[w] - prefix[0]
+    e_tau = prefix[w : w + tau_max + 1] - prefix[: tau_max + 1]
+    corr = np.correlate(centered.astype(np.float64), centered[:w].astype(np.float64), mode="valid")[
+        : tau_max + 1
+    ]
+    diff = np.maximum(0.0, e0 + e_tau - 2.0 * corr)
+
+    cmndf = np.ones(tau_max + 1, dtype=np.float64)
+    running = np.cumsum(diff[1:])
+    lags = np.arange(1, tau_max + 1, dtype=np.float64)
+    cmndf[1:] = diff[1:] * lags / np.maximum(running, 1e-12)
+
+    # First local valley below threshold prevents octave-doubling errors on male harmonics
+    tau = tau_min
+    while tau <= tau_max:
+        if cmndf[tau] < threshold:
+            while tau + 1 <= tau_max and cmndf[tau + 1] < cmndf[tau]:
+                tau += 1
+            return float(sample_rate) / float(tau)
+        tau += 1
+    return None
+
+
+def estimate_speaker_gender_from_pcm(
+    samples: NDArray[np.generic],
+    sample_rate: int = 16000,
+    min_voiced_frames: int = 8,
+    female_threshold_hz: float = 162.0,
+) -> str | None:
+    """Classify speaker voice gender ('Male' or 'Female') from voiced speech median F0."""
+    pcm = to_float32_pcm(samples).reshape(-1)
+    if pcm.size < int(sample_rate * 0.25):
+        return None
+
+    frame_len = max(512, int(sample_rate * 0.04))
+    hop_len = max(256, int(sample_rate * 0.02))
+    f0_values: list[float] = []
+
+    for start in range(0, pcm.size - frame_len + 1, hop_len):
+        f0 = estimate_frame_f0_yin(pcm[start : start + frame_len], sample_rate=sample_rate)
+        if f0 is not None:
+            f0_values.append(f0)
+
+    if len(f0_values) < min_voiced_frames:
+        return None
+
+    median_f0 = float(np.median(f0_values))
+    return "Female" if median_f0 >= female_threshold_hz else "Male"

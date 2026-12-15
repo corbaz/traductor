@@ -187,6 +187,27 @@ def resolve_spanish_voice_profile(voice_id: str) -> SpanishVoiceProfile:
     return resolve_voice_profile(voice_id, target_lang="es")
 
 
+def pick_voice_for_gender(
+    gender: str,
+    target_lang: str = "es",
+    current_voice_id: str | None = None,
+) -> SpanishVoiceProfile:
+    """Pick a curated voice matching detected speaker gender ('Male' or 'Female')."""
+    want_gender = "Female" if str(gender).lower().startswith("f") else "Male"
+    lang_norm = "en" if str(target_lang).lower().startswith("en") else "es"
+
+    if current_voice_id:
+        cur = resolve_voice_profile(current_voice_id, target_lang=lang_norm)
+        if cur.language == lang_norm and cur.gender == want_gender:
+            return cur
+
+    candidates = get_voices_for_language(lang_norm)
+    for vp in candidates:
+        if vp.gender == want_gender:
+            return vp
+    return candidates[0]
+
+
 class LocalModelManager:
     """Thread-safe lazy loader and local disk cache manager for ASR, MT, and TTS engines."""
 

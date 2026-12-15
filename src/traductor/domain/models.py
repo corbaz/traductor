@@ -126,6 +126,7 @@ class AppConfig:
     youtube_prebuffer_mode: bool = False
     last_youtube_url: str = ""
     show_floating_subtitles: bool = True
+    auto_gender_match: bool = True
     subtitle_pos_x: int | None = None
     subtitle_pos_y: int | None = None
 

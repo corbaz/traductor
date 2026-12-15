@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from traductor.adapters.audio.dsp import estimate_speaker_gender_from_pcm
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.vad_segmenter import VadPhraseSegmenter
 from traductor.domain.models import (
@@ -45,6 +46,7 @@ class LiveTranslationOrchestrator:
         on_translation: Callable[[TranslationEvent], None] | None = None,
         on_error: Callable[[str], None] | None = None,
         on_info: Callable[[str], None] | None = None,
+        on_speaker_gender_detected: Callable[[str], None] | None = None,
     ) -> None:
         self._route_guard = route_guard
         self._capture = capture_stream
@@ -59,6 +61,7 @@ class LiveTranslationOrchestrator:
         self._on_translation = on_translation
         self._on_error = on_error
         self._on_info = on_info
+        self._on_speaker_gender_detected = on_speaker_gender_detected
 
         self._status = SessionStatus.IDLE
         self._lock = threading.Lock()
@@ -77,6 +80,11 @@ class LiveTranslationOrchestrator:
         self._headset_output_id = ""
         self._source_lang = "en"
         self._target_lang = "es"
+        self._active_tts: SpeechSynthesizerPort | None = None
+        self._active_base_scale = 1.0
+        self._auto_gender_match = True
+        self._manual_voice_override = False
+        self._last_reported_gender: str | None = None
 
         atexit.register(self._safe_atexit_cleanup)
 
@@ -105,6 +113,22 @@ class LiveTranslationOrchestrator:
         if not self._auto_pause_media:
             self._capture_gated = False
 
+    def set_auto_gender_match(self, enabled: bool) -> None:
+        self._auto_gender_match = bool(enabled)
+
+    def switch_voice_live(
+        self,
+        new_base_length_scale: float | None = None,
+        manual: bool = False,
+    ) -> None:
+        if manual:
+            self._manual_voice_override = True
+        if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
+            return
+        self._active_tts = self._tts_provider()
+        if new_base_length_scale is not None:
+            self._active_base_scale = float(new_base_length_scale)
+
     def start(
         self,
         headset: HeadsetProfile,
@@ -113,6 +137,7 @@ class LiveTranslationOrchestrator:
         music_mode: bool = False,
         auto_pause_media: bool = False,
         direction: str = "en_to_es",
+        auto_gender_match: bool = True,
     ) -> None:
         with self._lock:
             if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
@@ -122,6 +147,10 @@ class LiveTranslationOrchestrator:
         try:
             self._music_mode = bool(music_mode)
             self._auto_pause_media = bool(auto_pause_media)
+            self._auto_gender_match = bool(auto_gender_match)
+            self._manual_voice_override = False
+            self._last_reported_gender = None
+            self._active_base_scale = float(base_length_scale)
             self._capture_gated = False
             self._headset_output_id = headset.output_device_id
             if direction == "es_to_en":
@@ -134,6 +163,7 @@ class LiveTranslationOrchestrator:
             asr = self._asr_provider()
             mt = self._mt_provider()
             tts = self._tts_provider()
+            self._active_tts = tts
             vad = self._vad_factory()
             segmenter = VadPhraseSegmenter(
                 vad=vad,
@@ -259,6 +289,16 @@ class LiveTranslationOrchestrator:
 
             try:
                 t0 = time.perf_counter()
+                if (
+                    self._auto_gender_match
+                    and not self._manual_voice_override
+                    and self._on_speaker_gender_detected is not None
+                ):
+                    detected = estimate_speaker_gender_from_pcm(phrase, sample_rate=16000)
+                    if detected and detected != self._last_reported_gender:
+                        self._last_reported_gender = detected
+                        self._on_speaker_gender_detected(detected)
+
                 if hasattr(asr, "transcribe"):
                     source_text = asr.transcribe(  # type: ignore[attr-defined]
                         phrase,
@@ -286,18 +326,20 @@ class LiveTranslationOrchestrator:
                     continue
                 t2 = time.perf_counter()
 
+                cur_scale = self._active_base_scale
                 if sync_pause_mode:
                     # Video is paused waiting for us: speak calmly at natural speed
-                    effective_scale = base_length_scale
+                    effective_scale = cur_scale
                 else:
                     backlog = self._phrase_queue.qsize() + self._playback_queue.qsize()
-                    effective_scale = base_length_scale
+                    effective_scale = cur_scale
                     if backlog >= 2:
-                        effective_scale = max(0.74, base_length_scale * 0.80)
+                        effective_scale = max(0.74, cur_scale * 0.80)
                     elif backlog == 1:
-                        effective_scale = max(0.80, base_length_scale * 0.90)
+                        effective_scale = max(0.80, cur_scale * 0.90)
 
-                pcm, sample_rate = tts.synthesize_spanish(
+                active_tts = self._active_tts or tts
+                pcm, sample_rate = active_tts.synthesize_spanish(
                     translated_text,
                     length_scale=effective_scale,
                 )
