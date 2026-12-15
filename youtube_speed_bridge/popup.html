@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Traductor Speed Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 290px;
+      background: #0F172A;
+      color: #F8FAFC;
+      font-family: 'Segoe UI', -apple-system, sans-serif;
+      font-size: 13px;
+    }
+    .hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .badge {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #334155;
+      color: #CBD5E1;
+    }
+    .badge.ok { background: #065F46; color: #34D399; }
+    .badge.standby { background: #0C4A6E; color: #38BDF8; }
+    .card {
+      background: #1E293B;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .metric {
+      font-size: 20px;
+      font-weight: 700;
+      color: #34D399;
+      margin: 4px 0;
+    }
+    .sub {
+      color: #94A3B8;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    button {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 6px;
+      background: #10B981;
+      color: #052E16;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: #34D399; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <span class="title">Traductor Speed Bridge</span>
+    <span id="statusBadge" class="badge">Checking...</span>
+  </div>
+  <div class="card">
+    <div class="sub">YouTube Dynamic Video Speed</div>
+    <div id="rateMetric" class="metric">100%</div>
+    <div id="detailText" class="sub">Connecting to Traductor on 127.0.0.1:18765...</div>
+    <div id="versionText" class="sub" style="margin-top:6px;color:#64748B;">version: —</div>
+  </div>
+  <button id="openYtBtn">Activate / Open YouTube</button>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,349 @@
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+from traductor.adapters.persistence.config_store import JsonConfigStore
+from traductor.adapters.youtube.transcript_fetcher import (
+    RawSubtitleCue,
+    coalesce_subtitle_cues,
+    extract_youtube_video_id,
+    parse_srt_or_vtt_cues,
+)
+from traductor.application.audio_route_guard import AudioRouteGuard
+from traductor.application.youtube_prebuffer_orchestrator import (
+    YoutubePreBufferOrchestrator,
+    compute_fitted_length_scale,
+)
+from traductor.domain.models import (
+    CaptureSink,
+    HeadsetProfile,
+    MediaClockSnapshot,
+    TranslationEvent,
+)
+from traductor.domain.ports import FloatAudio
+
+
+def test_extracts_youtube_video_id_from_watch_short_and_share_urls() -> None:
+    assert extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=15s") == (
+        "dQw4w9WgXcQ"
+    )
+    assert extract_youtube_video_id("youtube.com/watch?v=GdhaI9s6Unc") == "GdhaI9s6Unc"
+    assert extract_youtube_video_id("www.youtube.com/watch?v=GdhaI9s6Unc&list=WL") == (
+        "GdhaI9s6Unc"
+    )
+    assert extract_youtube_video_id("youtu.be/AbCdEfGh123?si=xyz") == "AbCdEfGh123"
+    assert extract_youtube_video_id("https://www.youtube.com/shorts/ZyXwVuTs987") == (
+        "ZyXwVuTs987"
+    )
+    assert extract_youtube_video_id("not a youtube link at all") is None
+
+
+def test_parses_srt_and_coalesces_rolling_fragments_into_clean_sentences() -> None:
+    sample_srt = """1
+00:00:01,000 --> 00:00:02,400
+Welcome everyone to
+
+2
+00:00:02,400 --> 00:00:04,200
+Welcome everyone to
+today's software architecture tutorial.
+
+3
+00:00:04,600 --> 00:00:07,500
+[Music] We will build a double buffer engine!
+"""
+    raw = parse_srt_or_vtt_cues(sample_srt)
+    merged = coalesce_subtitle_cues(raw)
+
+    assert len(merged) == 2
+    # Duplicate rolling line "Welcome everyone to" must appear only once!
+    assert merged[0].english_text == "Welcome everyone to today's software architecture tutorial."
+    assert merged[0].start_sec == 1.0
+    assert merged[1].english_text == "We will build a double buffer engine!"
+
+
+def test_compute_fitted_length_scale_tightens_long_spanish_audio_to_fit_slot() -> None:
+    # 4.0s synthesized audio needing to fit into a 3.0s slot -> tightens below base 0.95
+    scale = compute_fitted_length_scale(
+        base_scale=0.95,
+        synthesized_duration_sec=4.0,
+        slot_duration_sec=3.0,
+    )
+    assert 0.68 <= scale < 0.80
+
+    # 2.0s audio in a 3.5s slot -> keeps natural base_scale
+    natural = compute_fitted_length_scale(
+        base_scale=0.95,
+        synthesized_duration_sec=2.0,
+        slot_duration_sec=3.5,
+    )
+    assert natural == 0.95
+
+
+def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookaheads(
+    tmp_path: Path,
+) -> None:
+    from tests.test_session_orchestrator import FakeRouter
+
+    events_log: list[str] = []
+    played_cues: list[str] = []
+    all_three_played = threading.Event()
+
+    class SimulatedClockMedia:
+        def __init__(self) -> None:
+            self.is_playing = True
+            self.pos = 0.0
+            self._play_wall = time.monotonic()
+            self.pause_count = 0
+            self.resume_count = 0
+
+        def pause_media(self) -> bool:
+            if self.is_playing:
+                self.pos = self.current_pos()
+                self.is_playing = False
+            self.pause_count += 1
+            events_log.append("pause_video")
+            return True
+
+        def resume_media(self) -> bool:
+            if not self.is_playing:
+                self._play_wall = time.monotonic()
+                self.is_playing = True
+            self.resume_count += 1
+            events_log.append("resume_video")
+            return True
+
+        def current_pos(self) -> float:
+            if not self.is_playing:
+                return self.pos
+            # Fast-forward simulated video clock at 25x speed so a 26s video runs in ~1s!
+            return self.pos + (time.monotonic() - self._play_wall) * 25.0
+
+        def get_media_clock(self) -> MediaClockSnapshot | None:
+            return MediaClockSnapshot(
+                app_id="Chrome",
+                title="Demo Video",
+                artist="Channel",
+                position_sec=self.current_pos(),
+                duration_sec=40.0,
+                is_playing=self.is_playing,
+            )
+
+    media = SimulatedClockMedia()
+
+    class FakeFetcher:
+        def fetch_english_cues(
+            self,
+            youtube_url_or_query: str,
+            expected_duration_sec: float | None = None,
+        ) -> list[RawSubtitleCue]:
+            del youtube_url_or_query, expected_duration_sec
+            return [
+                RawSubtitleCue(start_sec=0.5, end_sec=4.0, text="First buffered sentence."),
+                RawSubtitleCue(start_sec=8.0, end_sec=13.0, text="Second buffered sentence."),
+                # Beyond initial 20s window -> must be generated by background lookahead buffer!
+                RawSubtitleCue(start_sec=23.0, end_sec=26.0, text="Third lookahead sentence."),
+            ]
+
+    class FakeBatchMt:
+        def translate_en_to_es(self, english_text: str) -> str:
+            events_log.append(f"translate:{english_text[:6]}")
+            return f"ES({english_text})"
+
+    class FakeTts:
+        def synthesize_spanish(
+            self,
+            spanish_text: str,
+            length_scale: float = 0.95,
+        ) -> tuple[FloatAudio, int]:
+            del spanish_text, length_scale
+            return np.full(800, 0.2, dtype=np.float32), 22050
+
+    class FakePlayback:
+        def play_pcm(self, output_device_id: str, samples: FloatAudio, sample_rate: int) -> None:
+            del output_device_id, samples, sample_rate
+            played_cues.append("played")
+            if len(played_cues) >= 3:
+                all_three_played.set()
+
+        def stop(self) -> None:
+            pass
+
+    subtitles: list[TranslationEvent] = []
+    store = JsonConfigStore(config_dir=tmp_path)
+    guard = AudioRouteGuard(router=FakeRouter(), config_store=store)
+
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=guard,
+        playback_stream=FakePlayback(),
+        media_transport=media,
+        transcript_fetcher=FakeFetcher(),
+        mt_provider=FakeBatchMt,
+        tts_provider=FakeTts,
+        initial_buffer_seconds=20.0,
+        lookahead_buffer_seconds=30.0,
+        on_translation=subtitles.append,
+    )
+
+    headset = HeadsetProfile(
+        profile_id="g432",
+        display_name="G432 Gaming Headset",
+        output_device_id="sd:11",
+        output_device_name="Altavoces (G432 Gaming Headset)",
+        system_output_device_id="sys-g432",
+    )
+    sink = CaptureSink(
+        sink_output_id="sd:10",
+        sink_output_name="CABLE Input",
+        capture_input_id="sd:12",
+        capture_input_name="CABLE Output",
+        mode="virtual_cable",
+        system_sink_output_id="sys-cable",
+    )
+
+    orch.start(
+        youtube_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        headset=headset,
+        sink=sink,
+    )
+
+    assert all_three_played.wait(timeout=4.0)
+    orch.stop()
+
+    # Video must have paused ONLY ONCE at startup to fill the 20s buffer, then resumed once!
+    assert media.pause_count == 1
+    assert media.resume_count == 1
+    # First two cues (0.5s and 8.0s, inside 20s buffer) were translated BEFORE resume_video!
+    resume_idx = events_log.index("resume_video")
+    assert "translate:First " in events_log[:resume_idx]
+    assert "translate:Second" in events_log[:resume_idx]
+    assert len(subtitles) == 3
+    assert subtitles[2].translated_text == "ES(Third lookahead sentence.)"
+
+
+def test_control_panel_exposes_youtube_prebuffer_switch_and_url_input(tmp_path: Path) -> None:
+    import os
+    from PySide6.QtWidgets import QApplication
+    from traductor.domain.models import AppConfig, SessionStatus
+    from traductor.ui.control_panel import ControlPanelWindow
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _ = QApplication.instance() or QApplication([])
+
+    store = JsonConfigStore(config_dir=tmp_path)
+    store.save_config(
+        AppConfig(
+            youtube_prebuffer_mode=True,
+            last_youtube_url="https://youtu.be/dQw4w9WgXcQ",
+        )
+    )
+    loaded = store.load_config()
+    assert loaded.youtube_prebuffer_mode is True
+    assert loaded.last_youtube_url == "https://youtu.be/dQw4w9WgXcQ"
+
+    panel = ControlPanelWindow(
+        on_toggle_translation=lambda: None,
+        on_refresh_devices=lambda: None,
+        on_install_virtual_cable=lambda: None,
+        on_selection_changed=lambda: None,
+        on_quit_app=lambda: None,
+    )
+    panel.populate_devices([], [], loaded)
+    panel.update_status(SessionStatus.IDLE)
+    assert panel.selected_youtube_prebuffer_mode() is True
+    assert panel.youtube_url_text() == "https://youtu.be/dQw4w9WgXcQ"
+    assert "YOUTUBE DUBBING" in panel.toggle_btn.text()
+    assert panel.whisper_combo.isEnabled() is False
+    panel.force_close()
+
+
+def test_youtube_prebuffer_prioritizes_live_active_machine_video_without_manual_url(
+    tmp_path: Path,
+) -> None:
+    from tests.test_session_orchestrator import FakePlaybackStream, FakeRouter
+
+    captured_queries: list[str] = []
+    resumed = threading.Event()
+
+    class FastTts:
+        def synthesize_spanish(
+            self,
+            spanish_text: str,
+            length_scale: float = 0.95,
+        ) -> tuple[FloatAudio, int]:
+            del spanish_text, length_scale
+            return np.full(600, 0.2, dtype=np.float32), 22050
+
+    class ActiveMachineMedia:
+        def pause_media(self) -> bool:
+            return True
+
+        def resume_media(self) -> bool:
+            resumed.set()
+            return True
+
+        def get_media_clock(self) -> MediaClockSnapshot | None:
+            return MediaClockSnapshot(
+                app_id="Chrome",
+                title="Live Active Video on Machine",
+                artist="Channel",
+                position_sec=0.0,
+                duration_sec=30.0,
+                is_playing=True,
+                source_url="https://www.youtube.com/watch?v=GdhaI9s6Unc",
+            )
+
+    class RecordingFetcher:
+        def fetch_english_cues(
+            self,
+            youtube_url_or_query: str,
+            expected_duration_sec: float | None = None,
+        ) -> list[RawSubtitleCue]:
+            del expected_duration_sec
+            captured_queries.append(youtube_url_or_query)
+            return [RawSubtitleCue(start_sec=0.5, end_sec=3.0, text="Auto detected active video.")]
+
+    class FastMt:
+        def translate_en_to_es(self, english_text: str) -> str:
+            return f"ES:{english_text}"
+
+    store = JsonConfigStore(config_dir=tmp_path)
+    guard = AudioRouteGuard(router=FakeRouter(), config_store=store)
+
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=guard,
+        playback_stream=FakePlaybackStream(),
+        media_transport=ActiveMachineMedia(),
+        transcript_fetcher=RecordingFetcher(),
+        mt_provider=FastMt,
+        tts_provider=FastTts,
+        initial_buffer_seconds=20.0,
+    )
+
+    headset = HeadsetProfile(
+        profile_id="g432",
+        display_name="G432",
+        output_device_id="sd:11",
+        output_device_name="Altavoces (G432)",
+        system_output_device_id="sys-g432",
+    )
+    sink = CaptureSink(
+        sink_output_id="sd:10",
+        sink_output_name="CABLE Input",
+        capture_input_id="sd:12",
+        capture_input_name="CABLE Output",
+        mode="virtual_cable",
+        system_sink_output_id="sys-cable",
+    )
+
+    # Even if an old stale URL was passed, live active machine source_url MUST win!
+    orch.start(
+        youtube_url="https://www.youtube.com/watch?v=OLDSTALE123",
+        headset=headset,
+        sink=sink,
+    )
+    assert resumed.wait(timeout=3.0)
+    orch.stop()
+    assert captured_queries == ["https://www.youtube.com/watch?v=GdhaI9s6Unc"]

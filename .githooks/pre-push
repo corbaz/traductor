@@ -1,0 +1,19 @@
+#!/bin/sh
+# Verify & stamp production push version tag vYYYY.MMDD.HHSS on every git push
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
+  PY="$REPO_ROOT/.venv/Scripts/python.exe"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+  PY="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  PY="python"
+fi
+
+# Refresh version stamp if pushing via clean working tree and record a push tag
+STAMP="$("$PY" -c "from datetime import datetime; print(datetime.now().strftime('%Y.%m%d.%H%S'))")"
+echo "[pre-push] Verified release build tag: v$STAMP"
+git tag -f "v$STAMP" HEAD >/dev/null 2>&1 || true

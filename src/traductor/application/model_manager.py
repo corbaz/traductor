@@ -1,0 +1,358 @@
+"""Downloads, caches, and initializes 100% local INT8/ONNX speech translation models."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from huggingface_hub import snapshot_download
+from piper_tts.download_voices import download_voice
+from platformdirs import user_cache_dir
+
+from traductor.adapters.ml.marian_mt import MarianCTranslate2Translator
+from traductor.adapters.ml.nllb_mt import NllbCTranslate2Translator
+from traductor.adapters.ml.piper_tts import PiperSpanishSynthesizer
+from traductor.adapters.ml.silero_vad import SileroOnnxVad
+from traductor.adapters.ml.whisper_asr import FasterWhisperRecognizer
+from traductor.domain.models import SpanishVoiceProfile
+from traductor.domain.ports import TextTranslatorPort
+
+MARIAN_CT2_REPO_ID = "michaelfeil/ct2fast-opus-mt-en-es"
+NLLB_CT2_REPO_ID = "JustFrederik/nllb-200-distilled-600M-ct2-int8"
+
+AVAILABLE_WHISPER_MODELS: tuple[str, ...] = (
+    "distil-medium.en",
+    "distil-small.en",
+    "small.en",
+    "base.en",
+)
+AVAILABLE_TRANSLATION_MODELS: tuple[str, ...] = (
+    "nllb-600m",
+    "opus-mt",
+)
+TRANSLATION_MODEL_LABELS: dict[str, str] = {
+    "nllb-600m": "NLLB-200 600M (Natural Context)",
+    "opus-mt": "Opus-MT 78M (Ultra-Fast Literal)",
+}
+SPANISH_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
+    SpanishVoiceProfile(
+        voice_id="es_ES-davefx-medium",
+        persona_name="David",
+        gender="Male",
+        accent="Spain",
+        onnx_model_id="es_ES-davefx-medium",
+        speaker_id=None,
+        natural_length_scale=1.0,
+    ),
+    SpanishVoiceProfile(
+        voice_id="es_AR-daniela-high",
+        persona_name="Daniela",
+        gender="Female",
+        accent="Rioplatense HD",
+        onnx_model_id="es_AR-daniela-high",
+        speaker_id=None,
+        natural_length_scale=1.0,
+    ),
+    SpanishVoiceProfile(
+        voice_id="es_MX-claude-high",
+        persona_name="Claudia",
+        gender="Female",
+        accent="Neutral HD",
+        onnx_model_id="es_MX-claude-high",
+        speaker_id=None,
+        natural_length_scale=0.84,
+    ),
+    SpanishVoiceProfile(
+        voice_id="es_ES-sharvard-medium:0",
+        persona_name="Pedro",
+        gender="Male",
+        accent="Spain",
+        onnx_model_id="es_ES-sharvard-medium",
+        speaker_id=0,
+        natural_length_scale=0.88,
+    ),
+    SpanishVoiceProfile(
+        voice_id="es_ES-sharvard-medium:1",
+        persona_name="Natalia",
+        gender="Female",
+        accent="Spain",
+        onnx_model_id="es_ES-sharvard-medium",
+        speaker_id=1,
+        natural_length_scale=0.88,
+    ),
+)
+ENGLISH_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
+    SpanishVoiceProfile(
+        voice_id="en_US-ryan-high",
+        persona_name="Ryan",
+        gender="Male",
+        accent="US HD",
+        onnx_model_id="en_US-ryan-high",
+        speaker_id=None,
+        natural_length_scale=1.0,
+        language="en",
+    ),
+    SpanishVoiceProfile(
+        voice_id="en_US-lessac-high",
+        persona_name="Lessac",
+        gender="Female",
+        accent="US HD",
+        onnx_model_id="en_US-lessac-high",
+        speaker_id=None,
+        natural_length_scale=1.0,
+        language="en",
+    ),
+    SpanishVoiceProfile(
+        voice_id="en_US-amy-medium",
+        persona_name="Amy",
+        gender="Female",
+        accent="US",
+        onnx_model_id="en_US-amy-medium",
+        speaker_id=None,
+        natural_length_scale=1.0,
+        language="en",
+    ),
+    SpanishVoiceProfile(
+        voice_id="en_US-joe-medium",
+        persona_name="Joe",
+        gender="Male",
+        accent="US",
+        onnx_model_id="en_US-joe-medium",
+        speaker_id=None,
+        natural_length_scale=1.0,
+        language="en",
+    ),
+    SpanishVoiceProfile(
+        voice_id="en_GB-alba-medium",
+        persona_name="Alba",
+        gender="Female",
+        accent="UK",
+        onnx_model_id="en_GB-alba-medium",
+        speaker_id=None,
+        natural_length_scale=1.0,
+        language="en",
+    ),
+)
+ALL_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
+    SPANISH_VOICE_PROFILES + ENGLISH_VOICE_PROFILES
+)
+AVAILABLE_SPANISH_VOICES: tuple[str, ...] = tuple(p.voice_id for p in SPANISH_VOICE_PROFILES)
+AVAILABLE_ENGLISH_VOICES: tuple[str, ...] = tuple(p.voice_id for p in ENGLISH_VOICE_PROFILES)
+_DEPRECATED_SPANISH_VOICES: frozenset[str] = frozenset({"es_MX-ald-medium", "es_MX-ald-x_low"})
+
+
+def get_voices_for_language(language: str) -> tuple[SpanishVoiceProfile, ...]:
+    """Return curated human-named voice profiles for 'es' (Spanish) or 'en' (English)."""
+    if str(language).lower().startswith("en"):
+        return ENGLISH_VOICE_PROFILES
+    return SPANISH_VOICE_PROFILES
+
+
+def resolve_voice_profile(
+    voice_id: str,
+    target_lang: str | None = None,
+) -> SpanishVoiceProfile:
+    """Resolve any Spanish or English named voice profile with clean fallback/migration."""
+    cleaned = (voice_id or "").strip()
+    if cleaned in _DEPRECATED_SPANISH_VOICES:
+        return SPANISH_VOICE_PROFILES[0]
+    for profile in ALL_VOICE_PROFILES:
+        if profile.voice_id == cleaned:
+            return profile
+    for profile in ALL_VOICE_PROFILES:
+        if profile.onnx_model_id == cleaned:
+            return profile
+    if ":" in cleaned:
+        model_part, spk_part = cleaned.split(":", 1)
+        if model_part and spk_part.isdigit():
+            lang = "en" if model_part.startswith("en_") else "es"
+            return SpanishVoiceProfile(
+                voice_id=cleaned,
+                persona_name=model_part,
+                gender="Male",
+                accent="Custom",
+                onnx_model_id=model_part,
+                speaker_id=int(spk_part),
+                natural_length_scale=1.0,
+                language=lang,  # type: ignore[arg-type]
+            )
+    if target_lang and str(target_lang).lower().startswith("en"):
+        return ENGLISH_VOICE_PROFILES[0]
+    return SPANISH_VOICE_PROFILES[0]
+
+
+def resolve_spanish_voice_profile(voice_id: str) -> SpanishVoiceProfile:
+    """Resolve a human-named Spanish voice profile, auto-migrating deprecated voices."""
+    return resolve_voice_profile(voice_id, target_lang="es")
+
+
+class LocalModelManager:
+    """Thread-safe lazy loader and local disk cache manager for ASR, MT, and TTS engines."""
+
+    def __init__(self, cache_root: Path | None = None) -> None:
+        self._root = cache_root or (Path(user_cache_dir("traductor", appauthor=False)) / "models")
+        self._whisper_dir = self._root / "whisper"
+        self._marian_dir = self._root / "opus-mt-en-es-ct2"
+        self._nllb_dir = self._root / "nllb-200-600m-ct2-int8"
+        self._piper_dir = self._root / "piper"
+        for folder in (self._whisper_dir, self._marian_dir, self._nllb_dir, self._piper_dir):
+            folder.mkdir(parents=True, exist_ok=True)
+
+        self._lock = threading.Lock()
+        self._loaded_whisper_key: str | None = None
+        self._asr: FasterWhisperRecognizer | None = None
+        self._loaded_mt_key: str | None = None
+        self._mt: TextTranslatorPort | None = None
+        self._loaded_voice_key: str | None = None
+        self._tts: PiperSpanishSynthesizer | None = None
+
+    @property
+    def cache_root(self) -> Path:
+        return self._root
+
+    def create_vad(self) -> SileroOnnxVad:
+        return SileroOnnxVad()
+
+    def ensure_all_loaded(
+        self,
+        whisper_model: str = "distil-medium.en",
+        translation_model: str = "nllb-600m",
+        spanish_voice: str = "es_ES-davefx-medium",
+        on_progress: Callable[[str], None] | None = None,
+    ) -> tuple[FasterWhisperRecognizer, TextTranslatorPort, PiperSpanishSynthesizer]:
+        with self._lock:
+            asr = self._ensure_asr_unlocked(whisper_model, on_progress)
+            mt = self._ensure_mt_unlocked(translation_model, on_progress)
+            tts = self._ensure_tts_unlocked(spanish_voice, on_progress)
+            return asr, mt, tts
+
+    def get_asr(
+        self,
+        whisper_model: str = "distil-medium.en",
+        source_lang: str = "en",
+    ) -> FasterWhisperRecognizer:
+        effective = whisper_model
+        if str(source_lang).lower().startswith("es") and effective.endswith(".en"):
+            # Spanish live audio capture requires a multilingual Whisper model
+            effective = "small" if "medium" in effective or "small" in effective else "base"
+        with self._lock:
+            return self._ensure_asr_unlocked(effective, None)
+
+    def get_mt(self, translation_model: str = "nllb-600m") -> TextTranslatorPort:
+        with self._lock:
+            return self._ensure_mt_unlocked(translation_model, None)
+
+    def get_tts(self, voice_id: str = "es_ES-davefx-medium") -> PiperSpanishSynthesizer:
+        with self._lock:
+            return self._ensure_tts_unlocked(voice_id, None)
+
+    def inspect_cache_health(self) -> tuple[bool, str]:
+        """Inspect local disk cache for the Doctor diagnostics panel."""
+        has_nllb = (self._nllb_dir / "model.bin").exists()
+        cached_voices = sorted(p.stem for p in self._piper_dir.glob("*.onnx"))
+        if has_nllb and cached_voices:
+            return True, f"Ready ({len(cached_voices)} local voices + NLLB)"
+        if has_nllb:
+            return False, "Translator ready; download a voice via 'Test Voice'"
+        return False, "Models will download automatically on first start (~650 MB)"
+
+    def _ensure_asr_unlocked(
+        self,
+        whisper_model: str,
+        on_progress: Callable[[str], None] | None,
+    ) -> FasterWhisperRecognizer:
+        if self._asr is not None and self._loaded_whisper_key == whisper_model:
+            return self._asr
+        if on_progress:
+            on_progress(f"Loading local Whisper ({whisper_model} INT8)...")
+        self._asr = FasterWhisperRecognizer(model_size=whisper_model, cache_dir=self._whisper_dir)
+        self._loaded_whisper_key = whisper_model
+        return self._asr
+
+    def _ensure_mt_unlocked(
+        self,
+        translation_model: str,
+        on_progress: Callable[[str], None] | None,
+    ) -> TextTranslatorPort:
+        normalized = translation_model if translation_model in AVAILABLE_TRANSLATION_MODELS else "nllb-600m"
+        if self._mt is not None and self._loaded_mt_key == normalized:
+            return self._mt
+
+        if normalized == "opus-mt":
+            model_bin = self._marian_dir / "model.bin"
+            if not model_bin.exists():
+                if on_progress:
+                    on_progress("Downloading local EN->ES translator (Opus-MT INT8, ~78 MB)...")
+                snapshot_download(
+                    repo_id=MARIAN_CT2_REPO_ID,
+                    local_dir=str(self._marian_dir),
+                    allow_patterns=[
+                        "config.json",
+                        "model.bin",
+                        "shared_vocabulary.txt",
+                        "source.spm",
+                        "target.spm",
+                    ],
+                )
+            elif on_progress:
+                on_progress("Loading local EN->ES translator (Opus-MT INT8)...")
+
+            self._mt = MarianCTranslate2Translator(model_dir=self._marian_dir)
+            self._loaded_mt_key = normalized
+            return self._mt
+
+        # Default: Meta NLLB-200 distilled 600M INT8
+        nllb_bin = self._nllb_dir / "model.bin"
+        if not nllb_bin.exists():
+            if on_progress:
+                on_progress(
+                    "Downloading Meta NLLB-200 600M INT8 translator (~615 MB, one-time)..."
+                )
+            snapshot_download(
+                repo_id=NLLB_CT2_REPO_ID,
+                local_dir=str(self._nllb_dir),
+                allow_patterns=[
+                    "config.json",
+                    "model.bin",
+                    "sentencepiece.bpe.model",
+                    "shared_vocabulary.txt",
+                ],
+            )
+        elif on_progress:
+            on_progress("Loading Meta NLLB-200 600M INT8 translator...")
+
+        self._mt = NllbCTranslate2Translator(model_dir=self._nllb_dir)
+        self._loaded_mt_key = normalized
+        return self._mt
+
+    def _ensure_tts_unlocked(
+        self,
+        voice_id: str,
+        on_progress: Callable[[str], None] | None,
+    ) -> PiperSpanishSynthesizer:
+        profile = resolve_voice_profile(voice_id)
+        if self._tts is not None and self._loaded_voice_key == profile.voice_id:
+            return self._tts
+
+        onnx_path = self._piper_dir / f"{profile.onnx_model_id}.onnx"
+        json_path = self._piper_dir / f"{profile.onnx_model_id}.onnx.json"
+        lang_label = "English" if profile.language == "en" else "Spanish"
+        if not (onnx_path.exists() and json_path.exists()):
+            if on_progress:
+                on_progress(
+                    f"Downloading {lang_label} voice {profile.persona_name} "
+                    f"({profile.onnx_model_id})..."
+                )
+            download_voice(profile.onnx_model_id, self._piper_dir)
+        elif on_progress:
+            on_progress(
+                f"Loading {lang_label} voice {profile.persona_name} ({profile.gender})..."
+            )
+
+        self._tts = PiperSpanishSynthesizer(
+            voice_onnx_path=onnx_path,
+            speaker_id=profile.speaker_id,
+        )
+        self._loaded_voice_key = profile.voice_id
+        return self._tts

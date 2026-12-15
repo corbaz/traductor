@@ -1,0 +1,963 @@
+"""Closed-loop zero-drift double-buffered YouTube .SRT dubbing orchestrator."""
+
+from __future__ import annotations
+
+import atexit
+from collections.abc import Callable
+from dataclasses import dataclass
+import threading
+import time
+
+from traductor.adapters.audio.dsp import time_stretch_pitch_preserving
+from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
+from traductor.adapters.youtube.transcript_fetcher import (
+    SubtitleSegment,
+    YoutubeTranscriptFetcher,
+    coalesce_subtitle_cues,
+)
+from traductor.application.audio_route_guard import AudioRouteGuard
+from traductor.domain.models import (
+    CaptureSink,
+    HeadsetProfile,
+    MediaClockSnapshot,
+    SessionStatus,
+    TranslationEvent,
+)
+from traductor.domain.ports import (
+    AudioPlaybackStreamPort,
+    FloatAudio,
+    MediaTransportPort,
+    SpeechSynthesizerPort,
+    TextTranslatorPort,
+)
+
+# Gentle build-time WSOLA cap for natural cadence, plus live drift-recovery cap
+_MAX_WSOLA_TEMPO = 1.14
+_LIVE_CATCHUP_WSOLA_CAP = 1.22
+_MIN_PIPER_LENGTH_SCALE = 0.66
+
+# Coupled dynamic YouTube video speed bounds (imperceptible 86%..100% comfort zone)
+_MIN_COUPLED_VIDEO_RATE = 0.86
+_MIN_COUPLED_VOICE_SCALE_FACTOR = 0.84
+_MAX_COUPLED_WSOLA_TEMPO = 1.09
+
+
+@dataclass(frozen=True)
+class CoupledDubbingPlan:
+    video_playback_rate: float
+    voice_length_scale: float
+    wsola_tempo: float
+
+
+@dataclass(frozen=True)
+class BufferedDubChunk:
+    segment: SubtitleSegment
+    slot_sec: float
+    spanish_text: str
+    pcm: FloatAudio
+    sample_rate: int
+    mt_ms: float
+    tts_ms: float
+    target_video_rate: float = 1.0
+
+    @property
+    def duration_sec(self) -> float:
+        return (self.pcm.shape[0] / float(self.sample_rate)) if self.sample_rate > 0 else 0.0
+
+
+def compute_fitted_length_scale(
+    base_scale: float,
+    synthesized_duration_sec: float,
+    slot_duration_sec: float,
+) -> float:
+    """Compute neural Piper length_scale so Spanish speech fits cleanly inside its video slot."""
+    if slot_duration_sec <= 0.35 or synthesized_duration_sec <= slot_duration_sec * 1.01:
+        return base_scale
+    ratio = (slot_duration_sec * 0.99) / max(0.1, synthesized_duration_sec)
+    fitted = base_scale * ratio
+    return round(max(_MIN_PIPER_LENGTH_SCALE, min(base_scale, fitted)), 3)
+
+
+def compute_natural_slot_budget(
+    segments: list[SubtitleSegment],
+    seg_idx: int,
+    max_borrow_sec: float = 0.55,
+) -> float:
+    """Compute natural speech slot budget, borrowing up to ~0.55s of slack from roomy neighbors."""
+    seg = segments[seg_idx]
+    if seg_idx + 1 >= len(segments):
+        return max(1.2, seg.end_sec - seg.start_sec + 1.0)
+
+    nxt = segments[seg_idx + 1]
+    base_slot = max(0.8, nxt.start_sec - seg.start_sec - 0.01)
+
+    if seg_idx + 2 < len(segments):
+        nxt_window = max(0.8, segments[seg_idx + 2].start_sec - nxt.start_sec)
+    else:
+        nxt_window = max(1.0, nxt.end_sec - nxt.start_sec + 0.6)
+
+    # Estimate Spanish spoken duration of next cue (~1.18x EN chars at ~15.5 chars/sec).
+    # Only borrow when the next cue has > 1.1s of genuine breathing pause, always leaving
+    # >= 0.80s of unborrowed cushion so dense consecutive sentences never accumulate drift.
+    nxt_est_spanish_sec = max(0.85, (len(nxt.english_text) * 1.18) / 15.5)
+    nxt_slack = nxt_window - nxt_est_spanish_sec
+    borrowed = min(max_borrow_sec, (nxt_slack - 0.80) * 0.50) if nxt_slack > 1.10 else 0.0
+    return round(base_slot + borrowed, 3)
+
+
+def compute_coupled_dubbing_plan(
+    natural_spanish_sec: float,
+    video_slot_sec: float,
+    base_voice_scale: float = 1.0,
+    can_adjust_video_speed: bool = True,
+    min_video_rate: float = _MIN_COUPLED_VIDEO_RATE,
+) -> CoupledDubbingPlan:
+    """Coordinate subtle YouTube video slowdown (0.86x..1.00x) with natural Spanish speech."""
+    if video_slot_sec <= 0.35 or natural_spanish_sec <= video_slot_sec * 0.99:
+        return CoupledDubbingPlan(
+            video_playback_rate=1.0,
+            voice_length_scale=base_voice_scale,
+            wsola_tempo=1.0,
+        )
+
+    if not can_adjust_video_speed:
+        fitted = compute_fitted_length_scale(base_voice_scale, natural_spanish_sec, video_slot_sec)
+        est_after = natural_spanish_sec * (fitted / max(0.1, base_voice_scale))
+        wsola = (
+            round(min(_MAX_WSOLA_TEMPO, est_after / max(0.3, video_slot_sec * 0.98)), 3)
+            if est_after > video_slot_sec * 1.01
+            else 1.0
+        )
+        return CoupledDubbingPlan(
+            video_playback_rate=1.0,
+            voice_length_scale=fitted,
+            wsola_tempo=wsola,
+        )
+
+    # First absorb Spanish syllable expansion by gently slowing YouTube inside [0.86, 1.00]
+    ideal_video_rate = video_slot_sec / max(0.2, natural_spanish_sec * 1.01)
+    if ideal_video_rate >= min_video_rate:
+        v_rate = round(min(1.0, max(min_video_rate, ideal_video_rate)), 3)
+        return CoupledDubbingPlan(
+            video_playback_rate=v_rate,
+            voice_length_scale=base_voice_scale,
+            wsola_tempo=1.0,
+        )
+
+    # Video reaches imperceptible floor (e.g. 0.86); share tiny residual gently with voice
+    v_rate = round(min_video_rate, 3)
+    wall_slot_sec = video_slot_sec / v_rate
+    min_voice_scale = round(
+        max(_MIN_PIPER_LENGTH_SCALE, base_voice_scale * _MIN_COUPLED_VOICE_SCALE_FACTOR),
+        3,
+    )
+    ratio = (wall_slot_sec * 0.99) / max(0.1, natural_spanish_sec)
+    voice_scale = round(max(min_voice_scale, min(base_voice_scale, base_voice_scale * ratio)), 3)
+    est_after_piper = natural_spanish_sec * (voice_scale / max(0.1, base_voice_scale))
+    wsola = (
+        round(min(_MAX_COUPLED_WSOLA_TEMPO, est_after_piper / max(0.3, wall_slot_sec * 0.99)), 3)
+        if est_after_piper > wall_slot_sec * 1.005
+        else 1.0
+    )
+    return CoupledDubbingPlan(
+        video_playback_rate=v_rate,
+        voice_length_scale=voice_scale,
+        wsola_tempo=wsola,
+    )
+
+
+def _estimate_initial_scale(
+    spanish_text: str,
+    slot_sec: float,
+    base_scale: float,
+) -> float:
+    """Predict a single-pass natural Piper length_scale without unnecessary pre-acceleration."""
+    if slot_sec <= 0.5 or not spanish_text:
+        return base_scale
+    est_natural_dur = len(spanish_text) / 16.0
+    if est_natural_dur <= slot_sec * 1.00:
+        return base_scale
+    ratio = (slot_sec * 0.99) / est_natural_dur
+    return round(max(_MIN_PIPER_LENGTH_SCALE, min(base_scale, base_scale * ratio)), 3)
+
+
+class YoutubePreBufferOrchestrator:
+    """Pauses YouTube once, pre-buffers 25s of time-fitted Spanish audio, and plays with 0 drift."""
+
+    def __init__(
+        self,
+        route_guard: AudioRouteGuard,
+        playback_stream: AudioPlaybackStreamPort,
+        media_transport: MediaTransportPort,
+        transcript_fetcher: YoutubeTranscriptFetcher | object,
+        mt_provider: Callable[[], TextTranslatorPort],
+        tts_provider: Callable[[], SpeechSynthesizerPort],
+        speed_bridge: YoutubeSpeedBridgeServer | None = None,
+        initial_buffer_seconds: float = 25.0,
+        lookahead_buffer_seconds: float = 45.0,
+        on_status: Callable[[SessionStatus], None] | None = None,
+        on_translation: Callable[[TranslationEvent], None] | None = None,
+        on_error: Callable[[str], None] | None = None,
+        on_info: Callable[[str], None] | None = None,
+        on_detected_source: Callable[[str], None] | None = None,
+    ) -> None:
+        self._route_guard = route_guard
+        self._playback = playback_stream
+        self._media = media_transport
+        self._fetcher = transcript_fetcher
+        self._mt_provider = mt_provider
+        self._tts_provider = tts_provider
+        self._speed_bridge = speed_bridge
+
+        self._initial_buffer_sec = max(5.0, float(initial_buffer_seconds))
+        self._lookahead_buffer_sec = max(self._initial_buffer_sec, float(lookahead_buffer_seconds))
+
+        self._on_status = on_status
+        self._on_translation = on_translation
+        self._on_error = on_error
+        self._on_info = on_info
+        self._on_detected_source = on_detected_source
+
+        self._status = SessionStatus.IDLE
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._playback_abort_event = threading.Event()
+        self._transport_abort_reason = ""
+        self._buffer_cond = threading.Condition()
+
+        self._segments: list[SubtitleSegment] = []
+        self._buffered: dict[int, BufferedDubChunk] = {}
+        self._current_video_sec = 0.0
+        self._target_seg_idx = 0
+        self._active_media_title = ""
+        self._source_lang = "en"
+        self._target_lang = "es"
+
+        self._producer_thread: threading.Thread | None = None
+        self._player_thread: threading.Thread | None = None
+
+        atexit.register(self._safe_atexit)
+
+    @property
+    def status(self) -> SessionStatus:
+        return self._status
+
+    def _query_clock(self, include_url: bool = False) -> MediaClockSnapshot | None:
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            bridge_clock = self._speed_bridge.get_live_clock()
+            if bridge_clock is not None:
+                return bridge_clock
+        try:
+            return self._media.get_media_clock(include_url=include_url)
+        except TypeError:
+            return self._media.get_media_clock()
+
+    def _pause_video(self) -> bool:
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            self._speed_bridge.queue_action("pause")
+        return self._media.pause_media()
+
+    def _resume_video(self) -> bool:
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            self._speed_bridge.queue_action("play")
+        return self._media.resume_media()
+
+    def _on_bridge_transport_event(self, is_playing: bool, pos_sec: float, event_name: str) -> None:
+        del pos_sec
+        if not is_playing or event_name == "pause":
+            self._transport_abort_reason = "pause"
+            self._playback_abort_event.set()
+        elif event_name in ("seeking", "seeked"):
+            self._transport_abort_reason = "seek"
+            self._playback_abort_event.set()
+
+    def _play_interruptible(
+        self,
+        output_device_id: str,
+        samples: FloatAudio,
+        sample_rate: int,
+        should_abort: Callable[[], bool],
+    ) -> float:
+        try:
+            played = self._playback.play_pcm(  # type: ignore[call-arg]
+                output_device_id=output_device_id,
+                samples=samples,
+                sample_rate=sample_rate,
+                should_abort=should_abort,
+            )
+            return float(played) if isinstance(played, (int, float)) else (samples.shape[0] / float(sample_rate))
+        except TypeError:
+            self._playback.play_pcm(
+                output_device_id=output_device_id,
+                samples=samples,
+                sample_rate=sample_rate,
+            )
+            return samples.shape[0] / float(sample_rate) if sample_rate > 0 else 0.0
+
+    def _find_segment_index_for_time(self, video_sec: float) -> int:
+        for i, s in enumerate(self._segments):
+            if s.end_sec >= video_sec + 0.15:
+                return i
+        return len(self._segments)
+
+    def start(
+        self,
+        youtube_url: str,
+        headset: HeadsetProfile,
+        sink: CaptureSink,
+        base_length_scale: float = 1.0,
+        direction: str = "en_to_es",
+    ) -> None:
+        with self._lock:
+            if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
+                return
+            self._set_status(SessionStatus.PREPARING)
+
+        if direction == "es_to_en":
+            self._source_lang, self._target_lang = "es", "en"
+        else:
+            self._source_lang, self._target_lang = "en", "es"
+
+        paused_at_startup = False
+        try:
+            self._stop_event.clear()
+            self._playback_abort_event.clear()
+            self._transport_abort_reason = ""
+            with self._buffer_cond:
+                self._segments = []
+                self._buffered = {}
+
+            # 1. Always prioritize the LIVE ACTIVE YouTube video playing on the machine first!
+            clock = self._query_clock(include_url=True)
+            expected_dur: float | None = None
+            start_pos = 0.0
+            live_machine_query = ""
+
+            if clock is not None:
+                self._active_media_title = clock.title
+                expected_dur = clock.duration_sec if clock.duration_sec > 0 else None
+                if 0.0 <= clock.position_sec < max(5.0, clock.duration_sec - 3.0):
+                    start_pos = clock.position_sec
+                if clock.source_url:
+                    live_machine_query = clock.source_url.strip()
+
+            query = live_machine_query or youtube_url.strip()
+            if not query and clock is not None and clock.title:
+                query = f"{clock.title} {clock.artist}".strip()
+
+            if not query:
+                raise ValueError(
+                    "Open a YouTube video in your browser (or paste a YouTube link) and click START."
+                )
+
+            if self._on_detected_source and live_machine_query:
+                self._on_detected_source(live_machine_query)
+
+            paused_at_startup = self._pause_video()
+            # Re-read exact paused position after pause settles so start_pos has zero overshoot
+            settled_clock = self._query_clock(include_url=False)
+            if settled_clock is not None and 0.0 <= settled_clock.position_sec:
+                start_pos = settled_clock.position_sec
+
+            if self._on_info:
+                label = (
+                    (clock.title[:42] + "...")
+                    if (clock and len(clock.title) > 42)
+                    else (clock.title if clock and clock.title else query)
+                )
+                src_name = "Spanish" if self._source_lang == "es" else "English"
+                self._on_info(f"Paused '{label}' — loading {src_name} captions...")
+
+            if hasattr(self._fetcher, "fetch_cues"):
+                raw_cues = self._fetcher.fetch_cues(  # type: ignore[attr-defined]
+                    query,
+                    source_lang=self._source_lang,
+                    expected_duration_sec=expected_dur,
+                )
+            else:
+                raw_cues = self._fetcher.fetch_english_cues(  # type: ignore[attr-defined]
+                    query,
+                    expected_duration_sec=expected_dur,
+                )
+            segments = coalesce_subtitle_cues(raw_cues)
+            if not segments:
+                raise RuntimeError("No readable subtitle lines found in this video.")
+
+            if self._on_info:
+                tgt_name = "English" if self._target_lang == "en" else "Spanish"
+                self._on_info(f"Loading local translator + {tgt_name} voice...")
+            mt = self._mt_provider()
+            tts = self._tts_provider()
+
+            first_idx = 0
+            for idx, seg in enumerate(segments):
+                if seg.end_sec >= start_pos + 0.2:
+                    first_idx = idx
+                    break
+
+            self._segments = segments
+            self._current_video_sec = start_pos
+            self._target_seg_idx = first_idx
+
+            # 2. Mute original English to user's ears via Silent Capture Sink
+            self._route_guard.activate_silent_sink(headset=headset, sink=sink)
+
+            # 3. Pre-generate initial 25-second Spanish buffer BEFORE pressing Play!
+            horizon_end = start_pos + self._initial_buffer_sec
+            initial_indices = [
+                seg.index
+                for seg in segments[first_idx:]
+                if seg.start_sec <= horizon_end
+            ]
+            if not initial_indices and first_idx < len(segments):
+                initial_indices = [segments[first_idx].index]
+
+            total_init = len(initial_indices)
+            for step_n, seg_idx in enumerate(initial_indices, start=1):
+                if self._stop_event.is_set():
+                    return
+                if self._on_info:
+                    self._on_info(
+                        f"Pre-buffering {int(self._initial_buffer_sec)}s Spanish audio "
+                        f"({step_n}/{total_init})..."
+                    )
+                chunk = self._build_chunk(seg_idx, mt, tts, base_length_scale)
+                with self._buffer_cond:
+                    self._buffered[seg_idx] = chunk
+                    self._buffer_cond.notify_all()
+
+            # 4. Register instant Pause/Seek transport hook and resume YouTube playback FIRST!
+            if self._speed_bridge is not None:
+                self._speed_bridge.set_transport_listener(self._on_bridge_transport_event)
+
+            if paused_at_startup:
+                self._resume_video()
+                paused_at_startup = False
+
+            # 5. Launch background lookahead producer (stays 45s ahead) and synced player
+            self._producer_thread = threading.Thread(
+                target=self._lookahead_producer_loop,
+                args=(mt, tts, base_length_scale),
+                name="traductor-yt-lookahead",
+                daemon=True,
+            )
+            self._player_thread = threading.Thread(
+                target=self._clock_synced_playback_loop,
+                args=(headset.output_device_id, start_pos),
+                name="traductor-yt-sync-player",
+                daemon=True,
+            )
+            self._producer_thread.start()
+            self._player_thread.start()
+
+            with self._lock:
+                self._set_status(SessionStatus.ACTIVE)
+            if self._on_info:
+                self._on_info(
+                    f"Synced YouTube dubbing active ({total_init} sentences buffered, "
+                    f"{int(self._lookahead_buffer_sec)}s lookahead)."
+                )
+        except Exception as exc:
+            self._stop_event.set()
+            self._playback_abort_event.set()
+            if self._speed_bridge is not None:
+                self._speed_bridge.set_transport_listener(None)
+                self._speed_bridge.reset_rate()
+            if paused_at_startup:
+                self._resume_video()
+            self._route_guard.restore_previous_output()
+            with self._lock:
+                self._set_status(SessionStatus.ERROR)
+            if self._on_error:
+                self._on_error(str(exc))
+            raise
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._status == SessionStatus.IDLE:
+                self._route_guard.restore_previous_output()
+                return
+
+        self._stop_event.set()
+        self._playback_abort_event.set()
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_transport_listener(None)
+            self._speed_bridge.reset_rate()
+        self._playback.stop()
+        with self._buffer_cond:
+            self._buffer_cond.notify_all()
+
+        if self._producer_thread is not None and self._producer_thread.is_alive():
+            self._producer_thread.join(timeout=2.0)
+        if self._player_thread is not None and self._player_thread.is_alive():
+            self._player_thread.join(timeout=2.0)
+
+        self._producer_thread = None
+        self._player_thread = None
+        self._route_guard.restore_previous_output()
+
+        with self._lock:
+            self._set_status(SessionStatus.IDLE)
+        if self._on_info:
+            self._on_info("Stopped YouTube Pre-Buffer dubbing and restored headset audio.")
+
+    def _raw_cue_slot_for_segment(self, seg_idx: int) -> float:
+        seg = self._segments[seg_idx]
+        if seg_idx + 1 < len(self._segments):
+            return max(0.8, self._segments[seg_idx + 1].start_sec - seg.start_sec - 0.01)
+        return max(1.2, seg.end_sec - seg.start_sec + 1.0)
+
+    def _slot_budget_for_segment(self, seg_idx: int) -> float:
+        return compute_natural_slot_budget(self._segments, seg_idx)
+
+    def _build_chunk(
+        self,
+        seg_idx: int,
+        mt: TextTranslatorPort,
+        tts: SpeechSynthesizerPort,
+        base_length_scale: float,
+    ) -> BufferedDubChunk:
+        seg = self._segments[seg_idx]
+        bridge_active = self._speed_bridge is not None and self._speed_bridge.is_connected
+
+        t0 = time.perf_counter()
+        if hasattr(mt, "translate"):
+            spanish = (
+                mt.translate(  # type: ignore[attr-defined]
+                    seg.english_text,
+                    source_lang=self._source_lang,
+                    target_lang=self._target_lang,
+                )
+                or seg.english_text
+            )
+        else:
+            spanish = mt.translate_en_to_es(seg.english_text) or seg.english_text
+        t1 = time.perf_counter()
+
+        if bridge_active:
+            # Synthesize at natural conversational voice scale first and slow video (~86%-100%)
+            # so Spanish speech stays unhurried and aligned 1:1 with YouTube's subtitle cue!
+            raw_slot_sec = self._raw_cue_slot_for_segment(seg_idx)
+            pcm, rate = tts.synthesize_spanish(spanish, length_scale=base_length_scale)
+            natural_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
+
+            effective_slot_sec = raw_slot_sec
+            if natural_dur > (raw_slot_sec / _MIN_COUPLED_VIDEO_RATE):
+                # Only borrow neighbor pause slack if even 86% video speed needs extra room
+                effective_slot_sec = max(raw_slot_sec, self._slot_budget_for_segment(seg_idx))
+
+            plan = compute_coupled_dubbing_plan(
+                natural_spanish_sec=natural_dur,
+                video_slot_sec=effective_slot_sec,
+                base_voice_scale=base_length_scale,
+                can_adjust_video_speed=True,
+            )
+
+            synth_dur = natural_dur
+            if plan.voice_length_scale < base_length_scale - 0.025:
+                pcm, rate = tts.synthesize_spanish(spanish, length_scale=plan.voice_length_scale)
+                synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
+
+            wall_slot_sec = effective_slot_sec / max(0.80, plan.video_playback_rate)
+            if rate > 0 and synth_dur > wall_slot_sec * 1.015:
+                tempo = min(_MAX_COUPLED_WSOLA_TEMPO, synth_dur / max(0.3, wall_slot_sec * 0.99))
+                if tempo > 1.02:
+                    pcm = time_stretch_pitch_preserving(pcm, sample_rate=rate, rate=tempo)
+
+            t2 = time.perf_counter()
+            return BufferedDubChunk(
+                segment=seg,
+                slot_sec=effective_slot_sec,
+                spanish_text=spanish,
+                pcm=pcm,
+                sample_rate=rate,
+                mt_ms=round((t1 - t0) * 1000.0, 1),
+                tts_ms=round((t2 - t1) * 1000.0, 1),
+                target_video_rate=plan.video_playback_rate,
+            )
+
+        slot_sec = self._slot_budget_for_segment(seg_idx)
+
+        # 1. Estimate optimal neural Piper length_scale directly to avoid redundant TTS passes
+        initial_scale = _estimate_initial_scale(spanish, slot_sec, base_length_scale)
+        pcm, rate = tts.synthesize_spanish(spanish, length_scale=initial_scale)
+        synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
+
+        # 2. If still longer than slot and Piper still has neural headroom, tighten once
+        if synth_dur > slot_sec * 1.01 and initial_scale > _MIN_PIPER_LENGTH_SCALE + 0.04:
+            fitted_scale = compute_fitted_length_scale(initial_scale, synth_dur, slot_sec)
+            if fitted_scale < initial_scale - 0.03:
+                pcm, rate = tts.synthesize_spanish(spanish, length_scale=fitted_scale)
+                synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
+
+        # 3. If Spanish syllable count still slightly exceeds slot, apply pitch-preserving WSOLA
+        if rate > 0 and synth_dur > slot_sec * 1.01:
+            tempo_needed = min(_MAX_WSOLA_TEMPO, synth_dur / max(0.3, slot_sec * 0.98))
+            if tempo_needed > 1.02:
+                pcm = time_stretch_pitch_preserving(pcm, sample_rate=rate, rate=tempo_needed)
+
+        t2 = time.perf_counter()
+
+        return BufferedDubChunk(
+            segment=seg,
+            slot_sec=slot_sec,
+            spanish_text=spanish,
+            pcm=pcm,
+            sample_rate=rate,
+            mt_ms=round((t1 - t0) * 1000.0, 1),
+            tts_ms=round((t2 - t1) * 1000.0, 1),
+            target_video_rate=1.0,
+        )
+
+    def _lookahead_producer_loop(
+        self,
+        mt: TextTranslatorPort,
+        tts: SpeechSynthesizerPort,
+        base_length_scale: float,
+    ) -> None:
+        while not self._stop_event.is_set():
+            next_to_build: int | None = None
+            with self._buffer_cond:
+                horizon = self._current_video_sec + self._lookahead_buffer_sec
+                for idx in range(self._target_seg_idx, len(self._segments)):
+                    seg = self._segments[idx]
+                    if seg.start_sec > horizon:
+                        break
+                    if idx not in self._buffered:
+                        next_to_build = idx
+                        break
+
+                if next_to_build is None:
+                    self._buffer_cond.wait(timeout=0.25)
+                    continue
+
+            try:
+                chunk = self._build_chunk(next_to_build, mt, tts, base_length_scale)
+                with self._buffer_cond:
+                    self._buffered[next_to_build] = chunk
+                    self._buffer_cond.notify_all()
+            except Exception as exc:
+                if self._on_error and not self._stop_event.is_set():
+                    self._on_error(f"Lookahead buffer warning: {exc}")
+                time.sleep(0.2)
+
+    def _read_video_sec(
+        self,
+        fallback_anchor_pos: float,
+        fallback_anchor_wall: float,
+    ) -> tuple[float, bool, float, float]:
+        clock = self._query_clock(include_url=False)
+        if clock is not None and (clock.duration_sec > 0 or clock.position_sec > 0):
+            now_wall = time.monotonic()
+            return clock.position_sec, clock.is_playing, clock.position_sec, now_wall
+        now_wall = time.monotonic()
+        return fallback_anchor_pos + (now_wall - fallback_anchor_wall), True, fallback_anchor_pos, fallback_anchor_wall
+
+    def _clock_synced_playback_loop(
+        self,
+        headset_output_id: str,
+        initial_pos_sec: float,
+    ) -> None:
+        anchor_pos = initial_pos_sec
+        anchor_wall = time.monotonic()
+        last_pos = initial_pos_sec
+        active_video_rate = 1.0
+        # Stores (seg_idx, remaining_pcm, sample_rate, paused_video_sec, next_start) when paused mid-cue
+        paused_resume_state: tuple[int, FloatAudio, int, float, float] | None = None
+
+        while not self._stop_event.is_set():
+            if self._target_seg_idx >= len(self._segments):
+                if self._speed_bridge is not None:
+                    self._speed_bridge.set_target_rate(1.0, controlling=False)
+                time.sleep(0.15)
+                continue
+
+            video_sec, is_playing, anchor_pos, anchor_wall = self._read_video_sec(
+                anchor_pos, anchor_wall
+            )
+            if not is_playing:
+                time.sleep(0.04)
+                continue
+
+            # If we paused mid-sentence, resume cleanly from that exact spot (unless user scrubbed!)
+            if paused_resume_state is not None:
+                p_idx, rem_pcm, p_sr, p_vid_sec, p_next_start = paused_resume_state
+                paused_resume_state = None
+                if abs(video_sec - p_vid_sec) <= 1.25 and rem_pcm.size > int(p_sr * 0.20):
+                    self._playback_abort_event.clear()
+                    self._transport_abort_reason = ""
+                    probe_wall = time.monotonic()
+
+                    def _should_abort_resume() -> bool:
+                        nonlocal probe_wall
+                        if self._stop_event.is_set() or self._playback_abort_event.is_set():
+                            return True
+                        now = time.monotonic()
+                        if now - probe_wall >= 0.05:
+                            probe_wall = now
+                            clk = self._query_clock(include_url=False)
+                            if clk is not None:
+                                if not clk.is_playing:
+                                    self._transport_abort_reason = "pause"
+                                    self._playback_abort_event.set()
+                                    return True
+                                if (
+                                    clk.position_sec < video_sec - 0.8
+                                    or clk.position_sec > p_next_start + 1.5
+                                ):
+                                    self._transport_abort_reason = "seek"
+                                    self._playback_abort_event.set()
+                                    return True
+                        return False
+
+                    played_sec = self._play_interruptible(
+                        headset_output_id, rem_pcm, p_sr, _should_abort_resume
+                    )
+                    post_sec, post_playing, anchor_pos, anchor_wall = self._read_video_sec(
+                        anchor_pos, anchor_wall
+                    )
+                    last_pos = post_sec
+                    if self._stop_event.is_set():
+                        break
+                    if not post_playing or self._transport_abort_reason == "pause":
+                        consumed = int(round(played_sec * p_sr))
+                        if consumed < rem_pcm.shape[0] - int(p_sr * 0.20):
+                            paused_resume_state = (
+                                p_idx,
+                                rem_pcm[consumed:],
+                                p_sr,
+                                post_sec,
+                                p_next_start,
+                            )
+                        continue
+                    if self._transport_abort_reason == "seek":
+                        new_idx = self._find_segment_index_for_time(post_sec)
+                        with self._buffer_cond:
+                            self._target_seg_idx = new_idx
+                            self._current_video_sec = post_sec
+                            self._buffer_cond.notify_all()
+                        continue
+                    with self._buffer_cond:
+                        self._target_seg_idx = p_idx + 1
+                        self._buffer_cond.notify_all()
+                    continue
+
+            # Detect user timeline scrub / seek (> 2.0 seconds discontinuity)
+            if abs(video_sec - last_pos) > 2.0:
+                new_idx = self._find_segment_index_for_time(video_sec)
+                with self._buffer_cond:
+                    self._target_seg_idx = new_idx
+                    self._current_video_sec = video_sec
+                    self._buffer_cond.notify_all()
+                last_pos = video_sec
+                continue
+
+            last_pos = video_sec
+            seg_idx = self._target_seg_idx
+            with self._buffer_cond:
+                self._current_video_sec = video_sec
+                self._buffer_cond.notify_all()
+                seg = self._segments[seg_idx]
+
+            # Wait with high precision until video reaches this segment's start timestamp
+            if video_sec < seg.start_sec - 0.03:
+                # During long silent video gaps (> 1.0s), let video glide smoothly at 1.00x normal speed
+                if (
+                    seg.start_sec - video_sec > 1.0
+                    and self._speed_bridge is not None
+                    and self._speed_bridge.is_connected
+                    and active_video_rate < 0.999
+                ):
+                    active_video_rate = 1.0
+                    self._speed_bridge.set_target_rate(1.0, controlling=True)
+                sleep_for = min(0.035, max(0.008, seg.start_sec - video_sec - 0.02))
+                time.sleep(sleep_for)
+                continue
+
+            # If video jumped completely past this segment, advance cleanly
+            next_start = (
+                self._segments[seg_idx + 1].start_sec
+                if seg_idx + 1 < len(self._segments)
+                else seg.end_sec + 1.5
+            )
+            if video_sec >= next_start - 0.15 and seg_idx + 1 < len(self._segments):
+                with self._buffer_cond:
+                    self._target_seg_idx += 1
+                continue
+
+            chunk = self._wait_or_rebuffer_chunk(seg_idx)
+            if chunk is None or self._stop_event.is_set():
+                break
+
+            # Apply coupled dynamic YouTube playbackRate (0.86x..1.00x) right as sentence starts!
+            bridge_live = self._speed_bridge is not None and self._speed_bridge.is_connected
+            if bridge_live and self._speed_bridge is not None:
+                if chunk.target_video_rate <= active_video_rate:
+                    desired_rate = chunk.target_video_rate
+                else:
+                    desired_rate = round(min(chunk.target_video_rate, active_video_rate + 0.05), 3)
+                self._speed_bridge.set_target_rate(desired_rate, controlling=True)
+                active_video_rate = desired_rate
+            else:
+                active_video_rate = 1.0
+
+            # Refresh exact live clock right before firing audio to compute closed-loop budget!
+            # Only spend borrowed neighbor slack when entering this cue on time (<= +80ms drift);
+            # if a prior cue handed off late, snap back to next_start to reel drift to zero.
+            video_now, _, anchor_pos, anchor_wall = self._read_video_sec(anchor_pos, anchor_wall)
+            last_pos = video_now
+            entering_on_time = video_now <= seg.start_sec + (0.32 if bridge_live else 0.08)
+            effective_deadline = (
+                max(next_start - 0.02, seg.start_sec + chunk.slot_sec)
+                if entering_on_time
+                else (next_start - 0.02)
+            )
+            video_span_remaining = max(0.35, effective_deadline - max(video_now, seg.start_sec))
+            remaining_budget = max(0.45, video_span_remaining / max(0.80, active_video_rate))
+
+            pcm_to_play = chunk.pcm
+            cur_dur = chunk.duration_sec
+
+            # Closed-Loop Drift Reel-In: if live clock is behind, apply subtle WSOLA catch-up.
+            # When the YouTube Speed Bridge is active and on time, tolerate 5% polling jitter
+            # without touching the voice so speech remains 100% natural!
+            wsola_trigger_margin = 1.05 if (bridge_live and entering_on_time) else 1.02
+            if chunk.sample_rate > 0 and cur_dur > remaining_budget * wsola_trigger_margin:
+                if bridge_live and entering_on_time:
+                    tempo_cap = _MAX_COUPLED_WSOLA_TEMPO
+                elif entering_on_time:
+                    tempo_cap = _MAX_WSOLA_TEMPO
+                else:
+                    tempo_cap = _LIVE_CATCHUP_WSOLA_CAP
+                live_tempo = min(tempo_cap, cur_dur / remaining_budget)
+                if live_tempo > 1.02:
+                    pcm_to_play = time_stretch_pitch_preserving(
+                        pcm_to_play,
+                        sample_rate=chunk.sample_rate,
+                        rate=live_tempo,
+                    )
+                    cur_dur = pcm_to_play.shape[0] / float(chunk.sample_rate)
+
+            if self._on_translation and not self._stop_event.is_set():
+                self._on_translation(
+                    TranslationEvent(
+                        source_text=chunk.segment.english_text,
+                        translated_text=chunk.spanish_text,
+                        asr_ms=0.0,
+                        mt_ms=chunk.mt_ms,
+                        tts_ms=chunk.tts_ms,
+                        total_ms=round(chunk.mt_ms + chunk.tts_ms, 1),
+                    )
+                )
+
+            if pcm_to_play.size > 0 and not self._stop_event.is_set():
+                # Play continuously with <40ms instant abort on user Pause or Timeline Seek!
+                self._playback_abort_event.clear()
+                self._transport_abort_reason = ""
+                play_probe_wall = time.monotonic()
+                play_start_sec = video_now
+
+                def _should_abort_cue() -> bool:
+                    nonlocal play_probe_wall
+                    if self._stop_event.is_set() or self._playback_abort_event.is_set():
+                        return True
+                    now = time.monotonic()
+                    if now - play_probe_wall >= 0.05:
+                        play_probe_wall = now
+                        clk = self._query_clock(include_url=False)
+                        if clk is not None:
+                            if not clk.is_playing:
+                                self._transport_abort_reason = "pause"
+                                self._playback_abort_event.set()
+                                return True
+                            if (
+                                clk.position_sec < play_start_sec - 0.8
+                                or clk.position_sec > next_start + 1.5
+                            ):
+                                self._transport_abort_reason = "seek"
+                                self._playback_abort_event.set()
+                                return True
+                    return False
+
+                played_sec = self._play_interruptible(
+                    headset_output_id,
+                    pcm_to_play,
+                    chunk.sample_rate,
+                    _should_abort_cue,
+                )
+
+                post_sec, post_playing, anchor_pos, anchor_wall = self._read_video_sec(
+                    anchor_pos, anchor_wall
+                )
+                last_pos = post_sec
+                if self._stop_event.is_set():
+                    break
+
+                if not post_playing or self._transport_abort_reason == "pause":
+                    consumed = int(round(played_sec * chunk.sample_rate))
+                    if consumed < pcm_to_play.shape[0] - int(chunk.sample_rate * 0.20):
+                        paused_resume_state = (
+                            seg_idx,
+                            pcm_to_play[consumed:],
+                            chunk.sample_rate,
+                            post_sec,
+                            next_start,
+                        )
+                    continue
+
+                if self._transport_abort_reason == "seek":
+                    new_idx = self._find_segment_index_for_time(post_sec)
+                    with self._buffer_cond:
+                        self._target_seg_idx = new_idx
+                        self._current_video_sec = post_sec
+                        self._buffer_cond.notify_all()
+                    continue
+            else:
+                post_sec, _, anchor_pos, anchor_wall = self._read_video_sec(
+                    anchor_pos, anchor_wall
+                )
+                last_pos = post_sec
+
+            with self._buffer_cond:
+                cleanup_idx = seg_idx - 2
+                if cleanup_idx in self._buffered:
+                    del self._buffered[cleanup_idx]
+                self._target_seg_idx = seg_idx + 1
+                self._buffer_cond.notify_all()
+
+    def _wait_or_rebuffer_chunk(self, seg_idx: int) -> BufferedDubChunk | None:
+        with self._buffer_cond:
+            if seg_idx in self._buffered:
+                return self._buffered[seg_idx]
+
+        rebuffer_paused = self._pause_video()
+        if self._on_info:
+            self._on_info("Re-buffering Spanish audio from video timestamp...")
+        try:
+            deadline = time.monotonic() + 25.0
+            with self._buffer_cond:
+                self._buffer_cond.notify_all()
+                while (
+                    seg_idx not in self._buffered
+                    and not self._stop_event.is_set()
+                    and time.monotonic() < deadline
+                ):
+                    self._buffer_cond.wait(timeout=0.15)
+                return self._buffered.get(seg_idx)
+        finally:
+            if rebuffer_paused and not self._stop_event.is_set():
+                self._resume_video()
+
+    def _set_status(self, new_status: SessionStatus) -> None:
+        self._status = new_status
+        if self._on_status:
+            self._on_status(new_status)
+
+    def _safe_atexit(self) -> None:
+        try:
+            self.stop()
+        except Exception:
+            try:
+                self._route_guard.restore_previous_output()
+            except Exception:
+                pass

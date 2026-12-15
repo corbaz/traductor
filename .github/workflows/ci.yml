@@ -1,0 +1,22 @@
+name: Traductor CI (Windows & macOS)
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Sync dependencies
+        run: uv sync --python 3.12
+      - name: Run core automated tests
+        run: uv run pytest tests/test_headset_matcher.py tests/test_config_store.py tests/test_vad_segmenter.py tests/test_youtube_prebuffer.py tests/test_zero_drift_sync.py tests/test_single_instance_and_no_mid_pause.py -v

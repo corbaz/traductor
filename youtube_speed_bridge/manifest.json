@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Traductor — YouTube Natural Speed Bridge",
+  "version": "1.2.0",
+  "description": "100% local 127.0.0.1 bridge coordinating YouTube playback speed (~88%-100%) with natural Spanish speech and live on-video HUD.",
+  "permissions": [
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://www.youtube.com/*",
+    "https://m.youtube.com/*"
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "Traductor — YouTube Speed Bridge",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "version_name": "2026.1215.2010"
+}

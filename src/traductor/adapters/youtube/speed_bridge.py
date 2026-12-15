@@ -1,0 +1,419 @@
+"""100% local localhost HTTP bridge syncing YouTube HTML5 video speed (0.86x..1.00x) and clock."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import html
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import threading
+import time
+import urllib.request
+
+from traductor._version import APP_VERSION
+from traductor.domain.models import MediaClockSnapshot
+
+DEFAULT_BRIDGE_PORT = 18765
+_CONNECTION_TTL_SEC = 2.8
+
+
+class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    # Critical on Windows: SO_REUSEADDR allows multiple stale processes to co-bind the same port
+    # while routing traffic to the oldest zombie process. Enforce exclusive ownership on win32!
+    allow_reuse_address = sys.platform != "win32"
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def request_previous_bridge_shutdown(
+    host: str = "127.0.0.1",
+    port: int = DEFAULT_BRIDGE_PORT,
+    timeout_sec: float = 1.2,
+) -> bool:
+    """Ask any older running Traductor instance on localhost to shut down cleanly."""
+    req = urllib.request.Request(
+        f"http://{host}:{port}/shutdown",
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+class YoutubeSpeedBridgeServer:
+    """Lightweight 127.0.0.1 JSON server talking to the local YouTube Speed Bridge extension."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = DEFAULT_BRIDGE_PORT,
+        on_shutdown_requested: Callable[[], None] | None = None,
+    ) -> None:
+        self._host = host
+        self._requested_port = int(port)
+        self._actual_port = int(port)
+        self._on_shutdown_requested = on_shutdown_requested
+        self._transport_listener: Callable[[bool, float, str], None] | None = None
+
+        self._lock = threading.Lock()
+        self._target_rate = 1.0
+        self._controlling = False
+        self._pending_action = "none"
+
+        self._last_tick_wall = 0.0
+        self._last_url = ""
+        self._last_title = ""
+        self._last_pos_sec = 0.0
+        self._last_dur_sec = 0.0
+        self._last_paused = True
+        self._last_reported_rate = 1.0
+
+        self._server: _ExclusiveThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def port(self) -> int:
+        return self._actual_port
+
+    @property
+    def target_rate(self) -> float:
+        with self._lock:
+            return self._target_rate
+
+    @property
+    def is_connected(self) -> bool:
+        with self._lock:
+            return (time.monotonic() - self._last_tick_wall) <= _CONNECTION_TTL_SEC
+
+    @property
+    def is_controlling(self) -> bool:
+        with self._lock:
+            return self._controlling
+
+    @property
+    def last_reported_rate(self) -> float:
+        with self._lock:
+            return self._last_reported_rate
+
+    @property
+    def setup_url(self) -> str:
+        return f"http://{self._host}:{self._actual_port}/setup"
+
+    def start(self) -> bool:
+        with self._lock:
+            if self._server is not None:
+                return True
+
+        bridge = self
+
+        class _BridgeHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                del format, args
+
+            def _send_json(self, status: int, payload: dict[str, object]) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _send_html(self, status: int, html_body: str) -> None:
+                raw = html_body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self._send_json(200, {"ok": True})
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path.startswith("/health"):
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "version": APP_VERSION,
+                            "pid": os.getpid(),
+                            "connected": bridge.is_connected,
+                            "controlling": bridge.is_controlling,
+                            "target_rate": bridge.target_rate,
+                            "reported_rate": bridge.last_reported_rate,
+                        },
+                    )
+                    return
+                if self.path.startswith("/setup"):
+                    self._send_html(200, bridge._build_setup_html())
+                    return
+                self._send_json(404, {"error": "not_found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path.startswith("/shutdown"):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length > 0:
+                        _ = self.rfile.read(min(length, 4096))
+                    self._send_json(200, {"ok": True, "shutting_down": True})
+                    if bridge._on_shutdown_requested is not None:
+                        threading.Timer(0.05, bridge._on_shutdown_requested).start()
+                    return
+                if not self.path.startswith("/sync"):
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = self.rfile.read(max(0, min(length, 32768)))
+                    data = json.loads(body.decode("utf-8")) if body else {}
+                    reply = bridge._handle_sync_tick(data)
+                    self._send_json(200, reply)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+
+        try:
+            srv = _ExclusiveThreadingHTTPServer((self._host, self._requested_port), _BridgeHandler)
+        except OSError:
+            return False
+
+        self._actual_port = int(srv.server_address[1])
+        self._server = srv
+        self._thread = threading.Thread(
+            target=srv.serve_forever,
+            kwargs={"poll_interval": 0.15},
+            name="traductor-yt-speed-bridge",
+            daemon=True,
+        )
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self.reset_rate()
+        srv = self._server
+        self._server = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+
+    def set_target_rate(self, rate: float, controlling: bool = True) -> None:
+        clamped = round(max(0.85, min(1.00, float(rate))), 3)
+        with self._lock:
+            self._target_rate = clamped
+            self._controlling = bool(controlling)
+
+    def reset_rate(self) -> None:
+        with self._lock:
+            self._target_rate = 1.0
+            self._controlling = False
+            self._pending_action = "none"
+
+    def set_transport_listener(
+        self,
+        listener: Callable[[bool, float, str], None] | None,
+    ) -> None:
+        """Register an instant callback invoked on pause, play, or timeline seek events."""
+        with self._lock:
+            self._transport_listener = listener
+
+    def queue_action(self, action: str) -> None:
+        if action in ("pause", "play", "none"):
+            with self._lock:
+                self._pending_action = action
+
+    def get_live_clock(self) -> MediaClockSnapshot | None:
+        with self._lock:
+            now = time.monotonic()
+            elapsed = now - self._last_tick_wall
+            if elapsed > _CONNECTION_TTL_SEC:
+                return None
+
+            pos = self._last_pos_sec
+            if not self._last_paused and elapsed > 0.0:
+                pos += elapsed * self._last_reported_rate
+            if self._last_dur_sec > 0.0:
+                pos = min(self._last_dur_sec, pos)
+
+            return MediaClockSnapshot(
+                app_id="YouTubeSpeedBridge",
+                title=self._last_title,
+                artist="YouTube",
+                position_sec=max(0.0, pos),
+                duration_sec=max(0.0, self._last_dur_sec),
+                is_playing=not self._last_paused,
+                source_url=self._last_url or None,
+            )
+
+    def _handle_sync_tick(self, data: dict[str, object]) -> dict[str, object]:
+        now = time.monotonic()
+        listener: Callable[[bool, float, str], None] | None = None
+        should_notify = False
+        event_name = str(data.get("event") or "tick").strip().lower()
+        with self._lock:
+            prev_paused = self._last_paused
+            prev_pos = self._last_pos_sec
+            prev_wall = self._last_tick_wall
+
+            self._last_tick_wall = now
+            self._last_url = str(data.get("url") or "").strip()
+            raw_title = str(data.get("title") or "").strip()
+            self._last_title = raw_title.removesuffix(" - YouTube").strip()
+            new_pos = max(0.0, float(data.get("currentTime") or 0.0))  # type: ignore[arg-type]
+            self._last_pos_sec = new_pos
+            self._last_dur_sec = max(0.0, float(data.get("duration") or 0.0))  # type: ignore[arg-type]
+            new_paused = bool(data.get("paused", False))
+            self._last_paused = new_paused
+            reported_rate = float(data.get("playbackRate") or 1.0)  # type: ignore[arg-type]
+            self._last_reported_rate = max(0.25, min(4.0, reported_rate))
+
+            expected_pos = (
+                prev_pos + (now - prev_wall) * self._last_reported_rate
+                if (prev_wall > 0 and not prev_paused)
+                else prev_pos
+            )
+            seek_jump = prev_wall > 0 and abs(new_pos - expected_pos) > 1.6
+            if (
+                event_name in ("pause", "play", "seeking", "seeked")
+                or new_paused != prev_paused
+                or seek_jump
+            ):
+                listener = self._transport_listener
+                should_notify = listener is not None
+                if seek_jump and event_name == "tick":
+                    event_name = "seeking"
+
+            action = self._pending_action
+            self._pending_action = "none"
+            reply = {
+                "app_version": APP_VERSION,
+                "target_rate": self._target_rate,
+                "controlling": self._controlling,
+                "action": action,
+            }
+
+        if should_notify and listener is not None:
+            try:
+                listener(not new_paused, new_pos, event_name)
+            except Exception:
+                pass
+        return reply
+
+    def _build_setup_html(self) -> str:
+        ext_dir = str(Path(__file__).resolve().parents[4] / "youtube_speed_bridge")
+        safe_dir = html.escape(ext_dir)
+        js_dir = json.dumps(ext_dir)
+        return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Traductor — Activate YouTube Speed Bridge</title>
+  <style>
+    body {{
+      margin: 0; padding: 36px 20px; background: #0F172A; color: #F8FAFC;
+      font-family: 'Segoe UI', -apple-system, sans-serif; display: flex; justify-content: center;
+    }}
+    .wrap {{ max-width: 640px; width: 100%; }}
+    .card {{
+      background: #1E293B; border: 1px solid #334155; border-radius: 12px;
+      padding: 22px 24px; margin-bottom: 16px;
+    }}
+    h1 {{ margin: 0 0 8px 0; font-size: 22px; }}
+    .radar {{
+      display: flex; align-items: center; gap: 12px; padding: 14px 16px;
+      border-radius: 10px; background: #0F172A; border: 1px solid #F59E0B;
+      font-weight: 700; font-size: 15px; color: #FBBF24; margin-bottom: 16px;
+    }}
+    .radar.ok {{ border-color: #10B981; color: #34D399; background: #052E16; }}
+    .dot {{
+      width: 12px; height: 12px; border-radius: 50%; background: #F59E0B;
+      box-shadow: 0 0 10px #F59E0B;
+    }}
+    .radar.ok .dot {{ background: #10B981; box-shadow: 0 0 12px #10B981; }}
+    .step {{ margin: 14px 0; line-height: 1.55; color: #E2E8F0; }}
+    code {{
+      background: #0F172A; border: 1px solid #475569; padding: 4px 8px;
+      border-radius: 6px; color: #38BDF8; font-size: 13px;
+    }}
+    .btn {{
+      background: #334155; color: #F8FAFC; border: 1px solid #475569;
+      padding: 7px 14px; border-radius: 6px; cursor: pointer; font-weight: 600;
+      margin-left: 8px;
+    }}
+    .btn:hover {{ background: #475569; }}
+    .btn.primary {{ background: #10B981; color: #052E16; border: none; padding: 10px 18px; }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Traductor — Local YouTube Speed Bridge</h1>
+      <p style="color:#94A3B8;margin-top:0;">
+        Connects YouTube directly to Traductor on <code>127.0.0.1:{self._actual_port}</code> so video speed glides smoothly (~88%–100%) with natural Spanish speech.
+      </p>
+      <div id="radarBox" class="radar">
+        <span class="dot"></span>
+        <span id="radarText">Waiting for extension + open YouTube video tab...</span>
+      </div>
+
+      <div class="step">
+        <strong>Step 1:</strong> Open a new browser tab, paste <code>chrome://extensions</code> (or <code>edge://extensions</code>), and enable <strong>Developer mode</strong> (top-right).
+        <button class="btn" onclick="navigator.clipboard.writeText('chrome://extensions')">Copy chrome://extensions</button>
+      </div>
+      <div class="step">
+        <strong>Step 2:</strong> Drag the highlighted <code>youtube_speed_bridge</code> folder from the Windows Explorer window we just opened directly onto <code>chrome://extensions</code> (or click <strong>Load unpacked</strong> and paste):<br/>
+        <div style="margin-top:8px;">
+          <code>{safe_dir}</code>
+          <button class="btn" onclick='navigator.clipboard.writeText({js_dir})'>Copy Folder Path</button>
+        </div>
+      </div>
+      <div class="step">
+        <strong>Step 3:</strong> Once loaded, it <strong>auto-starts immediately</strong> on your open YouTube tab (you will see a green <strong>Traductor Sync</strong> badge in the top-right corner of the YouTube player!).
+        <div style="margin-top:12px;">
+          <a href="https://www.youtube.com" target="_blank"><button class="btn primary">Open YouTube Now</button></a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    async function pollHealth() {{
+      try {{
+        const r = await fetch('/health');
+        const d = await r.json();
+        const box = document.getElementById('radarBox');
+        const txt = document.getElementById('radarText');
+        if (d.connected) {{
+          box.className = 'radar ok';
+          const pct = Math.round((d.reported_rate || 1.0) * 100);
+          txt.textContent = 'CONNECTED & ACTIVE! Extension is live on YouTube (Video speed: ' + pct + '%). You can close this setup tab.';
+        }} else {{
+          box.className = 'radar';
+          txt.textContent = 'Waiting for extension + open YouTube video tab...';
+        }}
+      }} catch (_e) {{}}
+    }}
+    setInterval(pollHealth, 600);
+    pollHealth();
+  </script>
+</body>
+</html>"""
