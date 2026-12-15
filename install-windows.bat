@@ -28,8 +28,8 @@ if exist ".git" (
     git config core.hooksPath .githooks >nul 2>nul
 )
 
-echo [3/4] Creating Desktop shortcut (Traductor)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Traductor.lnk'); $s.TargetPath = '%~dp0.venv\Scripts\pythonw.exe'; $s.Arguments = '-m traductor'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'Traductor - Local Live Audio Translator'; $s.Save()"
+echo [3/4] Creating Desktop shortcut (Traductor with YT icon)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Traductor.lnk'); $s.TargetPath = '%~dp0.venv\Scripts\pythonw.exe'; $s.Arguments = '-m traductor'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0assets\traductor.ico,0'; $s.Description = 'Traductor - Local Live Audio Dubbing'; $s.Save()"
 
 echo [4/4] Launching Traductor...
 start "" "%~dp0.venv\Scripts\pythonw.exe" -m traductor

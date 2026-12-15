@@ -15,6 +15,7 @@ import time
 import urllib.request
 
 from traductor._version import APP_VERSION
+from traductor.adapters.youtube.transcript_fetcher import extract_youtube_video_id
 from traductor.domain.models import MediaClockSnapshot
 
 DEFAULT_BRIDGE_PORT = 18765
@@ -71,9 +72,11 @@ class YoutubeSpeedBridgeServer:
         self._target_rate = 1.0
         self._controlling = False
         self._pending_action = "none"
+        self._pending_seek_sec: float | None = None
 
         self._last_tick_wall = 0.0
         self._last_url = ""
+        self._last_video_id: str | None = None
         self._last_title = ""
         self._last_pos_sec = 0.0
         self._last_dur_sec = 0.0
@@ -228,12 +231,13 @@ class YoutubeSpeedBridgeServer:
             self._target_rate = 1.0
             self._controlling = False
             self._pending_action = "none"
+            self._pending_seek_sec = None
 
     def set_transport_listener(
         self,
         listener: Callable[[bool, float, str], None] | None,
     ) -> None:
-        """Register an instant callback invoked on pause, play, or timeline seek events."""
+        """Register an instant callback invoked on pause, play, seek, or video change events."""
         with self._lock:
             self._transport_listener = listener
 
@@ -241,6 +245,15 @@ class YoutubeSpeedBridgeServer:
         if action in ("pause", "play", "none"):
             with self._lock:
                 self._pending_action = action
+
+    def queue_seek(self, seconds: float) -> None:
+        with self._lock:
+            self._pending_seek_sec = max(0.0, float(seconds))
+
+    def queue_seek_and_pause(self, seconds: float = 0.0) -> None:
+        with self._lock:
+            self._pending_seek_sec = max(0.0, float(seconds))
+            self._pending_action = "pause"
 
     def get_live_clock(self) -> MediaClockSnapshot | None:
         with self._lock:
@@ -274,9 +287,14 @@ class YoutubeSpeedBridgeServer:
             prev_paused = self._last_paused
             prev_pos = self._last_pos_sec
             prev_wall = self._last_tick_wall
+            prev_vid = self._last_video_id
 
             self._last_tick_wall = now
-            self._last_url = str(data.get("url") or "").strip()
+            new_url = str(data.get("url") or "").strip()
+            self._last_url = new_url
+            new_vid = extract_youtube_video_id(new_url)
+            if new_vid is not None:
+                self._last_video_id = new_vid
             raw_title = str(data.get("title") or "").strip()
             self._last_title = raw_title.removesuffix(" - YouTube").strip()
             new_pos = max(0.0, float(data.get("currentTime") or 0.0))  # type: ignore[arg-type]
@@ -287,6 +305,11 @@ class YoutubeSpeedBridgeServer:
             reported_rate = float(data.get("playbackRate") or 1.0)  # type: ignore[arg-type]
             self._last_reported_rate = max(0.25, min(4.0, reported_rate))
 
+            video_changed = (
+                prev_vid is not None
+                and new_vid is not None
+                and new_vid != prev_vid
+            )
             expected_pos = (
                 prev_pos + (now - prev_wall) * self._last_reported_rate
                 if (prev_wall > 0 and not prev_paused)
@@ -294,22 +317,28 @@ class YoutubeSpeedBridgeServer:
             )
             seek_jump = prev_wall > 0 and abs(new_pos - expected_pos) > 1.6
             if (
-                event_name in ("pause", "play", "seeking", "seeked")
+                video_changed
+                or event_name in ("pause", "play", "seeking", "seeked", "video_changed")
                 or new_paused != prev_paused
                 or seek_jump
             ):
                 listener = self._transport_listener
                 should_notify = listener is not None
-                if seek_jump and event_name == "tick":
+                if video_changed:
+                    event_name = "video_changed"
+                elif seek_jump and event_name == "tick":
                     event_name = "seeking"
 
             action = self._pending_action
             self._pending_action = "none"
+            seek_to = self._pending_seek_sec
+            self._pending_seek_sec = None
             reply = {
                 "app_version": APP_VERSION,
                 "target_rate": self._target_rate,
                 "controlling": self._controlling,
                 "action": action,
+                "seek_to": seek_to,
             }
 
         if should_notify and listener is not None:

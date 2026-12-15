@@ -1,3 +1,7 @@
 @echo off
 cd /d "%~dp0"
-start "" uv run pythonw -m traductor
+if not exist "%~dp0.venv\Scripts\pythonw.exe" (
+    uv sync --python 3.12
+)
+start "" "%~dp0.venv\Scripts\pythonw.exe" -m traductor
+exit

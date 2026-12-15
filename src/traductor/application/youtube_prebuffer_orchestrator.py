@@ -14,6 +14,7 @@ from traductor.adapters.youtube.transcript_fetcher import (
     SubtitleSegment,
     YoutubeTranscriptFetcher,
     coalesce_subtitle_cues,
+    extract_youtube_video_id,
 )
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.domain.models import (
@@ -230,6 +231,8 @@ class YoutubePreBufferOrchestrator:
         self._current_video_sec = 0.0
         self._target_seg_idx = 0
         self._active_media_title = ""
+        self._active_video_id: str | None = None
+        self._video_generation = 0
         self._source_lang = "en"
         self._target_lang = "es"
 
@@ -264,7 +267,10 @@ class YoutubePreBufferOrchestrator:
 
     def _on_bridge_transport_event(self, is_playing: bool, pos_sec: float, event_name: str) -> None:
         del pos_sec
-        if not is_playing or event_name == "pause":
+        if event_name == "video_changed":
+            self._transport_abort_reason = "video_changed"
+            self._playback_abort_event.set()
+        elif not is_playing or event_name == "pause":
             self._transport_abort_reason = "pause"
             self._playback_abort_event.set()
         elif event_name in ("seeking", "seeked"):
@@ -324,19 +330,22 @@ class YoutubePreBufferOrchestrator:
             self._playback_abort_event.clear()
             self._transport_abort_reason = ""
             with self._buffer_cond:
+                self._video_generation += 1
                 self._segments = []
                 self._buffered = {}
+                self._active_video_id = None
 
             # 1. Always prioritize the LIVE ACTIVE YouTube video playing on the machine first!
             clock = self._query_clock(include_url=True)
             expected_dur: float | None = None
             start_pos = 0.0
             live_machine_query = ""
+            bridge_connected = self._speed_bridge is not None and self._speed_bridge.is_connected
 
             if clock is not None:
                 self._active_media_title = clock.title
                 expected_dur = clock.duration_sec if clock.duration_sec > 0 else None
-                if 0.0 <= clock.position_sec < max(5.0, clock.duration_sec - 3.0):
+                if not bridge_connected and 0.0 <= clock.position_sec < max(5.0, clock.duration_sec - 3.0):
                     start_pos = clock.position_sec
                 if clock.source_url:
                     live_machine_query = clock.source_url.strip()
@@ -350,14 +359,27 @@ class YoutubePreBufferOrchestrator:
                     "Open a YouTube video in your browser (or paste a YouTube link) and click START."
                 )
 
+            self._active_video_id = extract_youtube_video_id(query)
             if self._on_detected_source and live_machine_query:
                 self._on_detected_source(live_machine_query)
 
-            paused_at_startup = self._pause_video()
-            # Re-read exact paused position after pause settles so start_pos has zero overshoot
-            settled_clock = self._query_clock(include_url=False)
-            if settled_clock is not None and 0.0 <= settled_clock.position_sec:
-                start_pos = settled_clock.position_sec
+            # Rewind the active YouTube video straight back to 0:00 and pause while pre-buffering!
+            if bridge_connected and self._speed_bridge is not None:
+                self._speed_bridge.queue_seek_and_pause(0.0)
+                paused_at_startup = True
+                start_pos = 0.0
+                # Wait briefly for browser tab to apply seek_to=0.0 & pause cleanly
+                settle_deadline = time.monotonic() + 0.45
+                while time.monotonic() < settle_deadline:
+                    clk_check = self._speed_bridge.get_live_clock()
+                    if clk_check is not None and not clk_check.is_playing and clk_check.position_sec <= 0.6:
+                        break
+                    time.sleep(0.03)
+            else:
+                paused_at_startup = self._pause_video()
+                settled_clock = self._query_clock(include_url=False)
+                if settled_clock is not None and 0.0 <= settled_clock.position_sec:
+                    start_pos = settled_clock.position_sec
 
             if self._on_info:
                 label = (
@@ -443,7 +465,7 @@ class YoutubePreBufferOrchestrator:
             )
             self._player_thread = threading.Thread(
                 target=self._clock_synced_playback_loop,
-                args=(headset.output_device_id, start_pos),
+                args=(headset.output_device_id, start_pos, mt, tts, base_length_scale),
                 name="traductor-yt-sync-player",
                 daemon=True,
             )
@@ -617,7 +639,9 @@ class YoutubePreBufferOrchestrator:
     ) -> None:
         while not self._stop_event.is_set():
             next_to_build: int | None = None
+            build_gen = 0
             with self._buffer_cond:
+                build_gen = self._video_generation
                 horizon = self._current_video_sec + self._lookahead_buffer_sec
                 for idx in range(self._target_seg_idx, len(self._segments)):
                     seg = self._segments[idx]
@@ -634,8 +658,10 @@ class YoutubePreBufferOrchestrator:
             try:
                 chunk = self._build_chunk(next_to_build, mt, tts, base_length_scale)
                 with self._buffer_cond:
-                    self._buffered[next_to_build] = chunk
-                    self._buffer_cond.notify_all()
+                    # Discard stale chunk if user switched to a new playlist video while building!
+                    if build_gen == self._video_generation:
+                        self._buffered[next_to_build] = chunk
+                        self._buffer_cond.notify_all()
             except Exception as exc:
                 if self._on_error and not self._stop_event.is_set():
                     self._on_error(f"Lookahead buffer warning: {exc}")
@@ -653,10 +679,116 @@ class YoutubePreBufferOrchestrator:
         now_wall = time.monotonic()
         return fallback_anchor_pos + (now_wall - fallback_anchor_wall), True, fallback_anchor_pos, fallback_anchor_wall
 
+    def _detect_new_video_url(self) -> str | None:
+        """Return new YouTube URL if the browser navigated to a different playlist/sidebar video."""
+        if not self._active_video_id:
+            return None
+        clk = self._query_clock(include_url=False)
+        if clk is None or not clk.source_url:
+            return None
+        live_vid = extract_youtube_video_id(clk.source_url)
+        if live_vid and live_vid != self._active_video_id:
+            return clk.source_url.strip()
+        return None
+
+    def _switch_to_new_video(
+        self,
+        new_url: str,
+        mt: TextTranslatorPort,
+        tts: SpeechSynthesizerPort,
+        base_length_scale: float,
+    ) -> bool:
+        """Flush previous video buffer completely, rewind new video to 0:00, and pre-buffer."""
+        new_vid = extract_youtube_video_id(new_url)
+        if not new_vid or self._stop_event.is_set():
+            return False
+
+        # 1. Immediately flush stale audio buffer & advance generation so producer drops old work
+        with self._buffer_cond:
+            self._video_generation += 1
+            self._segments = []
+            self._buffered = {}
+            self._target_seg_idx = 0
+            self._current_video_sec = 0.0
+            self._active_video_id = new_vid
+            self._buffer_cond.notify_all()
+
+        self._playback_abort_event.clear()
+        self._transport_abort_reason = ""
+        if self._on_detected_source:
+            self._on_detected_source(new_url)
+        if self._on_info:
+            self._on_info("New YouTube video detected — rewinding to 0:00 & loading captions...")
+
+        # 2. Pause & rewind the new video cleanly to 0:00 while pre-buffering
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            self._speed_bridge.set_target_rate(1.0, controlling=True)
+            self._speed_bridge.queue_seek_and_pause(0.0)
+            settle_deadline = time.monotonic() + 0.40
+            while time.monotonic() < settle_deadline and not self._stop_event.is_set():
+                clk = self._speed_bridge.get_live_clock()
+                if clk is not None and not clk.is_playing and clk.position_sec <= 0.6:
+                    break
+                time.sleep(0.03)
+        else:
+            self._pause_video()
+
+        try:
+            if hasattr(self._fetcher, "fetch_cues"):
+                raw_cues = self._fetcher.fetch_cues(  # type: ignore[attr-defined]
+                    new_url,
+                    source_lang=self._source_lang,
+                )
+            else:
+                raw_cues = self._fetcher.fetch_english_cues(new_url)  # type: ignore[attr-defined]
+            new_segments = coalesce_subtitle_cues(raw_cues)
+            if not new_segments or self._stop_event.is_set():
+                if self._on_info:
+                    self._on_info("New video has no captions available.")
+                self._resume_video()
+                return False
+
+            with self._buffer_cond:
+                self._segments = new_segments
+                self._target_seg_idx = 0
+                self._current_video_sec = 0.0
+
+            horizon_end = self._initial_buffer_sec
+            init_indices = [
+                seg.index for seg in new_segments if seg.start_sec <= horizon_end
+            ] or [0]
+            for step_n, seg_idx in enumerate(init_indices, start=1):
+                if self._stop_event.is_set():
+                    return False
+                # If user clicked yet another video while buffering this one, bail cleanly!
+                if self._detect_new_video_url() is not None:
+                    return False
+                if self._on_info:
+                    self._on_info(
+                        f"Buffering new video from 0:00 ({step_n}/{len(init_indices)})..."
+                    )
+                chunk = self._build_chunk(seg_idx, mt, tts, base_length_scale)
+                with self._buffer_cond:
+                    self._buffered[seg_idx] = chunk
+                    self._buffer_cond.notify_all()
+
+            self._resume_video()
+            if self._on_info:
+                self._on_info("Synced dubbing active on new YouTube video from 0:00.")
+            return True
+        except Exception as exc:
+            if self._on_error and not self._stop_event.is_set():
+                self._on_error(f"Could not switch to new video: {exc}")
+            self._resume_video()
+            return False
+
     def _clock_synced_playback_loop(
         self,
         headset_output_id: str,
         initial_pos_sec: float,
+        mt: TextTranslatorPort,
+        tts: SpeechSynthesizerPort,
+        base_length_scale: float,
     ) -> None:
         anchor_pos = initial_pos_sec
         anchor_wall = time.monotonic()
@@ -666,6 +798,17 @@ class YoutubePreBufferOrchestrator:
         paused_resume_state: tuple[int, FloatAudio, int, float, float] | None = None
 
         while not self._stop_event.is_set():
+            # Always check if user selected a new video from YouTube sidebar / playlist!
+            new_video_url = self._detect_new_video_url()
+            if new_video_url is not None:
+                paused_resume_state = None
+                active_video_rate = 1.0
+                if self._switch_to_new_video(new_video_url, mt, tts, base_length_scale):
+                    anchor_pos = 0.0
+                    anchor_wall = time.monotonic()
+                    last_pos = 0.0
+                continue
+
             if self._target_seg_idx >= len(self._segments):
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_target_rate(1.0, controlling=False)
@@ -719,6 +862,9 @@ class YoutubePreBufferOrchestrator:
                     last_pos = post_sec
                     if self._stop_event.is_set():
                         break
+                    if self._transport_abort_reason == "video_changed":
+                        paused_resume_state = None
+                        continue
                     if not post_playing or self._transport_abort_reason == "pause":
                         consumed = int(round(played_sec * p_sr))
                         if consumed < rem_pcm.shape[0] - int(p_sr * 0.20):
@@ -892,6 +1038,10 @@ class YoutubePreBufferOrchestrator:
                 last_pos = post_sec
                 if self._stop_event.is_set():
                     break
+
+                if self._transport_abort_reason == "video_changed":
+                    paused_resume_state = None
+                    continue
 
                 if not post_playing or self._transport_abort_reason == "pause":
                     consumed = int(round(played_sec * chunk.sample_rate))

@@ -125,12 +125,25 @@ def main(argv: list[str] | None = None) -> int:
             args.spanish_voice,
         )
 
+    if sys.platform == "win32":
+        # Give Windows Taskbar our own explicit AppUserModelID so it displays our graphic YT icon
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "Traductor.LiveDubbing.App"
+            )
+        except Exception:
+            pass
+
     from PySide6.QtWidgets import QApplication
 
+    from traductor.ui.icons import build_app_icon
     from traductor.ui.tray_app import TraductorTrayApp
 
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName("Traductor")
+    qt_app.setWindowIcon(build_app_icon())
     controller = TraductorTrayApp(qt_app, show_panel_on_start=not args.minimized)
 
     def _sigint_handler(*_unused: object) -> None:

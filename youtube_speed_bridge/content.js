@@ -11,6 +11,7 @@
   let wasControlledByTraductor = false;
   let inFlight = false;
   let boundVideo = null;
+  let lastSeenUrl = "";
 
   function findMainVideo() {
     return (
@@ -130,12 +131,17 @@
     }
 
     bindVideoEvents(video);
-    if (!urgent) {
+    const currentUrl = location.href;
+    const urlChanged = Boolean(lastSeenUrl && currentUrl !== lastSeenUrl);
+    lastSeenUrl = currentUrl;
+    const effectiveEvent = urlChanged ? "video_changed" : (eventName || "tick");
+
+    if (!urgent && !urlChanged) {
       inFlight = true;
     }
     const payload = {
-      event: eventName || "tick",
-      url: location.href,
+      event: effectiveEvent,
+      url: currentUrl,
       title: document.title || "",
       currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
       duration: Number.isFinite(video.duration) ? video.duration : 0,
@@ -145,7 +151,7 @@
 
     try {
       chrome.runtime.sendMessage({ type: "traductor_yt_sync", payload }, (resp) => {
-        if (!urgent) {
+        if (!urgent && !urlChanged) {
           inFlight = false;
         }
         if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data) {
@@ -155,6 +161,12 @@
         }
 
         const data = resp.data;
+        if (typeof data.seek_to === "number" && Number.isFinite(data.seek_to)) {
+          const desired = Math.max(0, data.seek_to);
+          if (Math.abs(video.currentTime - desired) > 0.20) {
+            video.currentTime = desired;
+          }
+        }
         if (data.action === "pause" && !video.paused) {
           video.pause();
         } else if (data.action === "play" && video.paused) {

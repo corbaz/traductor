@@ -52,7 +52,7 @@ from traductor.domain.models import (
 )
 from traductor.ui.control_panel import ControlPanelWindow
 from traductor.ui.floating_subtitles import FloatingSubtitleOverlay
-from traductor.ui.icons import build_tray_icon
+from traductor.ui.icons import build_app_icon, build_tray_icon
 
 
 class _UiBridge(QObject):
@@ -149,6 +149,7 @@ class TraductorTrayApp:
             on_run_doctor=self._refresh_doctor_panel,
             on_preload_models=self._start_preload_models,
         )
+        self._window.setWindowIcon(build_app_icon())
 
         self._subtitle_overlay = FloatingSubtitleOverlay(
             on_position_changed=self._on_subtitle_position_changed,
