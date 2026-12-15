@@ -14,6 +14,6 @@ else
 fi
 
 # Refresh version stamp if pushing via clean working tree and record a push tag
-STAMP="$("$PY" -c "from datetime import datetime; print(datetime.now().strftime('%Y.%m%d.%H%S'))")"
+STAMP="$("$PY" -c "from datetime import datetime; print(datetime.now().strftime('%Y.%m%d.%H%M'))")"
 echo "[pre-push] Verified release build tag: v$STAMP"
 git tag -f "v$STAMP" HEAD >/dev/null 2>&1 || true

@@ -9,7 +9,7 @@ from pathlib import Path
 
 def build_timestamp_version(now: datetime | None = None) -> str:
     dt = now or datetime.now()
-    return dt.strftime("%Y.%m%d.%H%S")
+    return dt.strftime("%Y.%m%d.%H%M")
 
 
 def stamp_project_version(root: Path, version: str | None = None) -> str:
