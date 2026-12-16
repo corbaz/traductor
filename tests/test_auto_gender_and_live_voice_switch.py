@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 import threading
 import time
@@ -11,11 +10,9 @@ from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.model_manager import pick_voice_for_gender
 from traductor.application.youtube_prebuffer_orchestrator import YoutubePreBufferOrchestrator
 from traductor.domain.models import (
-    AppConfig,
     CaptureSink,
     HeadsetProfile,
     MediaClockSnapshot,
-    SessionStatus,
 )
 from traductor.domain.ports import FloatAudio
 
@@ -34,37 +31,6 @@ def test_pick_voice_for_gender_returns_matching_persona_for_spanish_and_english(
     # If current voice already matches detected gender, preserve user's chosen voice!
     keep_natalia = pick_voice_for_gender("Female", target_lang="es", current_voice_id="es_ES-sharvard-medium:1")
     assert keep_natalia.voice_id == "es_ES-sharvard-medium:1"
-
-
-def test_control_panel_keeps_voice_combo_enabled_while_active_and_has_auto_gender_switch() -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-    from traductor.ui.control_panel import ControlPanelWindow
-
-    _ = QApplication.instance() or QApplication([])
-    changed = 0
-
-    def _on_changed() -> None:
-        nonlocal changed
-        changed += 1
-
-    panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
-        on_refresh_devices=lambda: None,
-        on_install_virtual_cable=lambda: None,
-        on_selection_changed=_on_changed,
-        on_quit_app=lambda: None,
-    )
-    panel.populate_devices([], [], AppConfig())
-
-    # Even when ACTIVE (red STOP button), user MUST be able to change voice live!
-    panel.update_status(SessionStatus.ACTIVE)
-    assert panel.voice_combo.isEnabled() is True
-
-    # Switching voice live while ACTIVE triggers on_selection_changed!
-    panel.voice_combo.setCurrentIndex(1)
-    assert changed >= 1
-    panel.force_close()
 
 
 def test_youtube_orchestrator_hot_swaps_voice_live_without_stopping_playback(

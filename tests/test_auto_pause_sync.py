@@ -1,4 +1,3 @@
-import os
 import threading
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import numpy as np
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.session_orchestrator import LiveTranslationOrchestrator
-from traductor.domain.models import AppConfig, CaptureSink, HeadsetProfile, SessionStatus
+from traductor.domain.models import AppConfig, CaptureSink, HeadsetProfile
 from traductor.domain.ports import FloatAudio
 
 
@@ -180,27 +179,8 @@ def test_auto_pause_resumes_immediately_when_asr_returns_empty_noise(tmp_path: P
     orchestrator.stop()
 
 
-def test_control_panel_and_config_persist_auto_pause_switch(tmp_path: Path) -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from traductor.ui.control_panel import ControlPanelWindow
-
+def test_config_persists_auto_pause_switch(tmp_path: Path) -> None:
     store = JsonConfigStore(config_dir=tmp_path)
     assert store.load_config().auto_pause_media is False
     store.save_config(AppConfig(auto_pause_media=True))
     assert store.load_config().auto_pause_media is True
-
-    _ = QApplication.instance() or QApplication([])
-    panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
-        on_refresh_devices=lambda: None,
-        on_install_virtual_cable=lambda: None,
-        on_selection_changed=lambda: None,
-        on_quit_app=lambda: None,
-    )
-    panel.populate_devices([], [], AppConfig(auto_pause_media=True))
-    assert panel.selected_auto_pause_media() is True
-    panel.update_status(SessionStatus.ACTIVE)
-    assert panel.auto_pause_checkbox.isEnabled() is True
-    panel.force_close()

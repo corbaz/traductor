@@ -197,7 +197,7 @@ def test_youtube_orchestrator_cuts_audio_on_pause_resumes_and_jumps_immediately_
     orch.stop()
 
 
-def test_two_tab_consumer_ui_has_start_and_config_doctor_and_prints_version() -> None:
+def test_doctor_window_has_readiness_rows_and_prints_version() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
@@ -205,28 +205,19 @@ def test_two_tab_consumer_ui_has_start_and_config_doctor_and_prints_version() ->
 
     _ = QApplication.instance() or QApplication([])
     panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
         on_refresh_devices=lambda: None,
         on_install_virtual_cable=lambda: None,
         on_selection_changed=lambda: None,
         on_quit_app=lambda: None,
-        on_preview_voice=lambda _v: None,
         on_setup_speed_bridge=lambda: None,
     )
-    panel.populate_devices([], [], AppConfig())
+    panel.populate_devices([], AppConfig())
 
     # Minimal Doctor-focused desktop UI (all live controls live directly in YouTube's browser pill)
     assert hasattr(panel, "doctor_summary_label")
     # Version string printed visibly in UI footer
     assert f"version: {APP_VERSION}" in panel.version_label.text()
-    # Direction switch flips voices between Spanish and English personas
-    assert panel.selected_direction() == "en_to_es"
-    panel.set_direction("es_to_en")
-    assert panel.selected_direction() == "es_to_en"
-    assert any(
-        "Ryan" in panel.voice_combo.itemText(i) for i in range(panel.voice_combo.count())
-    )
-    # Config & Doctor tab exposes diagnostic readiness checker
+    # The window exposes the diagnostic readiness checker
     assert hasattr(panel, "run_doctor_btn")
     assert hasattr(panel, "doctor_headset_status")
     assert hasattr(panel, "doctor_cable_status")

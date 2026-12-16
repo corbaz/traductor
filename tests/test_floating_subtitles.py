@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QRect, Qt
 
 from traductor.adapters.persistence.config_store import JsonConfigStore
-from traductor.domain.models import AppConfig, SessionStatus, TranslationEvent
+from traductor.domain.models import AppConfig, TranslationEvent
 from traductor.ui.floating_subtitles import (
     FloatingSubtitleOverlay,
     clamp_point_to_screens,
@@ -85,28 +85,3 @@ def test_floating_subtitle_overlay_displays_english_top_and_spanish_bottom() -> 
 
     overlay.hide_btn.click()
     assert closed_called is True
-
-
-def test_control_panel_exposes_floating_subtitles_switch_while_active() -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from traductor.ui.control_panel import ControlPanelWindow
-
-    _ = QApplication.instance() or QApplication([])
-    panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
-        on_refresh_devices=lambda: None,
-        on_install_virtual_cable=lambda: None,
-        on_selection_changed=lambda: None,
-        on_quit_app=lambda: None,
-    )
-    panel.populate_devices([], [], AppConfig(show_floating_subtitles=True))
-    assert panel.selected_floating_subtitles() is True
-
-    panel.update_status(SessionStatus.ACTIVE)
-    assert panel.floating_subtitles_checkbox.isEnabled() is True
-
-    panel.floating_subtitles_checkbox.setChecked(False)
-    assert panel.selected_floating_subtitles() is False
-    panel.force_close()

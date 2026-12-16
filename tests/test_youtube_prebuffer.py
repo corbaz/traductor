@@ -224,41 +224,6 @@ def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookah
     assert subtitles[2].translated_text == "ES(Third lookahead sentence.)"
 
 
-def test_control_panel_exposes_youtube_prebuffer_switch_and_url_input(tmp_path: Path) -> None:
-    import os
-    from PySide6.QtWidgets import QApplication
-    from traductor.domain.models import AppConfig, SessionStatus
-    from traductor.ui.control_panel import ControlPanelWindow
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    _ = QApplication.instance() or QApplication([])
-
-    store = JsonConfigStore(config_dir=tmp_path)
-    store.save_config(
-        AppConfig(
-            youtube_prebuffer_mode=True,
-            last_youtube_url="https://youtu.be/dQw4w9WgXcQ",
-        )
-    )
-    loaded = store.load_config()
-    assert loaded.youtube_prebuffer_mode is True
-    assert loaded.last_youtube_url == "https://youtu.be/dQw4w9WgXcQ"
-
-    panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
-        on_refresh_devices=lambda: None,
-        on_install_virtual_cable=lambda: None,
-        on_selection_changed=lambda: None,
-        on_quit_app=lambda: None,
-    )
-    panel.populate_devices([], [], loaded)
-    panel.update_status(SessionStatus.IDLE)
-    assert panel.selected_youtube_prebuffer_mode() is True
-    assert panel.youtube_url_text() == "https://youtu.be/dQw4w9WgXcQ"
-    assert "YOUTUBE DUBBING" in panel.toggle_btn.text()
-    panel.force_close()
-
-
 def test_youtube_prebuffer_prioritizes_live_active_machine_video_without_manual_url(
     tmp_path: Path,
 ) -> None:

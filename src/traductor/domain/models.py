@@ -121,8 +121,6 @@ class AppConfig:
     english_voice: str = "en_US-ryan-high"
     speech_length_scale: float = 1.0
     auto_pause_media: bool = False
-    youtube_prebuffer_mode: bool = False
-    last_youtube_url: str = ""
     show_floating_subtitles: bool = True
     subtitle_pos_x: int | None = None
     subtitle_pos_y: int | None = None

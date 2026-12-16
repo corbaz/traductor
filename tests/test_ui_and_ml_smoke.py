@@ -6,7 +6,6 @@ from traductor.adapters.ml.silero_vad import SileroOnnxVad
 from traductor.application.model_manager import LocalModelManager
 from traductor.domain.models import (
     AppConfig,
-    CaptureSink,
     HeadsetProfile,
     SessionStatus,
     TranslationEvent,
@@ -36,7 +35,6 @@ def test_qt_control_panel_and_tray_icons_render_headless() -> None:
         assert not icon.isNull()
 
     panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
         on_refresh_devices=lambda: None,
         on_install_virtual_cable=lambda: None,
         on_selection_changed=lambda: None,
@@ -52,21 +50,12 @@ def test_qt_control_panel_and_tray_icons_render_headless() -> None:
             mic_device_name="Micrófono (G432 Gaming Headset)",
         )
     ]
-    sinks = [
-        CaptureSink(
-            sink_output_id="sd:10",
-            sink_output_name="Beyond TV",
-            capture_input_id="wpatch:13",
-            capture_input_name="Beyond TV [Loopback]",
-            mode="wasapi_loopback",
-        )
-    ]
-    panel.populate_devices(headsets, sinks, AppConfig(selected_profile_id="g432"))
+    panel.populate_devices(headsets, AppConfig(selected_profile_id="g432"))
     assert panel.selected_headset() == headsets[0]
-    assert panel.selected_sink() == sinks[0]
 
-    panel.update_status(SessionStatus.ACTIVE)
-    assert "STOP" in panel.toggle_btn.text()
+    panel.update_status(SessionStatus.ACTIVE, "Dubbing is running")
+    assert panel.status_label.text() == "Dubbing is running"
+    assert panel.headset_combo.isEnabled() is False
 
     panel.update_translation_preview(
         TranslationEvent(

@@ -257,7 +257,7 @@ def test_caption_sniffer_never_disables_real_youtube_subtitles_and_content_pause
     assert 'document.visibilityState === "hidden"' in content
 
 
-def test_doctor_shows_check_timestamp_and_auto_pause_switch_remains_editable() -> None:
+def test_doctor_shows_check_timestamp() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
@@ -267,7 +267,6 @@ def test_doctor_shows_check_timestamp_and_auto_pause_switch_remains_editable() -
     assert app is not None
 
     panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
         on_refresh_devices=lambda: None,
         on_install_virtual_cable=lambda: None,
         on_selection_changed=lambda: None,
@@ -275,12 +274,9 @@ def test_doctor_shows_check_timestamp_and_auto_pause_switch_remains_editable() -
     )
     panel.populate_devices(
         [HeadsetProfile("h1", "G432", "o1", "Out", "m1", "Mic")],
-        [CaptureSink("s1", "CABLE", "i1", "In", "virtual_cable")],
-        AppConfig(youtube_prebuffer_mode=True),
+        AppConfig(),
     )
     panel.update_status(SessionStatus.IDLE)
-    # Bottom Auto-Pause switch must remain editable even when YouTube Sync Mode is ON
-    assert panel.auto_pause_checkbox.isEnabled() is True
 
     panel.set_doctor_results(
         headset_ok=True,

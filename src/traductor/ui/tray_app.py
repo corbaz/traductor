@@ -29,10 +29,7 @@ from traductor.adapters.audio.streams import (
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.audio_track_transcriber import YoutubeAudioTrackTranscriber
 from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
-from traductor.adapters.youtube.transcript_fetcher import (
-    YoutubeTranscriptFetcher,
-    extract_youtube_video_id,
-)
+from traductor.adapters.youtube.transcript_fetcher import YoutubeTranscriptFetcher
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.headset_matcher import (
     detect_newly_connected_profile,
@@ -54,6 +51,7 @@ from traductor.domain.models import (
     CaptureSink,
     HeadsetProfile,
     SessionStatus,
+    TranslationDirection,
     TranslationEvent,
 )
 from traductor.ui.control_panel import ControlPanelWindow
@@ -106,12 +104,49 @@ def run_with_youtube_caption_fallback(
         return True
 
 
+def _direction_tag(direction: TranslationDirection) -> str:
+    return "ES → EN" if direction == "es_to_en" else "EN → ES"
+
+
+def tray_toggle_text(direction: TranslationDirection, status: SessionStatus) -> str:
+    """Text of the tray start/stop entry: it always names the current direction."""
+    if status == SessionStatus.ACTIVE:
+        return "Stop & Restore Original Audio"
+    if status == SessionStatus.PREPARING:
+        return "Loading Local AI Models..."
+    return f"Start Live Translation ({_direction_tag(direction)})"
+
+
+def tray_tooltip(direction: TranslationDirection, status: SessionStatus) -> str:
+    tag = _direction_tag(direction)
+    if status == SessionStatus.ACTIVE:
+        source, target = ("Spanish", "English") if direction == "es_to_en" else ("English", "Spanish")
+        return f"Traductor — LIVE ({tag}: {source} muted → {target} in headset)"
+    if status == SessionStatus.PREPARING:
+        return f"Traductor — Loading local models ({tag})..."
+    return f"Traductor — Idle ({tag}) — click to open"
+
+
+def pick_capture_sink(sinks: list[CaptureSink], config: AppConfig) -> CaptureSink | None:
+    """Sink remembered in the config (by name, then id); otherwise the first one found."""
+    if not sinks:
+        return None
+    chosen = 0
+    matched_by_name = False
+    for idx, sink in enumerate(sinks):
+        if config.sink_output_name and sink.sink_output_name == config.sink_output_name:
+            chosen = idx
+            matched_by_name = True
+        elif not matched_by_name and sink.sink_output_id == config.sink_output_id:
+            chosen = idx
+    return sinks[chosen]
+
+
 class _UiBridge(QObject):
     status_changed = Signal(object)
     translation_ready = Signal(object)
     info_message = Signal(str)
     error_message = Signal(str)
-    detected_youtube_source = Signal(str)
     driver_install_done = Signal(bool, str)
     shutdown_requested = Signal()
     speaker_gender_detected = Signal(str)
@@ -130,7 +165,6 @@ class TraductorTrayApp:
         self._bridge.translation_ready.connect(self._on_translation_ui)
         self._bridge.info_message.connect(self._on_info_ui)
         self._bridge.error_message.connect(self._on_error_ui)
-        self._bridge.detected_youtube_source.connect(self._on_detected_youtube_source_ui)
         self._bridge.driver_install_done.connect(self._on_driver_install_done_ui)
         self._bridge.shutdown_requested.connect(self.quit_application)
         self._bridge.speaker_gender_detected.connect(self._on_speaker_gender_detected_ui)
@@ -150,7 +184,8 @@ class TraductorTrayApp:
         self._config: AppConfig = self._config_store.load_config()
         self._profiles: list[HeadsetProfile] = []
         self._sinks: list[CaptureSink] = []
-        self._preview_busy = False
+        self._selected_sink: CaptureSink | None = None
+        self._tray_status: SessionStatus = SessionStatus.IDLE
 
         self._orchestrator = LiveTranslationOrchestrator(
             route_guard=self._route_guard,
@@ -201,17 +236,13 @@ class TraductorTrayApp:
             on_translation=self._bridge.translation_ready.emit,
             on_error=self._bridge.error_message.emit,
             on_info=self._bridge.info_message.emit,
-            on_detected_source=self._bridge.detected_youtube_source.emit,
         )
 
         self._window = ControlPanelWindow(
-            on_toggle_translation=self.toggle_translation,
             on_refresh_devices=lambda: self.refresh_devices(force_rescan=True),
             on_install_virtual_cable=self._start_virtual_cable_install,
             on_selection_changed=self._sync_selection_from_window,
             on_quit_app=self.quit_application,
-            on_reset_subtitles=self._center_and_preview_subtitles,
-            on_preview_voice=self._preview_selected_voice,
             on_setup_speed_bridge=self._show_speed_bridge_setup,
             on_run_doctor=self._run_doctor_clicked,
             on_preload_models=self._start_preload_models,
@@ -228,31 +259,29 @@ class TraductorTrayApp:
         )
 
         self._tray = QSystemTrayIcon(build_tray_icon(SessionStatus.IDLE), self._app)
-        self._tray.setToolTip("Traductor — Headset Live Audio (EN → ES)")
+        self._tray.setToolTip(tray_tooltip(self._config.direction, self._tray_status))
         self._tray_menu = QMenu()
-        self._toggle_action = QAction("Start Live Translation (EN → ES)", self._tray_menu)
+        self._toggle_action = QAction(
+            tray_toggle_text(self._config.direction, self._tray_status),
+            self._tray_menu,
+        )
         self._toggle_action.triggered.connect(self.toggle_translation)
         self._subtitles_action = QAction("Floating On-Screen Subtitles", self._tray_menu)
         self._subtitles_action.setCheckable(True)
         self._subtitles_action.setChecked(self._config.show_floating_subtitles)
         self._subtitles_action.triggered.connect(self._on_tray_subtitles_toggled)
-        self._yt_prebuffer_action = QAction("YouTube .SRT 20s Pre-Buffer Mode", self._tray_menu)
-        self._yt_prebuffer_action.setCheckable(True)
-        self._yt_prebuffer_action.setChecked(self._config.youtube_prebuffer_mode)
-        self._yt_prebuffer_action.triggered.connect(self._on_tray_yt_prebuffer_toggled)
         self._auto_pause_action = QAction("Auto-Pause Video (Live Audio)", self._tray_menu)
         self._auto_pause_action.setCheckable(True)
         self._auto_pause_action.setChecked(self._config.auto_pause_media)
         self._auto_pause_action.triggered.connect(self._on_tray_auto_pause_toggled)
         self._headset_menu = QMenu("Select Headset", self._tray_menu)
-        self._open_action = QAction("Open Control Panel...", self._tray_menu)
+        self._open_action = QAction("Open Doctor...", self._tray_menu)
         self._open_action.triggered.connect(self.show_control_panel)
         self._quit_action = QAction("Quit Traductor", self._tray_menu)
         self._quit_action.triggered.connect(self.quit_application)
 
         self._tray_menu.addAction(self._toggle_action)
         self._tray_menu.addAction(self._subtitles_action)
-        self._tray_menu.addAction(self._yt_prebuffer_action)
         self._tray_menu.addAction(self._auto_pause_action)
         self._tray_menu.addSeparator()
         self._tray_menu.addMenu(self._headset_menu)
@@ -321,7 +350,7 @@ class TraductorTrayApp:
         )
 
     def _run_doctor_clicked(self) -> None:
-        """Triggered explicitly when user clicks 'Run Check' in Config & Doctor."""
+        """Triggered explicitly when user clicks 'Run Check' in the Doctor window."""
         self._window.run_doctor_btn.setText("Checking...")
         self._window.run_doctor_btn.setEnabled(False)
         if self._active_status() in (SessionStatus.IDLE, SessionStatus.ERROR):
@@ -337,7 +366,7 @@ class TraductorTrayApp:
 
     def _refresh_doctor_panel(self, explicit: bool = False) -> None:
         headset = self._window.selected_headset()
-        sink = self._window.selected_sink()
+        sink = self._selected_sink
         models_ok, models_msg = self._model_manager.inspect_cache_health()
 
         headset_ok = headset is not None
@@ -451,7 +480,8 @@ class TraductorTrayApp:
             excluded_output_name=excluded_name,
         )
 
-        self._window.populate_devices(self._profiles, self._sinks, self._config)
+        self._window.populate_devices(self._profiles, self._config)
+        self._selected_sink = pick_capture_sink(self._sinks, self._config)
         self._sync_selection_from_window()
         self._rebuild_tray_headset_submenu()
 
@@ -476,7 +506,7 @@ class TraductorTrayApp:
             return
 
         headset = self._window.selected_headset()
-        sink = self._window.selected_sink()
+        sink = self._selected_sink
         if headset is None:
             QMessageBox.warning(
                 self._window,
@@ -491,22 +521,10 @@ class TraductorTrayApp:
                 self._window,
                 "Silent Capture Bridge Required",
                 "To mute the original English audio without muting your headset, "
-                "click 'Install Virtual Cable' (VB-Cable / BlackHole 2ch) in the Control Panel.",
+                "click 'Install Driver' (VB-Cable / BlackHole 2ch) in the Doctor window.",
             )
             self.show_control_panel()
             return
-
-        # Auto-pick YouTube URL from clipboard if box is empty or stale when Pre-Buffer Mode is ON
-        if self._window.selected_youtube_prebuffer_mode():
-            clip = QGuiApplication.clipboard()
-            clip_txt = clip.text().strip() if clip is not None else ""
-            if clip_txt and extract_youtube_video_id(clip_txt) is not None:
-                if not self._window.youtube_url_text():
-                    self._window.set_youtube_url_text(clip_txt)
-
-        self._sync_selection_from_window()
-        yt_mode = self._config.youtube_prebuffer_mode
-        yt_url = self._config.last_youtube_url
 
         # Use the active voice profile's calibrated natural conversational scale
         target_lang = "en" if self._config.direction == "es_to_en" else "es"
@@ -589,24 +607,22 @@ class TraductorTrayApp:
                 self._speed_bridge.queue_action("play")
 
             try:
-                if yt_mode:
-                    run_with_youtube_caption_fallback(
-                        start_youtube=lambda: self._yt_orchestrator.start(
-                            youtube_url=yt_url,
-                            headset=headset,
-                            sink=sink,
-                            base_length_scale=effective_scale,
-                            direction=direction,
-                            voice_gender=voice_profile.gender,
-                            suppress_start_error_callback=True,
-                            keep_frozen_on_error=True,
-                        ),
-                        stop_youtube=lambda: self._yt_orchestrator.stop(preserve_freeze=True),
-                        start_live_whisper=_start_live_whisper,
-                        on_info=self._bridge.info_message.emit,
-                    )
-                else:
-                    _start_live_whisper()
+                # The orchestrator resolves the live URL from the browser bridge itself.
+                run_with_youtube_caption_fallback(
+                    start_youtube=lambda: self._yt_orchestrator.start(
+                        youtube_url="",
+                        headset=headset,
+                        sink=sink,
+                        base_length_scale=effective_scale,
+                        direction=direction,
+                        voice_gender=voice_profile.gender,
+                        suppress_start_error_callback=True,
+                        keep_frozen_on_error=True,
+                    ),
+                    stop_youtube=lambda: self._yt_orchestrator.stop(preserve_freeze=True),
+                    start_live_whisper=_start_live_whisper,
+                    on_info=self._bridge.info_message.emit,
+                )
             except Exception as exc:
                 self._speed_bridge.set_transport_listener(None)
                 self._speed_bridge.reset_rate()
@@ -642,8 +658,8 @@ class TraductorTrayApp:
         return self._profiles[0]
 
     def _sync_selection_from_window(self) -> None:
+        """Take the headset chosen in the window; the sink is derived from it."""
         headset = self._window.selected_headset()
-        sink = self._window.selected_sink()
 
         # Recompute sinks if user switched headset so the chosen headset is excluded from sinks
         if headset is not None and headset.output_device_id != self._config.headset_output_id:
@@ -653,10 +669,8 @@ class TraductorTrayApp:
                 excluded_output_id=headset.output_device_id,
                 excluded_output_name=headset.output_device_name,
             )
-
-        prev_subtitles = self._config.show_floating_subtitles
-        prev_voice_id = self._active_voice_id()
-        want_subtitles = self._window.selected_floating_subtitles()
+        sink = pick_capture_sink(self._sinks, self._config)
+        self._selected_sink = sink
 
         self._config = replace(
             self._config,
@@ -673,34 +687,36 @@ class TraductorTrayApp:
             sink_output_name=sink.sink_output_name if sink else self._config.sink_output_name,
             capture_input_id=sink.capture_input_id if sink else self._config.capture_input_id,
             sink_mode=sink.mode if sink else self._config.sink_mode,
-            direction=self._window.selected_direction(),
-            spanish_voice=self._window.selected_spanish_voice(),
-            english_voice=self._window.selected_english_voice(),
-            auto_pause_media=self._window.selected_auto_pause_media(),
-            youtube_prebuffer_mode=self._window.selected_youtube_prebuffer_mode(),
-            last_youtube_url=self._window.youtube_url_text(),
-            show_floating_subtitles=want_subtitles,
         )
         self._config_store.save_config(self._config)
-        self._orchestrator.set_auto_pause_media(self._config.auto_pause_media)
-        self._auto_pause_action.setChecked(self._config.auto_pause_media)
-        self._yt_prebuffer_action.setChecked(self._config.youtube_prebuffer_mode)
-        self._subtitles_action.setChecked(self._config.show_floating_subtitles)
 
         # Keep YouTube on-video HUD pill synced with current direction, voice & filtered voice catalog
         self._sync_hud_bridge_state()
 
         if self._active_status() == SessionStatus.IDLE:
             self._window.update_status(SessionStatus.IDLE)
-        elif self._active_status() == SessionStatus.ACTIVE:
-            new_voice_id = self._active_voice_id()
-            if new_voice_id != prev_voice_id:
-                self._apply_live_voice_switch(new_voice_id, manual=True)
         self._refresh_doctor_panel()
+        self._rebuild_tray_headset_submenu()
+
+    def _on_tray_auto_pause_toggled(self, checked: bool) -> None:
+        self._config = replace(self._config, auto_pause_media=bool(checked))
+        self._config_store.save_config(self._config)
+        self._orchestrator.set_auto_pause_media(self._config.auto_pause_media)
+        state_str = "ON (pauses video per phrase)" if checked else "OFF (continuous video)"
+        self._on_info_ui(f"Auto-Pause Sync Mode {state_str}")
+
+    def _on_tray_subtitles_toggled(self, checked: bool) -> None:
+        self._set_floating_subtitles(bool(checked))
+
+    def _set_floating_subtitles(self, want_subtitles: bool) -> None:
+        prev_subtitles = self._config.show_floating_subtitles
+        self._config = replace(self._config, show_floating_subtitles=want_subtitles)
+        self._config_store.save_config(self._config)
+        self._subtitles_action.setChecked(want_subtitles)
 
         if not want_subtitles:
             self._subtitle_overlay.hide()
-        elif want_subtitles and not prev_subtitles:
+        elif not prev_subtitles:
             self._subtitle_overlay.place_on_screen(
                 self._config.subtitle_pos_x,
                 self._config.subtitle_pos_y,
@@ -715,44 +731,12 @@ class TraductorTrayApp:
                 self._subtitle_overlay.show_preview_state()
             self._subtitle_overlay.show()
 
-        self._rebuild_tray_headset_submenu()
-
-    def _on_tray_auto_pause_toggled(self, checked: bool) -> None:
-        self._window.set_auto_pause_checked(checked)
-        self._sync_selection_from_window()
-        state_str = "ON (pauses video per phrase)" if checked else "OFF (continuous video)"
-        self._on_info_ui(f"Auto-Pause Sync Mode {state_str}")
-
-    def _on_tray_yt_prebuffer_toggled(self, checked: bool) -> None:
-        self._window.set_youtube_prebuffer_checked(checked)
-        self._sync_selection_from_window()
-        state_str = "ON (20s .SRT Lookahead Buffer)" if checked else "OFF (Live Audio Capture)"
-        self._on_info_ui(f"YouTube Pre-Buffer Mode {state_str}")
-
-    def _on_tray_subtitles_toggled(self, checked: bool) -> None:
-        self._window.set_floating_subtitles_checked(checked)
-        self._sync_selection_from_window()
-
     def _on_subtitle_position_changed(self, x: int, y: int) -> None:
         self._config = replace(self._config, subtitle_pos_x=x, subtitle_pos_y=y)
         self._config_store.save_config(self._config)
 
     def _on_subtitle_hidden_by_user(self) -> None:
-        self._window.set_floating_subtitles_checked(False)
-        self._sync_selection_from_window()
-
-    def _center_and_preview_subtitles(self) -> None:
-        self._window.set_floating_subtitles_checked(True)
-        self._subtitle_overlay.place_on_screen(None, None)
-        self._on_subtitle_position_changed(
-            self._subtitle_overlay.x(),
-            self._subtitle_overlay.y(),
-        )
-        self._sync_selection_from_window()
-        if self._orchestrator.status == SessionStatus.IDLE:
-            self._subtitle_overlay.show_preview_state()
-        self._subtitle_overlay.show()
-        self._subtitle_overlay.raise_()
+        self._set_floating_subtitles(False)
 
     def _rebuild_tray_headset_submenu(self) -> None:
         self._headset_menu.clear()
@@ -782,57 +766,6 @@ class TraductorTrayApp:
                 self._window.hide()
             else:
                 self.show_control_panel()
-
-    def _preview_selected_voice(self, voice_id: str) -> None:
-        if self._preview_busy or self._active_status() not in (
-            SessionStatus.IDLE,
-            SessionStatus.ERROR,
-        ):
-            return
-        headset = self._window.selected_headset()
-        if headset is None:
-            QMessageBox.warning(
-                self._window,
-                "Headset Required",
-                "Select a headset output first to test the Spanish voice.",
-            )
-            return
-
-        target_lang = "en" if self._config.direction == "es_to_en" else "es"
-        profile = resolve_voice_profile(voice_id, target_lang=target_lang)
-        self._preview_busy = True
-        self._on_info_ui(f"Preparing voice preview: {profile.persona_name} ({profile.gender})...")
-
-        def _worker() -> None:
-            try:
-                tts = self._model_manager.get_tts(profile.voice_id)
-                if profile.language == "en":
-                    sample_phrase = (
-                        f"Hello, I am {profile.persona_name}. "
-                        "This is how live English dubbing will sound in your headset."
-                    )
-                else:
-                    sample_phrase = (
-                        f"Hola, soy {profile.persona_name}. "
-                        "Así escucharás la traducción en tus auriculares con ritmo natural."
-                    )
-                pcm, sr = tts.synthesize_spanish(
-                    sample_phrase,
-                    length_scale=profile.natural_length_scale,
-                )
-                if pcm.size > 0:
-                    self._playback_stream.play_pcm(
-                        output_device_id=headset.output_device_id,
-                        samples=pcm,
-                        sample_rate=sr,
-                    )
-                self._bridge.info_message.emit(f"Voice ready: {profile.display_label}")
-            except Exception as exc:
-                self._bridge.error_message.emit(f"Voice preview failed: {exc}")
-            finally:
-                self._preview_busy = False
-
-        threading.Thread(target=_worker, name="traductor-voice-preview", daemon=True).start()
 
     def _show_speed_bridge_setup(self) -> None:
         ext_folder = Path(__file__).resolve().parents[3] / "youtube_speed_bridge"
@@ -881,9 +814,9 @@ class TraductorTrayApp:
 
     def _on_status_changed_ui(self, status: SessionStatus) -> None:
         self._tray.setIcon(build_tray_icon(status))
+        self._tray_status = status
+        self._refresh_tray_texts()
         if status == SessionStatus.ACTIVE:
-            self._toggle_action.setText("Stop & Restore Original Audio")
-            self._tray.setToolTip("Traductor — LIVE (English muted → Spanish in headset)")
             if self._config.show_floating_subtitles:
                 self._subtitle_overlay.place_on_screen(
                     self._config.subtitle_pos_x,
@@ -894,8 +827,6 @@ class TraductorTrayApp:
                 )
                 self._subtitle_overlay.show()
         elif status == SessionStatus.PREPARING:
-            self._toggle_action.setText("Loading Local AI Models...")
-            self._tray.setToolTip("Traductor — Loading local models...")
             if self._config.show_floating_subtitles:
                 self._subtitle_overlay.place_on_screen(
                     self._config.subtitle_pos_x,
@@ -904,16 +835,18 @@ class TraductorTrayApp:
                 self._subtitle_overlay.show_preparing_state()
                 self._subtitle_overlay.show()
         else:
-            self._toggle_action.setText("Start Live Translation (EN → ES)")
-            self._tray.setToolTip("Traductor — Idle (Click to open)")
             self._subtitle_overlay.hide()
             self._speed_bridge.set_subtitle("", "")
             self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
         self._window.update_status(status)
         self._sync_hud_bridge_state()
 
+    def _refresh_tray_texts(self) -> None:
+        self._toggle_action.setText(tray_toggle_text(self._config.direction, self._tray_status))
+        self._tray.setToolTip(tray_tooltip(self._config.direction, self._tray_status))
+
     def _on_translation_ui(self, event: TranslationEvent) -> None:
-        self._window.update_translation_preview(event)
+        self._window.update_translation_preview(event, self._config.direction)
         self._speed_bridge.set_subtitle(event.source_text, event.translated_text)
         if self._config.show_floating_subtitles:
             speed_pct = (
@@ -978,7 +911,6 @@ class TraductorTrayApp:
         else:
             self._config = replace(self._config, spanish_voice=matched.voice_id)
         self._config_store.save_config(self._config)
-        self._window.select_voice_silently(matched.voice_id)
 
         if self._active_status() == SessionStatus.ACTIVE:
             self._apply_live_voice_switch(matched.voice_id, manual=True)
@@ -1012,7 +944,6 @@ class TraductorTrayApp:
             else:
                 self._config = replace(self._config, spanish_voice=profile.voice_id)
             self._config_store.save_config(self._config)
-            self._window.select_voice_silently(profile.voice_id)
             self._sync_hud_bridge_state()
             if self._active_status() == SessionStatus.ACTIVE:
                 self._apply_live_voice_switch(profile.voice_id, manual=True)
@@ -1026,9 +957,9 @@ class TraductorTrayApp:
                 self._speed_bridge.set_hud_state(busy_message="")
                 return
             was_active = self._active_status() == SessionStatus.ACTIVE
-            self._window.set_direction(value)  # type: ignore[arg-type]
             self._config = replace(self._config, direction=value)  # type: ignore[arg-type]
             self._config_store.save_config(self._config)
+            self._refresh_tray_texts()
             self._sync_hud_bridge_state()
             dir_label = "ES → EN" if value == "es_to_en" else "EN → ES"
             if was_active:
@@ -1054,9 +985,6 @@ class TraductorTrayApp:
                     self._orchestrator.set_paused(False)
                 self._speed_bridge.set_hud_state(busy_message="")
                 self._speed_bridge.queue_seek(0.0)
-
-    def _on_detected_youtube_source_ui(self, source: str) -> None:
-        self._window.set_youtube_url_text(source)
 
     def _on_info_ui(self, message: str) -> None:
         cur = self._active_status()

@@ -273,15 +273,13 @@ def test_control_panel_never_crushes_buttons_when_long_multiline_transcript_arri
     app = QApplication.instance() or QApplication([])
 
     panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
         on_refresh_devices=lambda: None,
         on_install_virtual_cable=lambda: None,
         on_selection_changed=lambda: None,
         on_quit_app=lambda: None,
-        on_preview_voice=lambda _v: None,
         on_setup_speed_bridge=lambda: None,
     )
-    panel.populate_devices([], [], AppConfig(youtube_prebuffer_mode=True))
+    panel.populate_devices([], AppConfig())
     panel.update_status(SessionStatus.ACTIVE)
     panel.show()
     app.processEvents()
@@ -304,7 +302,5 @@ def test_control_panel_never_crushes_buttons_when_long_multiline_transcript_arri
     # Every secondary button must remain >= 28px tall (never vertically crushed!)
     # and the total panel height must stay compact (< 780px) on 1080p / 125% DPI screens!
     assert panel.setup_bridge_btn.height() >= 28
-    assert panel.paste_yt_btn.height() >= 28
-    assert panel.reset_subtitles_btn.height() >= 28
     assert panel.height() <= 780
     panel.force_close()

@@ -1,5 +1,3 @@
-import os
-
 import numpy as np
 
 from traductor.adapters.youtube.transcript_fetcher import SubtitleSegment
@@ -12,7 +10,6 @@ from traductor.application.youtube_prebuffer_orchestrator import (
     compute_fitted_length_scale,
     compute_natural_slot_budget,
 )
-from traductor.domain.models import AppConfig
 
 
 def test_spanish_voice_catalog_has_human_named_male_and_female_profiles() -> None:
@@ -82,29 +79,3 @@ def test_pedro_and_natalia_synthesize_distinct_spanish_voices_locally() -> None:
     assert pcm_f.shape[0] > sr_f // 2
     overlap = min(pcm_m.shape[0], pcm_f.shape[0])
     assert not np.allclose(pcm_m[:overlap], pcm_f[:overlap], atol=1e-3)
-
-
-def test_control_panel_displays_named_voices_and_voice_preview_button() -> None:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from traductor.ui.control_panel import ControlPanelWindow
-
-    _ = QApplication.instance() or QApplication([])
-    preview_clicked: list[str] = []
-
-    panel = ControlPanelWindow(
-        on_toggle_translation=lambda: None,
-        on_refresh_devices=lambda: None,
-        on_install_virtual_cable=lambda: None,
-        on_selection_changed=lambda: None,
-        on_quit_app=lambda: None,
-        on_preview_voice=lambda vid: preview_clicked.append(vid),
-    )
-    panel.populate_devices([], [], AppConfig(spanish_voice="es_ES-sharvard-medium:1"))
-    assert panel.selected_spanish_voice() == "es_ES-sharvard-medium:1"
-    assert "Natalia" in panel.voice_combo.currentText()
-
-    panel.preview_voice_btn.click()
-    assert preview_clicked == ["es_ES-sharvard-medium:1"]
-    panel.force_close()

@@ -1,33 +1,26 @@
-"""Consumer-simple 2-tab Control Panel (Start + Config & Doctor) with EN<->ES & version stamp."""
+"""Desktop window: a single System Doctor page with the headset selector and a version stamp."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent, QGuiApplication
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from traductor._version import APP_VERSION
-from traductor.application.model_manager import (
-    get_voices_for_language,
-)
 from traductor.domain.models import (
     AppConfig,
-    CaptureSink,
     HeadsetProfile,
     SessionStatus,
     TranslationDirection,
@@ -43,38 +36,29 @@ def _clamp_preview_line(prefix: str, text: str, max_chars: int = 78) -> str:
 
 
 class ControlPanelWindow(QWidget):
-    """Simple 2-tab desktop UI: Tab 1 'Start' (non-technical) and Tab 2 'Config & Doctor'."""
+    """Doctor-only desktop window; every live control lives on the on-video pill in the browser."""
 
     def __init__(
         self,
-        on_toggle_translation: Callable[[], None],
         on_refresh_devices: Callable[[], None],
         on_install_virtual_cable: Callable[[], None],
         on_selection_changed: Callable[[], None],
         on_quit_app: Callable[[], None],
-        on_reset_subtitles: Callable[[], None] | None = None,
-        on_preview_voice: Callable[[str], None] | None = None,
         on_setup_speed_bridge: Callable[[], None] | None = None,
         on_run_doctor: Callable[[], None] | None = None,
         on_preload_models: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
-        self._on_toggle = on_toggle_translation
         self._on_refresh = on_refresh_devices
         self._on_install_cable = on_install_virtual_cable
         self._on_selection_changed = on_selection_changed
         self._on_quit = on_quit_app
-        self._on_reset_subtitles = on_reset_subtitles
-        self._on_preview_voice = on_preview_voice
         self._on_setup_speed_bridge = on_setup_speed_bridge
         self._on_run_doctor = on_run_doctor
         self._on_preload_models = on_preload_models
 
         self._updating_combos = False
         self._allow_close = False
-        self._direction: TranslationDirection = "en_to_es"
-        self._saved_es_voice = "es_ES-davefx-medium"
-        self._saved_en_voice = "en_US-ryan-high"
 
         self.setWindowTitle(f"Traductor — Live Audio Dubbing (v{APP_VERSION})")
         self.setMinimumWidth(610)
@@ -172,9 +156,10 @@ class ControlPanelWindow(QWidget):
         r1 = QHBoxLayout()
         self.doctor_headset_status = QLabel("• Headset: Checking...")
         self.doctor_headset_status.setObjectName("DoctorLabel")
-        doc_refresh_btn = self._make_secondary_button("Refresh", self._on_refresh)
+        self.doctor_refresh_btn = self._make_secondary_button("Refresh", self._on_refresh)
+        self.doctor_refresh_btn.setEnabled(False)
         r1.addWidget(self.doctor_headset_status, 1)
-        r1.addWidget(doc_refresh_btn)
+        r1.addWidget(self.doctor_refresh_btn)
         doc_layout.addLayout(r1)
 
         r2 = QHBoxLayout()
@@ -234,37 +219,6 @@ class ControlPanelWindow(QWidget):
         mc_layout.addWidget(self.es_preview_label)
         root.addWidget(monitor_card)
 
-        # Hidden state-holding controls (all live actions are now driven from the YouTube browser HUD)
-        self._hidden_controls = QWidget(self)
-        self._hidden_controls.setVisible(False)
-        self.tabs = QTabWidget(self._hidden_controls)
-        self.start_tab = QWidget()
-        self.config_tab = QWidget()
-        self.tabs.addTab(self.start_tab, "Doctor")
-
-        self.dir_en_es_btn = QPushButton("English → Spanish", self._hidden_controls)
-        self.dir_en_es_btn.setCheckable(True)
-        self.dir_en_es_btn.setChecked(True)
-        self.dir_es_en_btn = QPushButton("Spanish → English", self._hidden_controls)
-        self.dir_es_en_btn.setCheckable(True)
-        self.voice_combo = QComboBox(self._hidden_controls)
-        self.voice_combo.currentIndexChanged.connect(self._on_voice_combo_changed)
-        self.preview_voice_btn = QPushButton("Test Voice", self._hidden_controls)
-        self.preview_voice_btn.clicked.connect(self._handle_preview_voice)
-        self.youtube_prebuffer_checkbox = QCheckBox(self._hidden_controls)
-        self.youtube_prebuffer_checkbox.setChecked(True)
-        self.bridge_status_label = QLabel(self._hidden_controls)
-        self.floating_subtitles_checkbox = QCheckBox(self._hidden_controls)
-        self.floating_subtitles_checkbox.setChecked(False)
-        self.reset_subtitles_btn = QPushButton(self._hidden_controls)
-        self.toggle_btn = QPushButton("▶  START YOUTUBE DUBBING (EN → ES)", self._hidden_controls)
-        self.toggle_btn.clicked.connect(self._on_toggle)
-        self.sink_combo = QComboBox(self._hidden_controls)
-        self.sink_hint_label = QLabel(self._hidden_controls)
-        self.youtube_url_input = QLineEdit(self._hidden_controls)
-        self.paste_yt_btn = QPushButton(self._hidden_controls)
-        self.auto_pause_checkbox = QCheckBox(self._hidden_controls)
-
         # Footer Row with Printed Version (`version: yyyy.mmdd.hhmm`) + Quit
         footer = QHBoxLayout()
         self.version_label = QLabel(f"version: {APP_VERSION}")
@@ -301,28 +255,6 @@ class ControlPanelWindow(QWidget):
                 font-family: 'Consolas', 'SF Mono', monospace;
                 font-size: 11.5px;
                 font-weight: 600;
-            }
-            QTabWidget::pane {
-                border: 1px solid #243247;
-                border-radius: 10px;
-                background-color: #0F172A;
-                top: -1px;
-            }
-            QTabBar::tab {
-                background-color: #151F32;
-                color: #94A3B8;
-                border: 1px solid #243247;
-                border-bottom: none;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                padding: 7px 20px;
-                margin-right: 4px;
-                font-weight: 600;
-            }
-            QTabBar::tab:selected {
-                background-color: #0F172A;
-                color: #34D399;
-                border-color: #334155;
             }
             #HeaderPillActive {
                 background-color: #064E3B;
@@ -385,7 +317,7 @@ class ControlPanelWindow(QWidget):
                 background: transparent;
             }
             #DoctorWarn {
-                color: #FBBF24;
+                color: #F87171;
                 font-size: 12.5px;
                 font-weight: 600;
                 background: transparent;
@@ -407,74 +339,13 @@ class ControlPanelWindow(QWidget):
                 font-size: 12px;
                 background: transparent;
             }
-            #BridgeConnectedLabel {
-                color: #34D399;
-                font-weight: 600;
-                font-size: 12px;
-                background: transparent;
-            }
-            #BridgeStandbyLabel {
-                color: #38BDF8;
-                font-weight: 600;
-                font-size: 12px;
-                background: transparent;
-            }
-            #BridgePendingLabel {
-                color: #FBBF24;
-                font-size: 12px;
-                background: transparent;
-            }
-            #DirectionButton {
-                background-color: #0B1120;
-                color: #94A3B8;
-                border: 1px solid #334155;
-                border-radius: 7px;
-                font-weight: 600;
-                font-size: 13px;
-            }
-            #DirectionButton:checked {
-                background-color: #064E3B;
-                color: #34D399;
-                border: 1px solid #10B981;
-                font-weight: 700;
-            }
-            QComboBox, QLineEdit {
+            QComboBox {
                 background-color: #0B1120;
                 border: 1px solid #3E506B;
                 border-radius: 6px;
                 padding: 4px 10px;
                 min-height: 22px;
                 color: #F8FAFC;
-            }
-            #PrimaryStartButton {
-                background-color: #10B981;
-                color: #052E16;
-                font-weight: 800;
-                font-size: 14px;
-                border-radius: 9px;
-                border: none;
-            }
-            #PrimaryStartButton:hover {
-                background-color: #34D399;
-            }
-            #PrimaryStopButton {
-                background-color: #EF4444;
-                color: #FFFFFF;
-                font-weight: 800;
-                font-size: 14px;
-                border-radius: 9px;
-                border: none;
-            }
-            #PrimaryStopButton:hover {
-                background-color: #F87171;
-            }
-            #PrimaryPreparingButton {
-                background-color: #F59E0B;
-                color: #1E293B;
-                font-weight: 800;
-                font-size: 14px;
-                border-radius: 9px;
-                border: none;
             }
             #SecondaryButton {
                 background-color: #26354D;
@@ -488,84 +359,17 @@ class ControlPanelWindow(QWidget):
             #SecondaryButton:hover {
                 background-color: #334155;
             }
-            #ModeSwitch {
-                font-weight: 600;
-                color: #F8FAFC;
-                spacing: 8px;
-                background: transparent;
-            }
-            QCheckBox::indicator {
-                width: 34px;
-                height: 18px;
-                border-radius: 9px;
-                border: 1px solid #475569;
-                background-color: #0B1120;
-            }
-            QCheckBox::indicator:checked {
-                background-color: #10B981;
-                border: 1px solid #059669;
+            #SecondaryButton:disabled {
+                background-color: #1A2436;
+                color: #64748B;
+                border: 1px solid #334155;
             }
             """
         )
 
-    def _populate_voices_for_direction(self, target_voice_id: str | None = None) -> None:
-        target_lang = "en" if self._direction == "es_to_en" else "es"
-        voices = get_voices_for_language(target_lang)
-        desired_id = target_voice_id or (
-            self._saved_en_voice if target_lang == "en" else self._saved_es_voice
-        )
-        prev_guard = self._updating_combos
+    def populate_devices(self, profiles: list[HeadsetProfile], config: AppConfig) -> None:
         self._updating_combos = True
         try:
-            self.voice_combo.clear()
-            for vp in voices:
-                self.voice_combo.addItem(vp.display_label, vp.voice_id)
-            idx = self.voice_combo.findData(desired_id)
-            if idx >= 0:
-                self.voice_combo.setCurrentIndex(idx)
-            elif self.voice_combo.count() > 0:
-                self.voice_combo.setCurrentIndex(0)
-        finally:
-            self._updating_combos = prev_guard
-
-    def _on_direction_clicked(self, direction: TranslationDirection) -> None:
-        self.set_direction(direction)
-        self._emit_selection_changed()
-
-    def set_direction(self, direction: TranslationDirection) -> None:
-        self._direction = "es_to_en" if direction == "es_to_en" else "en_to_es"
-        self.dir_en_es_btn.setChecked(self._direction == "en_to_es")
-        self.dir_es_en_btn.setChecked(self._direction == "es_to_en")
-        self._populate_voices_for_direction()
-
-    def selected_direction(self) -> TranslationDirection:
-        return self._direction
-
-    def _on_voice_combo_changed(self) -> None:
-        if self._updating_combos:
-            return
-        vid = str(self.voice_combo.currentData() or "")
-        if vid:
-            if self._direction == "es_to_en":
-                self._saved_en_voice = vid
-            else:
-                self._saved_es_voice = vid
-        self._emit_selection_changed()
-
-    def populate_devices(
-        self,
-        profiles: list[HeadsetProfile],
-        sinks: list[CaptureSink],
-        config: AppConfig,
-    ) -> None:
-        self._updating_combos = True
-        try:
-            self._saved_es_voice = config.spanish_voice or "es_ES-davefx-medium"
-            self._saved_en_voice = config.english_voice or "en_US-ryan-high"
-            self._direction = "es_to_en" if config.direction == "es_to_en" else "en_to_es"
-            self.dir_en_es_btn.setChecked(self._direction == "en_to_es")
-            self.dir_es_en_btn.setChecked(self._direction == "es_to_en")
-
             self.headset_combo.clear()
             selected_h_idx = 0
             matched_by_slug = False
@@ -583,27 +387,6 @@ class ControlPanelWindow(QWidget):
             if profiles:
                 self.headset_combo.setCurrentIndex(selected_h_idx)
 
-            self.sink_combo.clear()
-            selected_s_idx = 0
-            matched_sink_by_name = False
-            for idx, sink in enumerate(sinks):
-                self.sink_combo.addItem(sink.display_label, sink)
-                if config.sink_output_name and sink.sink_output_name == config.sink_output_name:
-                    selected_s_idx = idx
-                    matched_sink_by_name = True
-                elif not matched_sink_by_name and sink.sink_output_id == config.sink_output_id:
-                    selected_s_idx = idx
-            if sinks:
-                self.sink_combo.setCurrentIndex(selected_s_idx)
-
-            self._populate_voices_for_direction()
-
-            self.auto_pause_checkbox.setChecked(bool(config.auto_pause_media))
-            self.youtube_prebuffer_checkbox.setChecked(bool(config.youtube_prebuffer_mode))
-            self.youtube_url_input.setText(config.last_youtube_url or "")
-            self.floating_subtitles_checkbox.setChecked(bool(config.show_floating_subtitles))
-            self._sync_youtube_controls_visibility()
-
             self._refresh_detail_labels()
         finally:
             self._updating_combos = False
@@ -611,62 +394,6 @@ class ControlPanelWindow(QWidget):
     def selected_headset(self) -> HeadsetProfile | None:
         data = self.headset_combo.currentData()
         return data if isinstance(data, HeadsetProfile) else None
-
-    def selected_sink(self) -> CaptureSink | None:
-        data = self.sink_combo.currentData()
-        return data if isinstance(data, CaptureSink) else None
-
-    def selected_active_voice(self) -> str:
-        fallback = "en_US-ryan-high" if self._direction == "es_to_en" else "es_ES-davefx-medium"
-        return str(self.voice_combo.currentData() or fallback)
-
-    def selected_spanish_voice(self) -> str:
-        if self._direction == "en_to_es":
-            return self.selected_active_voice()
-        return self._saved_es_voice
-
-    def selected_english_voice(self) -> str:
-        if self._direction == "es_to_en":
-            return self.selected_active_voice()
-        return self._saved_en_voice
-
-    def selected_auto_pause_media(self) -> bool:
-        return bool(self.auto_pause_checkbox.isChecked())
-
-    def set_auto_pause_checked(self, enabled: bool) -> None:
-        self._updating_combos = True
-        try:
-            self.auto_pause_checkbox.setChecked(bool(enabled))
-        finally:
-            self._updating_combos = False
-
-    def selected_youtube_prebuffer_mode(self) -> bool:
-        return bool(self.youtube_prebuffer_checkbox.isChecked())
-
-    def set_youtube_prebuffer_checked(self, enabled: bool) -> None:
-        self._updating_combos = True
-        try:
-            self.youtube_prebuffer_checkbox.setChecked(bool(enabled))
-            self._sync_youtube_controls_visibility()
-        finally:
-            self._updating_combos = False
-
-    def youtube_url_text(self) -> str:
-        return self.youtube_url_input.text().strip()
-
-    def set_youtube_url_text(self, url: str) -> None:
-        self._updating_combos = True
-        try:
-            self.youtube_url_input.setText(url.strip())
-        finally:
-            self._updating_combos = False
-
-    def _on_youtube_mode_toggled(self, _checked: bool) -> None:
-        self._sync_youtube_controls_visibility()
-        self._emit_selection_changed()
-
-    def _sync_youtube_controls_visibility(self) -> None:
-        self.adjustSize()
 
     def set_doctor_results(
         self,
@@ -681,28 +408,29 @@ class ControlPanelWindow(QWidget):
         checked_at: str | None = None,
     ) -> None:
         items = [
-            (self.doctor_headset_status, headset_ok, f"Headset: {headset_msg}"),
-            (self.doctor_cable_status, cable_ok, f"Silent Audio Bridge: {cable_msg}"),
-            (self.doctor_bridge_status, bridge_ok, f"Browser Extension: {bridge_msg}"),
-            (self.doctor_models_status, models_ok, f"Offline AI & Voices: {models_msg}"),
+            (self.doctor_headset_status, self.doctor_refresh_btn, headset_ok, f"Headset: {headset_msg}"),
+            (self.doctor_cable_status, self.install_cable_btn, cable_ok, f"Silent Audio Bridge: {cable_msg}"),
+            (self.doctor_bridge_status, self.setup_bridge_btn, bridge_ok, f"Browser Extension: {bridge_msg}"),
+            (self.doctor_models_status, self.preload_models_btn, models_ok, f"Offline AI & Voices: {models_msg}"),
         ]
         warn_count = 0
-        for lbl, ok, text in items:
+        for lbl, fix_btn, ok, text in items:
             if not ok:
                 warn_count += 1
-            prefix = "✓" if ok else "!"
+            prefix = "\u2713" if ok else "\u2717"
             lbl.setText(f"{prefix}  {text}")
             lbl.setObjectName("DoctorOk" if ok else "DoctorWarn")
             lbl.style().unpolish(lbl)
             lbl.style().polish(lbl)
+            fix_btn.setEnabled(not ok)
 
         ts_suffix = f" (checked at {checked_at})" if checked_at else ""
         if warn_count == 0:
-            self.doctor_summary_label.setText(f"✓ All systems ready{ts_suffix}")
+            self.doctor_summary_label.setText(f"\u2713 All systems ready{ts_suffix}")
             self.doctor_summary_label.setObjectName("DoctorOk")
         else:
             self.doctor_summary_label.setText(
-                f"! {warn_count} item(s) need attention{ts_suffix}"
+                f"\u2717 {warn_count} item(s) need attention{ts_suffix}"
             )
             self.doctor_summary_label.setObjectName("DoctorWarn")
         self.doctor_summary_label.style().unpolish(self.doctor_summary_label)
@@ -716,73 +444,20 @@ class ControlPanelWindow(QWidget):
     ) -> None:
         pct = int(round(current_rate * 100))
         if connected and controlling:
-            self.bridge_status_label.setText(
-                f"● Browser Synced — Video {pct}% • Natural Voice Active"
-            )
-            self.bridge_status_label.setObjectName("BridgeConnectedLabel")
             self.header_bridge_pill.setText(f"● Video: {pct}%")
             self.header_bridge_pill.setObjectName("HeaderPillActive")
             self.setup_bridge_btn.setText("Bridge Status")
         elif connected:
-            self.bridge_status_label.setText(
-                f"● Browser Synced & Ready ({pct}% speed) — instant pause & seek active"
-            )
-            self.bridge_status_label.setObjectName("BridgeStandbyLabel")
             self.header_bridge_pill.setText("● Browser Ready")
             self.header_bridge_pill.setObjectName("HeaderPillReady")
             self.setup_bridge_btn.setText("Bridge Status")
         else:
-            self.bridge_status_label.setText(
-                "○ Browser Sync Off — click 'Connect Browser' once for smooth video pacing"
-            )
-            self.bridge_status_label.setObjectName("BridgePendingLabel")
             self.header_bridge_pill.setText("○ Browser Sync: Off")
             self.header_bridge_pill.setObjectName("HeaderPillPending")
             self.setup_bridge_btn.setText("Connect Browser")
 
-        for w in (self.bridge_status_label, self.header_bridge_pill):
-            w.style().unpolish(w)
-            w.style().polish(w)
-
-    def _paste_youtube_from_clipboard(self) -> None:
-        clip = QGuiApplication.clipboard()
-        if clip is not None:
-            text = clip.text().strip()
-            if text:
-                self.youtube_url_input.setText(text)
-                self._emit_selection_changed()
-
-    def select_voice_silently(self, voice_id: str) -> None:
-        """Programmatically select a voice in the dropdown (e.g. auto-gender) without manual trigger."""
-        self._updating_combos = True
-        try:
-            idx = self.voice_combo.findData(voice_id)
-            if idx >= 0:
-                self.voice_combo.setCurrentIndex(idx)
-                if self._direction == "es_to_en":
-                    self._saved_en_voice = voice_id
-                else:
-                    self._saved_es_voice = voice_id
-        finally:
-            self._updating_combos = False
-
-    def selected_floating_subtitles(self) -> bool:
-        return bool(self.floating_subtitles_checkbox.isChecked())
-
-    def set_floating_subtitles_checked(self, enabled: bool) -> None:
-        self._updating_combos = True
-        try:
-            self.floating_subtitles_checkbox.setChecked(bool(enabled))
-        finally:
-            self._updating_combos = False
-
-    def _handle_reset_subtitles(self) -> None:
-        if self._on_reset_subtitles is not None:
-            self._on_reset_subtitles()
-
-    def _handle_preview_voice(self) -> None:
-        if self._on_preview_voice is not None:
-            self._on_preview_voice(self.selected_active_voice())
+        self.header_bridge_pill.style().unpolish(self.header_bridge_pill)
+        self.header_bridge_pill.style().polish(self.header_bridge_pill)
 
     def _handle_setup_speed_bridge(self) -> None:
         if self._on_setup_speed_bridge is not None:
@@ -798,54 +473,21 @@ class ControlPanelWindow(QWidget):
 
     def update_status(self, status: SessionStatus, message: str | None = None) -> None:
         controls_enabled = status in (SessionStatus.IDLE, SessionStatus.ERROR)
-        yt_on = self.youtube_prebuffer_checkbox.isChecked()
-        dir_tag = "ES → EN" if self._direction == "es_to_en" else "EN → ES"
-
-        self.dir_en_es_btn.setEnabled(controls_enabled)
-        self.dir_es_en_btn.setEnabled(controls_enabled)
         self.headset_combo.setEnabled(controls_enabled)
-        self.sink_combo.setEnabled(controls_enabled)
-        # Keep voice selector LIVE even while ACTIVE (red STOP button)!
-        self.voice_combo.setEnabled(status != SessionStatus.PREPARING)
-        self.preview_voice_btn.setEnabled(controls_enabled)
         self.refresh_btn.setEnabled(controls_enabled)
-        self.youtube_prebuffer_checkbox.setEnabled(controls_enabled)
-        self.youtube_url_input.setEnabled(controls_enabled)
-        self.paste_yt_btn.setEnabled(controls_enabled)
-        self.setup_bridge_btn.setEnabled(True)
-        self.auto_pause_checkbox.setEnabled(status != SessionStatus.PREPARING)
-        self.floating_subtitles_checkbox.setEnabled(True)
-
-        if status == SessionStatus.ACTIVE:
-            self.toggle_btn.setEnabled(True)
-            self.toggle_btn.setText("■  STOP && RESTORE ORIGINAL AUDIO")
-            self.toggle_btn.setObjectName("PrimaryStopButton")
-        elif status == SessionStatus.PREPARING:
-            self.toggle_btn.setEnabled(False)
-            self.toggle_btn.setText(
-                "PREPARING YOUTUBE SYNC..." if yt_on else "PREPARING LOCAL AUDIO..."
-            )
-            self.toggle_btn.setObjectName("PrimaryPreparingButton")
-        else:
-            self.toggle_btn.setEnabled(True)
-            self.toggle_btn.setText(
-                f"▶  START YOUTUBE DUBBING ({dir_tag})"
-                if yt_on
-                else f"▶  START LIVE TRANSLATION ({dir_tag})"
-            )
-            self.toggle_btn.setObjectName("PrimaryStartButton")
-
-        self.toggle_btn.style().unpolish(self.toggle_btn)
-        self.toggle_btn.style().polish(self.toggle_btn)
 
         if message:
             self.status_label.setText(message)
         else:
             self.status_label.setText(f"Status: {status.value.capitalize()}")
 
-    def update_translation_preview(self, event: TranslationEvent) -> None:
-        src_tag = "ES" if self._direction == "es_to_en" else "EN"
-        tgt_tag = "EN" if self._direction == "es_to_en" else "ES"
+    def update_translation_preview(
+        self,
+        event: TranslationEvent,
+        direction: TranslationDirection = "en_to_es",
+    ) -> None:
+        src_tag = "ES" if direction == "es_to_en" else "EN"
+        tgt_tag = "EN" if direction == "es_to_en" else "ES"
         self.en_preview_label.setText(_clamp_preview_line(src_tag, event.source_text))
         self.es_preview_label.setText(_clamp_preview_line(tgt_tag, event.translated_text))
         self.status_label.setText(f"Translating live ({src_tag} → {tgt_tag})")
@@ -858,20 +500,6 @@ class ControlPanelWindow(QWidget):
             mic_text = profile.mic_device_name if profile.mic_device_name else "Output only"
             self.headset_detail_label.setText(
                 f"Output: {profile.output_device_name}  •  Mic: {mic_text}"
-            )
-
-        sink = self.selected_sink()
-        if sink is None:
-            self.sink_hint_label.setText(
-                "No silent bridge detected — click 'Install Driver' in System Doctor above."
-            )
-        elif sink.mode == "virtual_cable":
-            self.sink_hint_label.setText(
-                f"Silent virtual cable ready ({sink.capture_input_name})."
-            )
-        else:
-            self.sink_hint_label.setText(
-                f"Secondary silent sink ({sink.capture_input_name})."
             )
         self.adjustSize()
 
