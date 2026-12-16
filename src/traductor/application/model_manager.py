@@ -227,6 +227,8 @@ class LocalModelManager:
         self._mt: TextTranslatorPort | None = None
         self._loaded_voice_key: str | None = None
         self._tts: PiperSpanishSynthesizer | None = None
+        # Keep up to 4 loaded TTS voices warm in RAM so Male <-> Female switches take 0 ms!
+        self._tts_cache: dict[str, PiperSpanishSynthesizer] = {}
 
     @property
     def cache_root(self) -> Path:
@@ -353,8 +355,11 @@ class LocalModelManager:
         on_progress: Callable[[str], None] | None,
     ) -> PiperSpanishSynthesizer:
         profile = resolve_voice_profile(voice_id)
-        if self._tts is not None and self._loaded_voice_key == profile.voice_id:
-            return self._tts
+        cached = self._tts_cache.get(profile.voice_id)
+        if cached is not None:
+            self._tts = cached
+            self._loaded_voice_key = profile.voice_id
+            return cached
 
         onnx_path = self._piper_dir / f"{profile.onnx_model_id}.onnx"
         json_path = self._piper_dir / f"{profile.onnx_model_id}.onnx.json"
@@ -371,9 +376,14 @@ class LocalModelManager:
                 f"Loading {lang_label} voice {profile.persona_name} ({profile.gender})..."
             )
 
-        self._tts = PiperSpanishSynthesizer(
+        synth = PiperSpanishSynthesizer(
             voice_onnx_path=onnx_path,
             speaker_id=profile.speaker_id,
         )
+        if len(self._tts_cache) >= 4:
+            oldest_key = next(iter(self._tts_cache))
+            del self._tts_cache[oldest_key]
+        self._tts_cache[profile.voice_id] = synth
+        self._tts = synth
         self._loaded_voice_key = profile.voice_id
-        return self._tts
+        return synth

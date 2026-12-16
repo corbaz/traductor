@@ -8,12 +8,7 @@ from dataclasses import dataclass
 import threading
 import time
 
-import numpy as np
-
-from traductor.adapters.audio.dsp import (
-    estimate_frame_f0_yin,
-    time_stretch_pitch_preserving,
-)
+from traductor.adapters.audio.dsp import time_stretch_pitch_preserving
 from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
 from traductor.adapters.youtube.transcript_fetcher import (
     SubtitleSegment,
@@ -241,16 +236,19 @@ class YoutubePreBufferOrchestrator:
 
         self._segments: list[SubtitleSegment] = []
         self._buffered: dict[int, BufferedDubChunk] = {}
+        self._translated_texts: dict[tuple[int, int], str] = {}
         self._current_video_sec = 0.0
         self._target_seg_idx = 0
         self._active_media_title = ""
         self._active_video_id: str | None = None
         self._video_generation = 0
         self._voice_generation = 0
+        self._switching = False
+        self._pending_voice_switch: tuple[float | None, str | None, str] | None = None
         self._active_tts: SpeechSynthesizerPort | None = None
         self._active_base_scale = 1.0
         self._active_sink: CaptureSink | None = None
-        self._auto_gender_match = True
+        self._auto_gender_match = False
         self._manual_voice_override = False
         self._source_lang = "en"
         self._target_lang = "es"
@@ -277,12 +275,27 @@ class YoutubePreBufferOrchestrator:
     def _pause_video(self) -> bool:
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
             self._speed_bridge.queue_action("pause")
+            return True
         return self._media.pause_media()
 
     def _resume_video(self) -> bool:
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
             self._speed_bridge.queue_action("play")
+            return True
         return self._media.resume_media()
+
+    def _resume_video_reliably(self) -> None:
+        """Issue play and confirm browser video leaves paused state so it never stalls."""
+        self._resume_video()
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            deadline = time.monotonic() + 0.55
+            while time.monotonic() < deadline and not self._stop_event.is_set():
+                clk = self._speed_bridge.get_live_clock()
+                if clk is not None and clk.is_playing:
+                    return
+                time.sleep(0.05)
+                if not self._stop_event.is_set():
+                    self._speed_bridge.queue_action("play")
 
     def _on_bridge_transport_event(self, is_playing: bool, pos_sec: float, event_name: str) -> None:
         del pos_sec
@@ -332,94 +345,27 @@ class YoutubePreBufferOrchestrator:
         self,
         new_base_length_scale: float | None = None,
         manual: bool = False,
+        voice_gender: str | None = None,
+        voice_label: str = "",
     ) -> None:
-        """Hot-swap the dubbed voice mid-session without stopping or pausing video playback."""
+        """Schedule a clean, race-free voice hot-swap with spinner, cached MT reuse, and auto-resume."""
         if manual:
             self._manual_voice_override = True
         if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
             return
-        new_tts = self._tts_provider()
+
+        label = voice_label or (f"{voice_gender} voice" if voice_gender else "new voice")
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_voice_state(
+                gender=voice_gender,
+                busy_message=f"Switching to {label}...",
+            )
+
         with self._buffer_cond:
-            self._active_tts = new_tts
-            if new_base_length_scale is not None:
-                self._active_base_scale = float(new_base_length_scale)
-            self._voice_generation += 1
-            # Flush ONLY unplayed future buffered sentences so upcoming cues synthesize in the new voice
-            stale_keys = [k for k in self._buffered if k >= self._target_seg_idx]
-            for k in stale_keys:
-                del self._buffered[k]
+            self._pending_voice_switch = (new_base_length_scale, voice_gender, label)
+            self._transport_abort_reason = "voice_switch"
+            self._playback_abort_event.set()
             self._buffer_cond.notify_all()
-
-    def _start_speaker_gender_sniffer(self, sink: CaptureSink, gen: int) -> None:
-        """Listen passively to YouTube's muted original audio for ~2s of speech to detect M/F."""
-        if (
-            not self._auto_gender_match
-            or self._capture_stream is None
-            or self._on_speaker_gender_detected is None
-        ):
-            return
-
-        def _sniff_worker() -> None:
-            f0_samples: list[float] = []
-            pcm_tail = np.empty(0, dtype=np.float32)
-            done = threading.Event()
-            vad = self._vad_factory() if self._vad_factory is not None else None
-            capture = self._capture_stream
-            if capture is None:
-                return
-
-            def _on_frames(mono_16k: FloatAudio) -> None:
-                nonlocal pcm_tail
-                if done.is_set() or self._stop_event.is_set() or gen != self._video_generation:
-                    done.set()
-                    return
-                pcm_tail = np.concatenate((pcm_tail, mono_16k.reshape(-1)))
-                while pcm_tail.size >= 640 and not done.is_set():
-                    win = pcm_tail[:640]
-                    pcm_tail = pcm_tail[320:]
-                    if vad is not None:
-                        try:
-                            if vad.speech_probability(win[:512]) < 0.55:
-                                continue
-                        except Exception:
-                            pass
-                    f0 = estimate_frame_f0_yin(win, sample_rate=16000)
-                    if f0 is not None:
-                        f0_samples.append(f0)
-                        if len(f0_samples) >= 18:
-                            done.set()
-
-            try:
-                capture.start(sink, _on_frames)
-                deadline = time.monotonic() + 18.0
-                while (
-                    not done.is_set()
-                    and not self._stop_event.is_set()
-                    and gen == self._video_generation
-                    and time.monotonic() < deadline
-                ):
-                    done.wait(timeout=0.25)
-            except Exception:
-                return
-            finally:
-                try:
-                    capture.stop()
-                except Exception:
-                    pass
-
-            if (
-                len(f0_samples) >= 10
-                and not self._stop_event.is_set()
-                and not self._manual_voice_override
-                and gen == self._video_generation
-                and self._auto_gender_match
-                and self._on_speaker_gender_detected is not None
-            ):
-                median_f0 = float(np.median(f0_samples))
-                gender = "Female" if median_f0 >= 162.0 else "Male"
-                self._on_speaker_gender_detected(gender)
-
-        threading.Thread(target=_sniff_worker, name="traductor-gender-sniff", daemon=True).start()
 
     def start(
         self,
@@ -428,7 +374,8 @@ class YoutubePreBufferOrchestrator:
         sink: CaptureSink,
         base_length_scale: float = 1.0,
         direction: str = "en_to_es",
-        auto_gender_match: bool = True,
+        auto_gender_match: bool = False,
+        voice_gender: str = "Male",
     ) -> None:
         with self._lock:
             if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
@@ -439,6 +386,11 @@ class YoutubePreBufferOrchestrator:
         self._manual_voice_override = False
         self._active_sink = sink
         self._active_base_scale = float(base_length_scale)
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_voice_state(
+                gender=voice_gender,
+                busy_message="Buffering dubbing...",
+            )
         if direction == "es_to_en":
             self._source_lang, self._target_lang = "es", "en"
         else:
@@ -451,8 +403,12 @@ class YoutubePreBufferOrchestrator:
             self._transport_abort_reason = ""
             with self._buffer_cond:
                 self._video_generation += 1
+                start_gen = self._video_generation
+                self._switching = False
+                self._pending_voice_switch = None
                 self._segments = []
                 self._buffered = {}
+                self._translated_texts = {}
                 self._active_video_id = None
 
             # 1. Always prioritize the LIVE ACTIVE YouTube video playing on the machine first!
@@ -563,20 +519,27 @@ class YoutubePreBufferOrchestrator:
                     return
                 if self._on_info:
                     self._on_info(
-                        f"Pre-buffering {int(self._initial_buffer_sec)}s Spanish audio "
+                        f"Pre-buffering {int(self._initial_buffer_sec)}s audio "
                         f"({step_n}/{total_init})..."
                     )
-                chunk = self._build_chunk(seg_idx, mt, tts, base_length_scale)
+                if self._speed_bridge is not None:
+                    self._speed_bridge.set_voice_state(
+                        busy_message=f"Buffering ({step_n}/{total_init})..."
+                    )
+                chunk = self._build_chunk(
+                    segments, seg_idx, mt, tts, base_length_scale, start_gen
+                )
                 with self._buffer_cond:
                     self._buffered[seg_idx] = chunk
                     self._buffer_cond.notify_all()
 
-            # 4. Register instant Pause/Seek transport hook and resume YouTube playback FIRST!
+            # 4. Register instant Pause/Seek transport hook, clear spinner, and resume YouTube!
             if self._speed_bridge is not None:
+                self._speed_bridge.set_voice_state(busy_message="")
                 self._speed_bridge.set_transport_listener(self._on_bridge_transport_event)
 
             if paused_at_startup:
-                self._resume_video()
+                self._resume_video_reliably()
                 paused_at_startup = False
 
             # 5. Launch background lookahead producer (stays 45s ahead) and synced player
@@ -594,7 +557,6 @@ class YoutubePreBufferOrchestrator:
             )
             self._producer_thread.start()
             self._player_thread.start()
-            self._start_speaker_gender_sniffer(sink, self._video_generation)
 
             with self._lock:
                 self._set_status(SessionStatus.ACTIVE)
@@ -652,50 +614,59 @@ class YoutubePreBufferOrchestrator:
         if self._on_info:
             self._on_info("Stopped YouTube Pre-Buffer dubbing and restored headset audio.")
 
-    def _raw_cue_slot_for_segment(self, seg_idx: int) -> float:
-        seg = self._segments[seg_idx]
-        if seg_idx + 1 < len(self._segments):
-            return max(0.8, self._segments[seg_idx + 1].start_sec - seg.start_sec - 0.01)
+    @staticmethod
+    def _raw_cue_slot_for_segment(segments: list[SubtitleSegment], seg_idx: int) -> float:
+        seg = segments[seg_idx]
+        if seg_idx + 1 < len(segments):
+            return max(0.8, segments[seg_idx + 1].start_sec - seg.start_sec - 0.01)
         return max(1.2, seg.end_sec - seg.start_sec + 1.0)
-
-    def _slot_budget_for_segment(self, seg_idx: int) -> float:
-        return compute_natural_slot_budget(self._segments, seg_idx)
 
     def _build_chunk(
         self,
+        segments: list[SubtitleSegment],
         seg_idx: int,
         mt: TextTranslatorPort,
         tts: SpeechSynthesizerPort,
         base_length_scale: float,
+        video_gen: int,
     ) -> BufferedDubChunk:
-        seg = self._segments[seg_idx]
+        seg = segments[seg_idx]
         bridge_active = self._speed_bridge is not None and self._speed_bridge.is_connected
 
         t0 = time.perf_counter()
-        if hasattr(mt, "translate"):
-            spanish = (
-                mt.translate(  # type: ignore[attr-defined]
-                    seg.english_text,
-                    source_lang=self._source_lang,
-                    target_lang=self._target_lang,
-                )
-                or seg.english_text
-            )
+        cache_key = (video_gen, seg_idx)
+        cached_translation = self._translated_texts.get(cache_key)
+        if cached_translation:
+            spanish = cached_translation
         else:
-            spanish = mt.translate_en_to_es(seg.english_text) or seg.english_text
+            if hasattr(mt, "translate"):
+                spanish = (
+                    mt.translate(  # type: ignore[attr-defined]
+                        seg.english_text,
+                        source_lang=self._source_lang,
+                        target_lang=self._target_lang,
+                    )
+                    or seg.english_text
+                )
+            else:
+                spanish = mt.translate_en_to_es(seg.english_text) or seg.english_text
+            self._translated_texts[cache_key] = spanish
         t1 = time.perf_counter()
 
         if bridge_active:
             # Synthesize at natural conversational voice scale first and slow video (~86%-100%)
-            # so Spanish speech stays unhurried and aligned 1:1 with YouTube's subtitle cue!
-            raw_slot_sec = self._raw_cue_slot_for_segment(seg_idx)
+            # so speech stays unhurried and aligned 1:1 with YouTube's subtitle cue!
+            raw_slot_sec = self._raw_cue_slot_for_segment(segments, seg_idx)
             pcm, rate = tts.synthesize_spanish(spanish, length_scale=base_length_scale)
             natural_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
 
             effective_slot_sec = raw_slot_sec
             if natural_dur > (raw_slot_sec / _MIN_COUPLED_VIDEO_RATE):
                 # Only borrow neighbor pause slack if even 86% video speed needs extra room
-                effective_slot_sec = max(raw_slot_sec, self._slot_budget_for_segment(seg_idx))
+                effective_slot_sec = max(
+                    raw_slot_sec,
+                    compute_natural_slot_budget(segments, seg_idx),
+                )
 
             plan = compute_coupled_dubbing_plan(
                 natural_spanish_sec=natural_dur,
@@ -727,7 +698,7 @@ class YoutubePreBufferOrchestrator:
                 target_video_rate=plan.video_playback_rate,
             )
 
-        slot_sec = self._slot_budget_for_segment(seg_idx)
+        slot_sec = compute_natural_slot_budget(segments, seg_idx)
 
         # 1. Estimate optimal neural Piper length_scale directly to avoid redundant TTS passes
         initial_scale = _estimate_initial_scale(spanish, slot_sec, base_length_scale)
@@ -741,7 +712,7 @@ class YoutubePreBufferOrchestrator:
                 pcm, rate = tts.synthesize_spanish(spanish, length_scale=fitted_scale)
                 synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
 
-        # 3. If Spanish syllable count still slightly exceeds slot, apply pitch-preserving WSOLA
+        # 3. If syllable count still slightly exceeds slot, apply pitch-preserving WSOLA
         if rate > 0 and synth_dur > slot_sec * 1.01:
             tempo_needed = min(_MAX_WSOLA_TEMPO, synth_dur / max(0.3, slot_sec * 0.98))
             if tempo_needed > 1.02:
@@ -770,14 +741,19 @@ class YoutubePreBufferOrchestrator:
             voice_gen = 0
             active_tts: SpeechSynthesizerPort | None = None
             active_scale = 1.0
+            segments_snapshot: list[SubtitleSegment] = []
             with self._buffer_cond:
+                if self._switching:
+                    self._buffer_cond.wait(timeout=0.15)
+                    continue
                 build_gen = self._video_generation
                 voice_gen = self._voice_generation
                 active_tts = self._active_tts
                 active_scale = self._active_base_scale
+                segments_snapshot = list(self._segments)
                 horizon = self._current_video_sec + self._lookahead_buffer_sec
-                for idx in range(self._target_seg_idx, len(self._segments)):
-                    seg = self._segments[idx]
+                for idx in range(self._target_seg_idx, len(segments_snapshot)):
+                    seg = segments_snapshot[idx]
                     if seg.start_sec > horizon:
                         break
                     if idx not in self._buffered:
@@ -789,10 +765,21 @@ class YoutubePreBufferOrchestrator:
                     continue
 
             try:
-                chunk = self._build_chunk(next_to_build, mt, active_tts, active_scale)
+                chunk = self._build_chunk(
+                    segments_snapshot,
+                    next_to_build,
+                    mt,
+                    active_tts,
+                    active_scale,
+                    build_gen,
+                )
                 with self._buffer_cond:
                     # Discard stale chunk if video OR voice changed while building!
-                    if build_gen == self._video_generation and voice_gen == self._voice_generation:
+                    if (
+                        not self._switching
+                        and build_gen == self._video_generation
+                        and voice_gen == self._voice_generation
+                    ):
                         self._buffered[next_to_build] = chunk
                         self._buffer_cond.notify_all()
             except Exception as exc:
@@ -824,6 +811,75 @@ class YoutubePreBufferOrchestrator:
             return clk.source_url.strip()
         return None
 
+    def _perform_voice_switch(
+        self,
+        mt: TextTranslatorPort,
+        new_scale: float | None,
+        voice_gender: str | None,
+        voice_label: str,
+    ) -> None:
+        """Pause cleanly with spinner, reuse cached translations, rebuild 3 cues, and auto-resume."""
+        with self._buffer_cond:
+            self._switching = True
+            self._pending_voice_switch = None
+            my_vgen = self._video_generation
+            segments_snapshot = list(self._segments)
+            self._buffer_cond.notify_all()
+
+        self._playback_abort_event.clear()
+        self._transport_abort_reason = ""
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_voice_state(
+                gender=voice_gender,
+                busy_message=f"Switching to {voice_label}...",
+            )
+        if self._on_info:
+            self._on_info(f"Switching voice to {voice_label} (preserving video position)...")
+
+        paused = self._pause_video()
+        try:
+            new_tts = self._tts_provider()
+            eff_scale = float(new_scale) if new_scale is not None else self._active_base_scale
+
+            # Re-anchor target cue to current video position right where we paused
+            clk = self._query_clock(include_url=False)
+            cur_vid_pos = clk.position_sec if clk is not None else self._current_video_sec
+            start_idx = self._find_segment_index_for_time(cur_vid_pos)
+
+            with self._buffer_cond:
+                self._active_tts = new_tts
+                self._active_base_scale = eff_scale
+                self._voice_generation += 1
+                self._buffered = {}
+                self._target_seg_idx = start_idx
+                self._current_video_sec = cur_vid_pos
+
+            # Re-synthesize just the next 3 cues (~12s) using cached translations (<0.8s total!)
+            preload_indices = list(range(start_idx, min(len(segments_snapshot), start_idx + 3)))
+            for idx in preload_indices:
+                if self._stop_event.is_set() or self._pending_voice_switch is not None:
+                    break
+                chunk = self._build_chunk(
+                    segments_snapshot, idx, mt, new_tts, eff_scale, my_vgen
+                )
+                with self._buffer_cond:
+                    self._buffered[idx] = chunk
+                    self._buffer_cond.notify_all()
+
+            if self._on_info:
+                self._on_info(f"Voice switched to {voice_label} — resuming playback!")
+        except Exception as exc:
+            if self._on_error and not self._stop_event.is_set():
+                self._on_error(f"Voice switch warning: {exc}")
+        finally:
+            with self._buffer_cond:
+                self._switching = False
+                self._buffer_cond.notify_all()
+            if self._speed_bridge is not None:
+                self._speed_bridge.set_voice_state(gender=voice_gender, busy_message="")
+            if paused and not self._stop_event.is_set():
+                self._resume_video_reliably()
+
     def _switch_to_new_video(
         self,
         new_url: str,
@@ -834,13 +890,14 @@ class YoutubePreBufferOrchestrator:
         if not new_vid or self._stop_event.is_set():
             return False
 
-        # 1. Immediately flush stale audio buffer & advance generation; re-enable auto gender for new video
-        self._manual_voice_override = False
+        # 1. Serialize against producer thread and flush old video buffer + translations
         with self._buffer_cond:
+            self._switching = True
             self._video_generation += 1
             my_gen = self._video_generation
             self._segments = []
             self._buffered = {}
+            self._translated_texts = {}
             self._target_seg_idx = 0
             self._current_video_sec = 0.0
             self._active_video_id = new_vid
@@ -854,6 +911,8 @@ class YoutubePreBufferOrchestrator:
             self._on_detected_source(new_url)
         if self._on_info:
             self._on_info("New YouTube video detected — rewinding to 0:00 & loading captions...")
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_voice_state(busy_message="Loading new video...")
 
         # 2. Pause & rewind the new video cleanly to 0:00 while pre-buffering
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
@@ -880,7 +939,6 @@ class YoutubePreBufferOrchestrator:
             if not new_segments or self._stop_event.is_set():
                 if self._on_info:
                     self._on_info("New video has no captions available.")
-                self._resume_video()
                 return False
 
             with self._buffer_cond:
@@ -895,36 +953,39 @@ class YoutubePreBufferOrchestrator:
             for step_n, seg_idx in enumerate(init_indices, start=1):
                 if self._stop_event.is_set():
                     return False
-                # If user clicked yet another video while buffering this one, bail cleanly!
                 if self._detect_new_video_url() is not None:
                     return False
+                msg = f"Buffering new video ({step_n}/{len(init_indices)})..."
                 if self._on_info:
-                    self._on_info(
-                        f"Buffering new video from 0:00 ({step_n}/{len(init_indices)})..."
-                    )
-                with self._buffer_cond:
-                    cur_tts = self._active_tts or active_tts
-                    cur_scale = self._active_base_scale
-                    cur_vgen = self._voice_generation
+                    self._on_info(msg)
+                if self._speed_bridge is not None:
+                    self._speed_bridge.set_voice_state(busy_message=msg)
+                cur_tts = self._active_tts or active_tts
+                cur_scale = self._active_base_scale
                 if cur_tts is None:
                     return False
-                chunk = self._build_chunk(seg_idx, mt, cur_tts, cur_scale)
+                chunk = self._build_chunk(
+                    new_segments, seg_idx, mt, cur_tts, cur_scale, my_gen
+                )
                 with self._buffer_cond:
-                    if cur_vgen == self._voice_generation:
-                        self._buffered[seg_idx] = chunk
-                        self._buffer_cond.notify_all()
+                    self._buffered[seg_idx] = chunk
+                    self._buffer_cond.notify_all()
 
-            self._resume_video()
-            if self._active_sink is not None:
-                self._start_speaker_gender_sniffer(self._active_sink, my_gen)
             if self._on_info:
                 self._on_info("Synced dubbing active on new YouTube video from 0:00.")
             return True
         except Exception as exc:
             if self._on_error and not self._stop_event.is_set():
                 self._on_error(f"Could not switch to new video: {exc}")
-            self._resume_video()
             return False
+        finally:
+            with self._buffer_cond:
+                self._switching = False
+                self._buffer_cond.notify_all()
+            if self._speed_bridge is not None:
+                self._speed_bridge.set_voice_state(busy_message="")
+            if not self._stop_event.is_set():
+                self._resume_video_reliably()
 
     def _clock_synced_playback_loop(
         self,
@@ -940,7 +1001,19 @@ class YoutubePreBufferOrchestrator:
         paused_resume_state: tuple[int, FloatAudio, int, float, float] | None = None
 
         while not self._stop_event.is_set():
-            # Always check if user selected a new video from YouTube sidebar / playlist!
+            # 1. Process any pending live voice switch cleanly (with spinner & guaranteed resume!)
+            pending_vs = self._pending_voice_switch
+            if pending_vs is not None:
+                paused_resume_state = None
+                self._perform_voice_switch(mt, pending_vs[0], pending_vs[1], pending_vs[2])
+                clk_after = self._query_clock(include_url=False)
+                if clk_after is not None:
+                    anchor_pos = clk_after.position_sec
+                    anchor_wall = time.monotonic()
+                    last_pos = clk_after.position_sec
+                continue
+
+            # 2. Check if user selected a new video from YouTube sidebar / playlist!
             new_video_url = self._detect_new_video_url()
             if new_video_url is not None:
                 paused_resume_state = None
@@ -1004,7 +1077,7 @@ class YoutubePreBufferOrchestrator:
                     last_pos = post_sec
                     if self._stop_event.is_set():
                         break
-                    if self._transport_abort_reason == "video_changed":
+                    if self._transport_abort_reason in ("video_changed", "voice_switch"):
                         paused_resume_state = None
                         continue
                     if not post_playing or self._transport_abort_reason == "pause":
@@ -1181,7 +1254,7 @@ class YoutubePreBufferOrchestrator:
                 if self._stop_event.is_set():
                     break
 
-                if self._transport_abort_reason == "video_changed":
+                if self._transport_abort_reason in ("video_changed", "voice_switch"):
                     paused_resume_state = None
                     continue
 

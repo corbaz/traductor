@@ -67,10 +67,13 @@ class YoutubeSpeedBridgeServer:
         self._actual_port = int(port)
         self._on_shutdown_requested = on_shutdown_requested
         self._transport_listener: Callable[[bool, float, str], None] | None = None
+        self._gender_switch_listener: Callable[[str], None] | None = None
 
         self._lock = threading.Lock()
         self._target_rate = 1.0
         self._controlling = False
+        self._voice_gender = "Male"
+        self._busy_message = ""
         self._pending_action = "none"
         self._pending_seek_sec: float | None = None
 
@@ -230,8 +233,28 @@ class YoutubeSpeedBridgeServer:
         with self._lock:
             self._target_rate = 1.0
             self._controlling = False
+            self._busy_message = ""
             self._pending_action = "none"
             self._pending_seek_sec = None
+
+    def set_voice_state(
+        self,
+        gender: str | None = None,
+        busy_message: str | None = None,
+    ) -> None:
+        with self._lock:
+            if gender is not None:
+                self._voice_gender = "Female" if str(gender).lower().startswith("f") else "Male"
+            if busy_message is not None:
+                self._busy_message = str(busy_message)
+
+    def set_gender_switch_listener(
+        self,
+        listener: Callable[[str], None] | None,
+    ) -> None:
+        """Register callback invoked when the user clicks Male/Female on YouTube's video HUD."""
+        with self._lock:
+            self._gender_switch_listener = listener
 
     def set_transport_listener(
         self,
@@ -281,9 +304,16 @@ class YoutubeSpeedBridgeServer:
     def _handle_sync_tick(self, data: dict[str, object]) -> dict[str, object]:
         now = time.monotonic()
         listener: Callable[[bool, float, str], None] | None = None
+        gender_listener: Callable[[str], None] | None = None
+        requested_gender: str | None = None
         should_notify = False
         event_name = str(data.get("event") or "tick").strip().lower()
+        raw_gender_req = str(data.get("gender_switch") or "").strip()
+        if raw_gender_req:
+            requested_gender = "Female" if raw_gender_req.lower().startswith("f") else "Male"
         with self._lock:
+            if requested_gender is not None:
+                gender_listener = self._gender_switch_listener
             prev_paused = self._last_paused
             prev_pos = self._last_pos_sec
             prev_wall = self._last_tick_wall
@@ -337,9 +367,17 @@ class YoutubeSpeedBridgeServer:
                 "app_version": APP_VERSION,
                 "target_rate": self._target_rate,
                 "controlling": self._controlling,
+                "voice_gender": self._voice_gender,
+                "busy_message": self._busy_message,
                 "action": action,
                 "seek_to": seek_to,
             }
+
+        if requested_gender is not None and gender_listener is not None:
+            try:
+                gender_listener(requested_gender)
+            except Exception:
+                pass
 
         if should_notify and listener is not None:
             try:

@@ -80,12 +80,10 @@ def test_control_panel_keeps_voice_combo_enabled_while_active_and_has_auto_gende
         on_quit_app=lambda: None,
     )
     panel.populate_devices([], [], AppConfig())
-    assert panel.selected_auto_gender_match() is True
 
     # Even when ACTIVE (red STOP button), user MUST be able to change voice live!
     panel.update_status(SessionStatus.ACTIVE)
     assert panel.voice_combo.isEnabled() is True
-    assert panel.auto_gender_checkbox.isEnabled() is True
 
     # Switching voice live while ACTIVE triggers on_selection_changed!
     panel.voice_combo.setCurrentIndex(1)

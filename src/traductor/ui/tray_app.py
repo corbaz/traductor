@@ -123,6 +123,9 @@ class TraductorTrayApp:
         self._speed_bridge = YoutubeSpeedBridgeServer(
             on_shutdown_requested=self._bridge.shutdown_requested.emit,
         )
+        self._speed_bridge.set_gender_switch_listener(
+            self._bridge.speaker_gender_detected.emit,
+        )
         self._speed_bridge.start()
         self._yt_orchestrator = YoutubePreBufferOrchestrator(
             route_guard=self._route_guard,
@@ -132,8 +135,6 @@ class TraductorTrayApp:
             mt_provider=lambda: self._model_manager.get_mt(self._config.translation_model),
             tts_provider=lambda: self._model_manager.get_tts(self._active_voice_id()),
             speed_bridge=self._speed_bridge,
-            capture_stream=self._capture_stream,
-            vad_factory=self._model_manager.create_vad,
             initial_buffer_seconds=25.0,
             lookahead_buffer_seconds=45.0,
             on_status=self._bridge.status_changed.emit,
@@ -141,7 +142,6 @@ class TraductorTrayApp:
             on_error=self._bridge.error_message.emit,
             on_info=self._bridge.info_message.emit,
             on_detected_source=self._bridge.detected_youtube_source.emit,
-            on_speaker_gender_detected=self._bridge.speaker_gender_detected.emit,
         )
 
         self._window = ControlPanelWindow(
@@ -412,7 +412,8 @@ class TraductorTrayApp:
                         sink=sink,
                         base_length_scale=effective_scale,
                         direction=direction,
-                        auto_gender_match=self._config.auto_gender_match,
+                        auto_gender_match=False,
+                        voice_gender=voice_profile.gender,
                     )
                 else:
                     self._window_status_message("Loading 100% local AI models...")
@@ -429,7 +430,7 @@ class TraductorTrayApp:
                         music_mode=False,
                         auto_pause_media=self._config.auto_pause_media,
                         direction=direction,
-                        auto_gender_match=self._config.auto_gender_match,
+                        auto_gender_match=False,
                     )
             except Exception as exc:
                 self._bridge.error_message.emit(str(exc))
@@ -504,15 +505,19 @@ class TraductorTrayApp:
             youtube_prebuffer_mode=self._window.selected_youtube_prebuffer_mode(),
             last_youtube_url=self._window.youtube_url_text(),
             show_floating_subtitles=want_subtitles,
-            auto_gender_match=self._window.selected_auto_gender_match(),
+            auto_gender_match=False,
         )
         self._config_store.save_config(self._config)
         self._orchestrator.set_auto_pause_media(self._config.auto_pause_media)
-        self._orchestrator.set_auto_gender_match(self._config.auto_gender_match)
-        self._yt_orchestrator.set_auto_gender_match(self._config.auto_gender_match)
         self._auto_pause_action.setChecked(self._config.auto_pause_media)
         self._yt_prebuffer_action.setChecked(self._config.youtube_prebuffer_mode)
         self._subtitles_action.setChecked(self._config.show_floating_subtitles)
+
+        # Keep YouTube on-video Male/Female pill synced with current voice gender
+        active_lang = "en" if self._config.direction == "es_to_en" else "es"
+        active_profile = resolve_voice_profile(self._active_voice_id(), target_lang=active_lang)
+        self._speed_bridge.set_voice_state(gender=active_profile.gender)
+
         if self._active_status() == SessionStatus.IDLE:
             self._window.update_status(SessionStatus.IDLE)
         elif self._active_status() == SessionStatus.ACTIVE:
@@ -761,15 +766,19 @@ class TraductorTrayApp:
     def _apply_live_voice_switch(self, voice_id: str, manual: bool) -> None:
         target_lang = "en" if self._config.direction == "es_to_en" else "es"
         profile = resolve_voice_profile(voice_id, target_lang=target_lang)
-        self._on_info_ui(f"Switching voice live → {profile.persona_name} ({profile.gender})...")
+        self._on_info_ui(f"Switching voice → {profile.persona_name} ({profile.gender})...")
+
+        if self._yt_orchestrator.status == SessionStatus.ACTIVE:
+            self._yt_orchestrator.switch_voice_live(
+                new_base_length_scale=profile.natural_length_scale,
+                manual=manual,
+                voice_gender=profile.gender,
+                voice_label=profile.persona_name,
+            )
+            return
 
         def _swap_worker() -> None:
             try:
-                if self._yt_orchestrator.status == SessionStatus.ACTIVE:
-                    self._yt_orchestrator.switch_voice_live(
-                        new_base_length_scale=profile.natural_length_scale,
-                        manual=manual,
-                    )
                 if self._orchestrator.status == SessionStatus.ACTIVE:
                     self._orchestrator.switch_voice_live(
                         new_base_length_scale=profile.natural_length_scale,
@@ -783,19 +792,18 @@ class TraductorTrayApp:
 
         threading.Thread(target=_swap_worker, name="traductor-voice-swap", daemon=True).start()
 
-    def _on_speaker_gender_detected_ui(self, detected_gender: str) -> None:
-        if not self._config.auto_gender_match:
-            return
-        if self._active_status() != SessionStatus.ACTIVE:
-            return
+    def _on_speaker_gender_detected_ui(self, requested_gender: str) -> None:
+        """Triggered immediately when the user clicks Male or Female directly on YouTube's video HUD."""
         target_lang = "en" if self._config.direction == "es_to_en" else "es"
         current_vid = self._active_voice_id()
         matched = pick_voice_for_gender(
-            detected_gender,
+            requested_gender,
             target_lang=target_lang,
             current_voice_id=current_vid,
         )
+        self._speed_bridge.set_voice_state(gender=matched.gender)
         if matched.voice_id == current_vid:
+            self._speed_bridge.set_voice_state(busy_message="")
             return
 
         if target_lang == "en":
@@ -804,10 +812,12 @@ class TraductorTrayApp:
             self._config = replace(self._config, spanish_voice=matched.voice_id)
         self._config_store.save_config(self._config)
         self._window.select_voice_silently(matched.voice_id)
-        self._on_info_ui(
-            f"Detected {detected_gender} speaker → auto-switched to {matched.persona_name}"
-        )
-        self._apply_live_voice_switch(matched.voice_id, manual=False)
+
+        if self._active_status() == SessionStatus.ACTIVE:
+            self._apply_live_voice_switch(matched.voice_id, manual=True)
+        else:
+            self._speed_bridge.set_voice_state(busy_message="")
+            self._on_info_ui(f"Voice selected from YouTube: {matched.persona_name} ({matched.gender})")
 
     def _on_detected_youtube_source_ui(self, source: str) -> None:
         self._window.set_youtube_url_text(source)
