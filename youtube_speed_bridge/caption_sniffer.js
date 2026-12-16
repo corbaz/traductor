@@ -1,12 +1,12 @@
 // Runs in YouTube's MAIN world at document_start.
-// Passively captures YouTube's OWN pot-signed /api/timedtext responses (zero extra requests,
-// immune to HTTP 429 / IpBlocked) and NEVER disables the user's visible YouTube CC subtitles.
+// 100% PASSIVE READ-ONLY observer of YouTube's own pot-signed /api/timedtext responses.
+// NEVER calls player.setOption or touches YouTube's real CC subtitles so user CC always works!
 
 (() => {
-  if (window.__traductorCaptionSnifferV2) {
+  if (window.__traductorCaptionSnifferV3) {
     return;
   }
-  window.__traductorCaptionSnifferV2 = true;
+  window.__traductorCaptionSnifferV3 = true;
 
   const captionCache = new Map();
 
@@ -51,7 +51,6 @@
       return [];
     }
 
-    // Format 1: YouTube json3
     if (trimmed.startsWith("{")) {
       try {
         const data = JSON.parse(trimmed);
@@ -79,7 +78,6 @@
       }
     }
 
-    // Format 2: YouTube XML (srv1 / srv3)
     if (trimmed.startsWith("<")) {
       try {
         const doc = new DOMParser().parseFromString(trimmed, "text/xml");
@@ -145,7 +143,7 @@
     } catch (_e) {}
   }
 
-  // 1. Passive window.fetch interceptor (zero extra HTTP calls!)
+  // 1. Passive window.fetch observer (never alters or consumes YouTube's response!)
   const origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function (...args) {
@@ -165,7 +163,7 @@
     };
   }
 
-  // 2. Passive XMLHttpRequest interceptor (zero extra HTTP calls!)
+  // 2. Passive XMLHttpRequest observer supporting text, json, and arraybuffer safely!
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
@@ -178,8 +176,17 @@
         "load",
         () => {
           try {
-            if (this.status >= 200 && this.status < 300 && typeof this.responseText === "string") {
-              handleCapturedTimedText(this.__traductorUrl, this.responseText);
+            if (this.status < 200 || this.status >= 300) return;
+            let bodyText = "";
+            if (!this.responseType || this.responseType === "text") {
+              bodyText = this.responseText || "";
+            } else if (this.responseType === "json" && this.response) {
+              bodyText = JSON.stringify(this.response);
+            } else if (this.responseType === "arraybuffer" && this.response) {
+              bodyText = new TextDecoder("utf-8").decode(new Uint8Array(this.response));
+            }
+            if (bodyText) {
+              handleCapturedTimedText(this.__traductorUrl, bodyText);
             }
           } catch (_e) {}
         },
@@ -189,7 +196,7 @@
     return origSend.apply(this, args);
   };
 
-  // 3. Respond to on-demand caption triggers without EVER turning off the user's YouTube CC!
+  // 3. Replay cached captions on demand without EVER mutating movie_player CC settings!
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.type !== "TRADUCTOR_TRIGGER_CAPTIONS") {
       return;
@@ -199,7 +206,6 @@
     if (!targetVid) {
       return;
     }
-
     const cached = captionCache.get(`${targetVid}:${targetLang}`);
     if (cached && cached.length > 0) {
       window.postMessage(
@@ -211,29 +217,6 @@
         },
         "*"
       );
-      return;
     }
-
-    try {
-      const player = document.getElementById("movie_player");
-      if (!player) {
-        return;
-      }
-      if (typeof player.loadModule === "function") {
-        player.loadModule("captions");
-      }
-      const tracklist =
-        typeof player.getOption === "function" ? player.getOption("captions", "tracklist") : null;
-      if (Array.isArray(tracklist) && tracklist.length > 0 && typeof player.setOption === "function") {
-        const match =
-          tracklist.find((t) => normLang(t.languageCode) === targetLang && t.kind !== "asr") ||
-          tracklist.find((t) => normLang(t.languageCode) === targetLang) ||
-          tracklist[0];
-        if (match) {
-          // Select matching track without ever clearing/hiding the user's real YouTube CC!
-          player.setOption("captions", "track", match);
-        }
-      }
-    } catch (_e) {}
   });
 })();

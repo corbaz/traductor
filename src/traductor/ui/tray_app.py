@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+from traductor._version import APP_VERSION
 from traductor.adapters.audio.device_catalog import SystemAudioDeviceCatalog
 from traductor.adapters.audio.media_transport import create_media_transport
 from traductor.adapters.audio.router_factory import (
@@ -186,7 +187,7 @@ class TraductorTrayApp:
             mt_provider=lambda: self._model_manager.get_mt(self._config.translation_model),
             tts_provider=lambda: self._model_manager.get_tts(self._active_voice_id()),
             speed_bridge=self._speed_bridge,
-            initial_buffer_seconds=25.0,
+            initial_buffer_seconds=12.0,
             lookahead_buffer_seconds=45.0,
             on_status=self._bridge.status_changed.emit,
             on_translation=self._bridge.translation_ready.emit,
@@ -296,12 +297,19 @@ class TraductorTrayApp:
             }
             for vp in get_voices_for_language(active_lang)
         ]
+        st = self._active_status()
+        session_state = (
+            "active"
+            if st == SessionStatus.ACTIVE
+            else ("preparing" if st == SessionStatus.PREPARING else "idle")
+        )
         self._speed_bridge.set_hud_state(
             direction=self._config.direction,
             voice_id=active_profile.voice_id,
             voice_name=active_profile.persona_name,
             gender=active_profile.gender,
             voices=voices_payload,
+            session_state=session_state,
         )
 
     def _run_doctor_clicked(self) -> None:
@@ -337,11 +345,15 @@ class TraductorTrayApp:
             cable_msg = "Missing — click 'Install Driver' (VB-Cable / BlackHole)"
 
         bridge_ok = self._speed_bridge.is_connected
-        bridge_msg = (
-            f"Connected ({int(round(self._speed_bridge.last_reported_rate * 100))}% speed)"
-            if bridge_ok
-            else "Not connected — click 'Setup Extension'"
-        )
+        ext_ver = self._speed_bridge.last_ext_version
+        if bridge_ok and ext_ver and ext_ver < APP_VERSION:
+            bridge_ok = False
+            bridge_msg = f"Outdated (v{ext_ver} vs v{APP_VERSION}) — click Reload ↻ in chrome://extensions"
+        elif bridge_ok:
+            ver_tag = f"v{ext_ver}" if ext_ver else f"{int(round(self._speed_bridge.last_reported_rate * 100))}% speed"
+            bridge_msg = f"Connected ({ver_tag})"
+        else:
+            bridge_msg = "Not connected — click 'Setup Extension'"
         checked_at = time.strftime("%H:%M:%S")
         self._window.set_doctor_results(
             headset_ok=headset_ok,
@@ -840,6 +852,7 @@ class TraductorTrayApp:
             self._tray.setToolTip("Traductor — Idle (Click to open)")
             self._subtitle_overlay.hide()
         self._window.update_status(status)
+        self._sync_hud_bridge_state()
 
     def _on_translation_ui(self, event: TranslationEvent) -> None:
         self._window.update_translation_preview(event)
@@ -917,7 +930,22 @@ class TraductorTrayApp:
         self._sync_hud_bridge_state()
 
     def _on_hud_command_ui(self, kind: str, value: str) -> None:
-        """Handle sleek on-video YouTube HUD commands (voice_select, direction_switch, restart_video)."""
+        """Handle sleek on-video YouTube HUD commands (toggle_power, voice_select, direction_switch, restart_video)."""
+        if kind == "toggle_power":
+            is_running = self._active_status() in (SessionStatus.ACTIVE, SessionStatus.PREPARING)
+            if value == "start" and not is_running:
+                self.toggle_translation()
+            elif value == "stop" and is_running:
+                self.toggle_translation()
+                self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None, session_state="idle")
+            elif value == "toggle":
+                self.toggle_translation()
+                if is_running:
+                    self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None, session_state="idle")
+            else:
+                self._speed_bridge.set_hud_state(busy_message="")
+            return
+
         if kind == "voice_select" and value:
             target_lang = "en" if self._config.direction == "es_to_en" else "es"
             profile = resolve_voice_profile(value, target_lang=target_lang)

@@ -78,6 +78,7 @@ class YoutubeSpeedBridgeServer:
         self._caption_cond = threading.Condition(self._lock)
         self._target_rate = 1.0
         self._controlling = False
+        self._session_state = "idle"
         self._direction = "en_to_es"
         self._voice_id = "es_ES-davefx-medium"
         self._voice_name = "David"
@@ -91,6 +92,7 @@ class YoutubeSpeedBridgeServer:
         self._active_tab_id: int | None = None
         self._active_tab_priority: int = 0
         self._active_tab_wall: float = 0.0
+        self._last_ext_version: str = ""
         self._browser_captions: dict[tuple[str, str], list[RawSubtitleCue]] = {}
         self._caption_request: tuple[str, str] | None = None
 
@@ -134,6 +136,11 @@ class YoutubeSpeedBridgeServer:
     def hold_paused_at(self) -> float | None:
         with self._lock:
             return self._hold_paused_at
+
+    @property
+    def last_ext_version(self) -> str:
+        with self._lock:
+            return self._last_ext_version
 
     @property
     def setup_url(self) -> str:
@@ -290,6 +297,7 @@ class YoutubeSpeedBridgeServer:
         voices: list[dict[str, str]] | None = None,
         busy_message: str | None = None,
         hold_paused_at: float | None | object = _UNSET,
+        session_state: str | None = None,
     ) -> None:
         with self._lock:
             if direction is not None:
@@ -308,6 +316,8 @@ class YoutubeSpeedBridgeServer:
                 self._hold_paused_at = (
                     None if hold_paused_at is None else max(0.0, float(hold_paused_at))  # type: ignore[arg-type]
                 )
+            if session_state in ("idle", "preparing", "active"):
+                self._session_state = session_state
 
     def set_hud_command_listener(
         self,
@@ -457,6 +467,10 @@ class YoutubeSpeedBridgeServer:
             hud_commands.append(("voice_select", raw_voice_req))
         if event_name == "restart_video":
             hud_commands.append(("restart_video", ""))
+        raw_power_req = str(data.get("power_action") or "").strip().lower()
+        if event_name == "toggle_power" or raw_power_req in ("start", "stop", "toggle"):
+            hud_commands.append(("toggle_power", raw_power_req or "toggle"))
+        ext_ver = str(data.get("ext_version") or "").strip()
 
         raw_tab_id = data.get("tab_id")
         try:
@@ -482,6 +496,8 @@ class YoutubeSpeedBridgeServer:
             incoming_priority = 0
 
         with self._lock:
+            if ext_ver:
+                self._last_ext_version = ext_ver
             is_owner = (
                 tab_id <= 0
                 or self._active_tab_id is None
@@ -493,6 +509,7 @@ class YoutubeSpeedBridgeServer:
             if not is_owner:
                 return {
                     "app_version": APP_VERSION,
+                    "session_state": self._session_state,
                     "target_rate": 1.0,
                     "controlling": False,
                     "direction": self._direction,
@@ -572,6 +589,7 @@ class YoutubeSpeedBridgeServer:
 
             reply = {
                 "app_version": APP_VERSION,
+                "session_state": self._session_state,
                 "target_rate": self._target_rate,
                 "controlling": self._controlling,
                 "direction": self._direction,

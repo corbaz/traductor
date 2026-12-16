@@ -1,10 +1,21 @@
 // 100% local localhost relay between YouTube and Traductor (127.0.0.1:18765).
-// Enforces active-tab identity, relays passively captured pot-signed YouTube captions
-// (zero extra YouTube HTTP calls, immune to HTTP 429), and updates the toolbar badge.
+// Enforces active-tab identity, relays passively captured pot-signed YouTube captions,
+// auto-reloads when Traductor updates to a newer version, and updates the toolbar badge.
 
 const BRIDGE_SYNC_URL = "http://127.0.0.1:18765/sync";
 const BRIDGE_HEALTH_URL = "http://127.0.0.1:18765/health";
 const BRIDGE_CAPTIONS_URL = "http://127.0.0.1:18765/captions";
+
+let reloadScheduled = false;
+
+function getExtVersion() {
+  try {
+    const m = chrome.runtime.getManifest();
+    return String(m.version_name || m.version || "");
+  } catch (_e) {
+    return "";
+  }
+}
 
 let lastState = {
   appReachable: false,
@@ -114,11 +125,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+  const extVer = getExtVersion();
   const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : 0;
   const tabActive = Boolean(sender && sender.tab && sender.tab.active);
   const payload = Object.assign({}, msg.payload || {}, {
     tab_id: tabId,
-    tab_active: tabActive
+    tab_active: tabActive,
+    ext_version: extVer
   });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 800);
@@ -134,10 +147,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       clearTimeout(timer);
       const controlling = Boolean(data.controlling);
       const targetRate = Number(data.target_rate || 1.0);
+      const appVer = String(data.app_version || "");
       if (controlling || tabActive || payload.visible) {
         lastState = {
           appReachable: true,
-          appVersion: String(data.app_version || lastState.appVersion || ""),
+          appVersion: appVer || lastState.appVersion,
           controlling,
           targetRate,
           playbackRate: Number(payload.playbackRate || 1.0),
@@ -148,6 +162,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         updateToolbarBadge(true, controlling, targetRate);
       }
       sendResponse({ ok: true, data });
+
+      // Auto-reload unpacked extension once when Traductor ships a strictly newer version_name!
+      if (!reloadScheduled && appVer && extVer && appVer > extVer) {
+        reloadScheduled = true;
+        setTimeout(() => {
+          try {
+            chrome.runtime.reload();
+          } catch (_e) {}
+        }, 350);
+      }
     })
     .catch(() => {
       clearTimeout(timer);

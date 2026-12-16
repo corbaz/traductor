@@ -1,18 +1,29 @@
-// Content script on youtube.com:
-// - Renders a sleek, subtle glassmorphic on-video control pill (Play/Pause, Restart 0:00,
-//   EN<->ES switch, Male/Female toggle, filtered Voice dropdown menu, and loading spinner).
-// - Enforces hold_paused_at=0.0 while preparing so video never leaks unmuted original audio.
+// Content script on youtube.com (Browser-First Full Control Pill):
+// - Places ALL live controls cleanly in the top-right corner of the YouTube player:
+//   [▶ ON / ■ OFF] | [EN→ES / ES→EN] | [♂ ♀] | [Voice ▾] | [↻]
+// - Always cleanly tears down and rebuilds any stale HUD/styles on reinjection.
+// - Enforces hold_paused_at=0.0 while preparing so video never leaks unmuted audio.
 // - Auto-pauses the tab you leave on visibilitychange and hands off cleanly when playing another tab.
 
 (() => {
-  if (window.__traductorSpeedBridgeV2) {
-    return;
+  // Cleanly tear down any older injected instance & DOM nodes before mounting!
+  if (typeof window.__traductorBridgeCleanup === "function") {
+    try {
+      window.__traductorBridgeCleanup();
+    } catch (_e) {}
   }
-  window.__traductorSpeedBridgeV2 = true;
 
   const HUD_ID = "traductor-yt-speed-hud";
   const MENU_ID = "traductor-yt-voice-menu";
   const STYLE_ID = "traductor-yt-hud-style";
+
+  for (const oldId of [HUD_ID, MENU_ID, STYLE_ID]) {
+    const el = document.getElementById(oldId);
+    if (el && el.parentElement) {
+      el.parentElement.removeChild(el);
+    }
+  }
+
   let wasControlledByTraductor = false;
   let inFlight = false;
   let boundVideo = null;
@@ -24,15 +35,21 @@
   let lastTriggeredCaptionAt = 0;
   let voiceMenuOpen = false;
   let latestState = {
+    session_state: "idle",
     direction: "en_to_es",
     voice_id: "es_ES-davefx-medium",
     voice_name: "David",
     voice_gender: "Male",
-    voices: []
+    voices: [
+      { id: "es_ES-davefx-medium", name: "David", gender: "Male" },
+      { id: "es_ES-sharvard-medium#0", name: "Pedro", gender: "Male" },
+      { id: "es_AR-daniela-high", name: "Daniela HD", gender: "Female" },
+      { id: "es_MX-claude-high", name: "Claudia HD", gender: "Female" },
+      { id: "es_ES-sharvard-medium#1", name: "Natalia", gender: "Female" }
+    ]
   };
 
-  // Forward passively captured pot-signed YouTube captions from caption_sniffer.js -> background -> Traductor
-  window.addEventListener("message", (event) => {
+  function onPageMessage(event) {
     if (event.source !== window || !event.data || event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
       return;
     }
@@ -51,11 +68,11 @@
         }
       );
     } catch (_err) {}
-  });
+  }
+  window.addEventListener("message", onPageMessage);
 
   function ensureHudStyles() {
-    const existing = document.getElementById(STYLE_ID);
-    if (existing) {
+    if (document.getElementById(STYLE_ID)) {
       return;
     }
     const style = document.createElement("style");
@@ -66,26 +83,50 @@
         to { transform: rotate(360deg); }
       }
       #${HUD_ID} {
-        opacity: 0.78;
-        transition: opacity 0.18s ease, border-color 0.2s ease, background-color 0.2s ease;
+        opacity: 0.84;
+        transition: opacity 0.16s ease, border-color 0.2s ease, background-color 0.2s ease;
       }
       #${HUD_ID}:hover, #${HUD_ID}.menu-open, #${HUD_ID}.busy {
-        opacity: 0.98 !important;
-        background-color: rgba(15, 23, 42, 0.92) !important;
+        opacity: 1 !important;
+        background-color: rgba(15, 23, 42, 0.94) !important;
       }
       #${HUD_ID} .tr-sep {
         width: 1px;
-        height: 14px;
-        background: rgba(148, 163, 184, 0.28);
+        height: 15px;
+        background: rgba(148, 163, 184, 0.3);
         display: inline-block;
         flex-shrink: 0;
       }
+      #${HUD_ID} .tr-power {
+        border: 1px solid #34D399;
+        background: #10B981;
+        color: #052E16;
+        border-radius: 999px;
+        padding: 2px 9px;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+        line-height: 1.5;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        letter-spacing: 0.02em;
+        transition: all 0.14s ease;
+      }
+      #${HUD_ID} .tr-power:hover {
+        filter: brightness(1.08);
+      }
+      #${HUD_ID} .tr-power.running {
+        border-color: #F87171;
+        background: #EF4444;
+        color: #FFFFFF;
+      }
       #${HUD_ID} .tr-icon-btn {
-        border: 1px solid transparent;
-        background: rgba(30, 41, 59, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(30, 41, 59, 0.72);
         color: #E2E8F0;
         border-radius: 999px;
-        width: 24px;
+        width: 23px;
         height: 22px;
         display: inline-flex;
         align-items: center;
@@ -93,40 +134,33 @@
         font-size: 11px;
         cursor: pointer;
         padding: 0;
-        transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+        transition: all 0.14s ease;
       }
       #${HUD_ID} .tr-icon-btn:hover {
-        background: rgba(51, 65, 85, 0.95);
-        border-color: rgba(148, 163, 184, 0.4);
+        background: rgba(51, 65, 85, 0.98);
         color: #FFFFFF;
       }
       #${HUD_ID} .tr-chip {
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        background: rgba(30, 41, 59, 0.72);
-        color: #CBD5E1;
+        border: 1px solid rgba(148, 163, 184, 0.32);
+        background: rgba(30, 41, 59, 0.85);
+        color: #E2E8F0;
         border-radius: 999px;
         padding: 2px 8px;
         font-size: 11px;
         font-weight: 700;
         cursor: pointer;
-        line-height: 1.45;
-        letter-spacing: 0.01em;
+        line-height: 1.5;
         transition: all 0.14s ease;
       }
       #${HUD_ID} .tr-chip:hover {
         background: rgba(51, 65, 85, 0.98);
         color: #FFFFFF;
       }
-      #${HUD_ID} .tr-chip.active {
-        background: rgba(16, 185, 129, 0.92);
-        border-color: #34D399;
-        color: #052E16;
-      }
       #${HUD_ID} .tr-seg {
         display: inline-flex;
         align-items: center;
-        background: rgba(15, 23, 42, 0.75);
-        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.3);
         border-radius: 999px;
         padding: 1px;
         gap: 2px;
@@ -150,6 +184,12 @@
         background: #10B981;
         color: #052E16;
       }
+      #${HUD_ID} .tr-speed {
+        color: #34D399;
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 0 2px;
+      }
       #${HUD_ID} .tr-spinner {
         width: 12px;
         height: 12px;
@@ -163,16 +203,16 @@
         position: absolute;
         top: 44px;
         right: 14px;
-        z-index: 75;
-        min-width: 168px;
-        background: rgba(15, 23, 42, 0.96);
-        border: 1px solid rgba(52, 211, 153, 0.45);
+        z-index: 80;
+        min-width: 170px;
+        background: rgba(15, 23, 42, 0.97);
+        border: 1px solid rgba(52, 211, 153, 0.5);
         border-radius: 10px;
         padding: 5px;
         display: none;
         flex-direction: column;
         gap: 3px;
-        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
         backdrop-filter: blur(10px);
         font-family: 'Segoe UI', Roboto, Arial, sans-serif;
       }
@@ -200,11 +240,11 @@
         gap: 10px;
       }
       #${MENU_ID} .tr-menu-item:hover {
-        background: rgba(51, 65, 85, 0.85);
+        background: rgba(51, 65, 85, 0.88);
         color: #FFFFFF;
       }
       #${MENU_ID} .tr-menu-item.selected {
-        background: rgba(16, 185, 129, 0.18);
+        background: rgba(16, 185, 129, 0.2);
         color: #34D399;
       }
     `;
@@ -268,13 +308,13 @@
     const filtered = allVoices.filter((v) => v && v.gender === gender);
     const list = filtered.length ? filtered : allVoices;
 
-    let html = `<div class="tr-menu-hdr">${langTag} • ${gender} voices</div>`;
+    let html = `<div class="tr-menu-hdr">${langTag} &bull; ${gender}</div>`;
     for (const v of list) {
       const isSel = v.id === latestState.voice_id;
       const cls = isSel ? "tr-menu-item selected" : "tr-menu-item";
       const safeName = String(v.name || v.id).replace(/[<>&"]/g, "");
       const safeId = String(v.id || "").replace(/[<>&"]/g, "");
-      html += `<button type="button" class="${cls}" data-voice-id="${safeId}" data-voice-name="${safeName}"><span>${safeName}</span><span>${isSel ? "✓" : ""}</span></button>`;
+      html += `<button type="button" class="${cls}" data-voice-id="${safeId}" data-voice-name="${safeName}"><span>${safeName}</span><span>${isSel ? "&#10003;" : ""}</span></button>`;
     }
     menu.innerHTML = html;
     menu.style.display = "flex";
@@ -283,6 +323,13 @@
       hud.classList.add("menu-open");
     }
   }
+
+  function onDocClick() {
+    if (voiceMenuOpen) {
+      closeVoiceMenu();
+    }
+  }
+  document.addEventListener("click", onDocClick);
 
   function ensureHudElement() {
     ensureHudStyles();
@@ -300,21 +347,21 @@
         position: "absolute",
         top: "12px",
         right: "14px",
-        zIndex: "70",
+        zIndex: "75",
         display: "none",
         alignItems: "center",
         gap: "5px",
-        padding: "4px 9px",
+        padding: "4px 8px",
         borderRadius: "999px",
-        backgroundColor: "rgba(15, 23, 42, 0.78)",
-        border: "1px solid rgba(52, 211, 153, 0.45)",
+        backgroundColor: "rgba(15, 23, 42, 0.84)",
+        border: "1px solid rgba(52, 211, 153, 0.5)",
         color: "#F8FAFC",
         fontFamily: "'Segoe UI', Roboto, Arial, sans-serif",
         fontSize: "11.5px",
         fontWeight: "600",
         pointerEvents: "auto",
         userSelect: "none",
-        boxShadow: "0 4px 16px rgba(0, 0, 0, 0.45)",
+        boxShadow: "0 4px 16px rgba(0, 0, 0, 0.5)",
         backdropFilter: "blur(8px)"
       });
       for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
@@ -328,22 +375,23 @@
         const action = target.getAttribute("data-action");
         const video = findMainVideo();
 
-        if (action === "toggle_play") {
+        if (action === "toggle_power") {
           closeVoiceMenu();
-          if (video) {
-            if (video.paused) {
-              video.play().catch(() => {});
-              sendSync("play", true);
-            } else {
-              video.pause();
-              sendSync("pause", true);
-            }
+          const isRunning = latestState.session_state === "active" || latestState.session_state === "preparing";
+          const nextPower = isRunning ? "stop" : "start";
+          optimisticBusyText = isRunning ? "Stopping..." : "Starting from 0:00...";
+          optimisticBusyUntil = Date.now() + 4500;
+          lastHudSignature = "";
+          if (!isRunning && video) {
+            video.pause();
+            video.currentTime = 0;
           }
+          sendSync("toggle_power", true, { power_action: nextPower });
           return;
         }
         if (action === "restart") {
           closeVoiceMenu();
-          optimisticBusyText = "Restarting from 0:00...";
+          optimisticBusyText = "Restarting 0:00...";
           optimisticBusyUntil = Date.now() + 3000;
           lastHudSignature = "";
           if (video) {
@@ -355,8 +403,8 @@
         if (action === "toggle_dir") {
           closeVoiceMenu();
           const nextDir = latestState.direction === "es_to_en" ? "en_to_es" : "es_to_en";
-          optimisticBusyText = nextDir === "es_to_en" ? "Switching to ES → EN..." : "Switching to EN → ES...";
-          optimisticBusyUntil = Date.now() + 4500;
+          optimisticBusyText = nextDir === "es_to_en" ? "ES &rarr; EN..." : "EN &rarr; ES...";
+          optimisticBusyUntil = Date.now() + 4000;
           lastHudSignature = "";
           sendSync("direction_switch", true, { direction_switch: nextDir });
           return;
@@ -365,7 +413,7 @@
           closeVoiceMenu();
           const chosen = target.getAttribute("data-gender");
           if (chosen === "Male" || chosen === "Female") {
-            optimisticBusyText = chosen === "Female" ? "Switching to Female..." : "Switching to Male...";
+            optimisticBusyText = chosen === "Female" ? "Female voice..." : "Male voice...";
             optimisticBusyUntil = Date.now() + 3500;
             lastHudSignature = "";
             sendSync("gender_switch", true, { gender_switch: chosen });
@@ -382,11 +430,6 @@
         }
       });
       player.appendChild(hud);
-      document.addEventListener("click", () => {
-        if (voiceMenuOpen) {
-          closeVoiceMenu();
-        }
-      });
     } else if (hud.parentElement !== player) {
       player.appendChild(hud);
     }
@@ -407,10 +450,11 @@
     const activeBusy =
       busyMessage || (Date.now() < optimisticBusyUntil ? optimisticBusyText : "");
     const pct = Math.round((rate || 1.0) * 100);
+    const isRunning = controlling || latestState.session_state === "active";
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
-    const dirLabel = latestState.direction === "es_to_en" ? "ES→EN" : "EN→ES";
+    const dirLabel = latestState.direction === "es_to_en" ? "ES&rarr;EN" : "EN&rarr;ES";
     const voiceShort = String(latestState.voice_name || "Voice").replace(/[<>&"]/g, "");
-    const sig = `${controlling}|${pct}|${paused}|${gender}|${dirLabel}|${voiceShort}|${activeBusy}`;
+    const sig = `${isRunning}|${pct}|${paused}|${gender}|${dirLabel}|${voiceShort}|${activeBusy}`;
     if (sig === lastHudSignature) {
       return;
     }
@@ -428,36 +472,28 @@
     }
     hud.classList.remove("busy");
 
-    const playSymbol = paused ? "&#9654;" : "&#10074;&#10074;";
-    const playTitle = paused ? "Play" : "Pause";
+    const powerCls = isRunning ? "tr-power running" : "tr-power";
+    const powerHtml = isRunning ? `&#9632; OFF` : `&#9654; ON`;
+    const powerTitle = isRunning ? "Stop dubbing & restore audio" : "Start live dubbing";
+    const speedTag = isRunning && !paused ? `<span class="tr-speed">${pct}%</span>` : "";
     const maleCls = gender === "Male" ? "tr-seg-btn active" : "tr-seg-btn";
     const femCls = gender === "Female" ? "tr-seg-btn active" : "tr-seg-btn";
 
-    let statusHtml = "";
-    if (controlling && paused) {
-      hud.style.borderColor = "rgba(251, 191, 36, 0.65)";
-      statusHtml = `<span style="width:7px;height:7px;border-radius:50%;background:#FBBF24;display:inline-block;"></span>`;
-    } else if (controlling) {
-      hud.style.borderColor = "rgba(16, 185, 129, 0.72)";
-      statusHtml =
-        `<span style="width:7px;height:7px;border-radius:50%;background:#10B981;box-shadow:0 0 7px #10B981;display:inline-block;"></span>` +
-        `<span style="color:#34D399;font-size:11px;font-weight:700;">${pct}%</span>`;
-    } else {
-      hud.style.borderColor = "rgba(56, 189, 248, 0.45)";
-      statusHtml = `<span style="width:7px;height:7px;border-radius:50%;background:#38BDF8;display:inline-block;"></span>`;
-    }
+    hud.style.borderColor = isRunning
+      ? "rgba(248, 113, 113, 0.72)"
+      : "rgba(52, 211, 153, 0.52)";
 
     hud.innerHTML =
-      statusHtml +
-      `<button type="button" class="tr-icon-btn" data-action="toggle_play" title="${playTitle}">${playSymbol}</button>` +
-      `<button type="button" class="tr-icon-btn" data-action="restart" title="Restart from 0:00">&#8635;</button>` +
+      `<button type="button" class="${powerCls}" data-action="toggle_power" title="${powerTitle}">${powerHtml}</button>` +
+      speedTag +
       `<span class="tr-sep"></span>` +
-      `<button type="button" class="tr-chip" data-action="toggle_dir" title="Switch translation language">${dirLabel}</button>` +
+      `<button type="button" class="tr-chip" data-action="toggle_dir" title="Switch EN / ES">${dirLabel}</button>` +
       `<span class="tr-seg">` +
-      `<button type="button" class="${maleCls}" data-action="gender" data-gender="Male" title="Male voice">&#9794;</button>` +
-      `<button type="button" class="${femCls}" data-action="gender" data-gender="Female" title="Female voice">&#9792;</button>` +
+      `<button type="button" class="${maleCls}" data-action="gender" data-gender="Male" title="Male">&#9794;</button>` +
+      `<button type="button" class="${femCls}" data-action="gender" data-gender="Female" title="Female">&#9792;</button>` +
       `</span>` +
-      `<button type="button" class="tr-chip" data-action="toggle_voices" title="Select voice">${voiceShort} &#9662;</button>`;
+      `<button type="button" class="tr-chip" data-action="toggle_voices" title="Choose voice">${voiceShort} &#9662;</button>` +
+      `<button type="button" class="tr-icon-btn" data-action="restart" title="Restart from 0:00">&#8635;</button>`;
   }
 
   function restoreNormalSpeed(video) {
@@ -490,7 +526,8 @@
       return;
     }
     const path = location.pathname || "";
-    const isVideoRoute = path.startsWith("/watch") || path.startsWith("/shorts");
+    const isVideoRoute =
+      path.startsWith("/watch") || path.startsWith("/shorts") || window.__traductorForceHudPreview;
     const video = findMainVideo();
     if (!isVideoRoute || !video) {
       restoreNormalSpeed(video);
@@ -510,7 +547,9 @@
     const urlChanged = Boolean(lastSeenUrl && currentUrl !== lastSeenUrl);
     lastSeenUrl = currentUrl;
     const extra = extraFields || {};
-    const effectiveEvent = extra.gender_switch
+    const effectiveEvent = extra.power_action
+      ? "toggle_power"
+      : extra.gender_switch
       ? "gender_switch"
       : extra.direction_switch
       ? "direction_switch"
@@ -528,6 +567,7 @@
     const payload = Object.assign(
       {
         event: effectiveEvent,
+        power_action: "",
         gender_switch: "",
         direction_switch: "",
         voice_select: "",
@@ -555,11 +595,15 @@
 
         const data = resp.data;
         latestState = {
+          session_state: String(data.session_state || (data.controlling ? "active" : "idle")),
           direction: data.direction === "es_to_en" ? "es_to_en" : "en_to_es",
           voice_id: String(data.voice_id || latestState.voice_id),
           voice_name: String(data.voice_name || latestState.voice_name),
           voice_gender: data.voice_gender === "Female" ? "Female" : "Male",
-          voices: Array.isArray(data.voices) ? data.voices : latestState.voices
+          voices:
+            Array.isArray(data.voices) && data.voices.length > 0
+              ? data.voices
+              : latestState.voices
         };
 
         if (data.need_captions && data.need_captions.video_id) {
@@ -582,7 +626,6 @@
           optimisticBusyUntil = 0;
         }
 
-        // Strict hold_paused_at enforcement during PREPARING / switching so video never advances unmuted!
         if (typeof data.hold_paused_at === "number" && Number.isFinite(data.hold_paused_at)) {
           const holdSec = Math.max(0, data.hold_paused_at);
           if (!video.paused) {
@@ -626,8 +669,7 @@
     }
   }
 
-  // Auto-pause the video in the tab you leave, and claim control cleanly when switching to a tab!
-  document.addEventListener("visibilitychange", () => {
+  function onVisibilityChange() {
     const video = findMainVideo();
     if (document.visibilityState === "hidden") {
       closeVoiceMenu();
@@ -638,8 +680,15 @@
     } else if (document.visibilityState === "visible") {
       sendSync("tick", true);
     }
-  });
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
-  setInterval(() => sendSync("tick", false), 180);
+  const timerId = setInterval(() => sendSync("tick", false), 180);
+  window.__traductorBridgeCleanup = () => {
+    clearInterval(timerId);
+    window.removeEventListener("message", onPageMessage);
+    document.removeEventListener("click", onDocClick);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
   sendSync("tick", true);
 })();

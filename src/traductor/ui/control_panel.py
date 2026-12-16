@@ -111,7 +111,7 @@ class ControlPanelWindow(QWidget):
         title_col.setSpacing(1)
         title = QLabel("Traductor")
         title.setObjectName("TitleLabel")
-        subtitle = QLabel("Real-time offline voice dubbing for your headset.")
+        subtitle = QLabel("System Doctor & Headset Setup — live controls run directly on YouTube.")
         subtitle.setObjectName("SubtitleLabel")
         title_col.addWidget(title)
         title_col.addWidget(subtitle)
@@ -125,75 +125,12 @@ class ControlPanelWindow(QWidget):
         top_bar.addWidget(self.header_bridge_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(top_bar)
 
-        # Two clean tabs: 1) Start  2) Config & Doctor
-        self.tabs = QTabWidget()
-        self.tabs.setObjectName("MainTabs")
-        self.start_tab = QWidget()
-        self.config_tab = QWidget()
-        self._build_start_tab()
-        self._build_config_tab()
-        self.tabs.addTab(self.start_tab, "Start")
-        self.tabs.addTab(self.config_tab, "Config && Doctor")
-        root.addWidget(self.tabs, 1)
-
-        # Footer Row with Printed Version (`version: yyyy.mmdd.hhss`) + Quit
-        footer = QHBoxLayout()
-        self.version_label = QLabel(f"version: {APP_VERSION}")
-        self.version_label.setObjectName("VersionLabel")
-        tray_note = QLabel("  •  Minimizes to system tray on close")
-        tray_note.setObjectName("DetailLabel")
-        quit_btn = self._make_secondary_button("Quit App", self._on_quit)
-        footer.addWidget(self.version_label)
-        footer.addWidget(tray_note)
-        footer.addStretch()
-        footer.addWidget(quit_btn)
-        root.addLayout(footer)
-
-    def _build_start_tab(self) -> None:
-        layout = QVBoxLayout(self.start_tab)
-        layout.setContentsMargins(6, 12, 6, 8)
-        layout.setSpacing(10)
-
-        # 1. Language Direction Card (EN -> ES  /  ES -> EN)
-        dir_card = QFrame()
-        dir_card.setObjectName("Card")
-        dir_layout = QVBoxLayout(dir_card)
-        dir_layout.setContentsMargins(12, 10, 12, 10)
-        dir_layout.setSpacing(8)
-
-        dir_hdr = QLabel("Translation Direction")
-        dir_hdr.setObjectName("SectionHeader")
-        dir_layout.addWidget(dir_hdr)
-
-        dir_btns = QHBoxLayout()
-        dir_btns.setSpacing(8)
-        self.dir_en_es_btn = QPushButton("English  →  Spanish")
-        self.dir_en_es_btn.setCheckable(True)
-        self.dir_en_es_btn.setChecked(True)
-        self.dir_en_es_btn.setFixedHeight(34)
-        self.dir_en_es_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dir_en_es_btn.setObjectName("DirectionButton")
-        self.dir_en_es_btn.clicked.connect(lambda: self._on_direction_clicked("en_to_es"))
-
-        self.dir_es_en_btn = QPushButton("Spanish  →  English")
-        self.dir_es_en_btn.setCheckable(True)
-        self.dir_es_en_btn.setChecked(False)
-        self.dir_es_en_btn.setFixedHeight(34)
-        self.dir_es_en_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dir_es_en_btn.setObjectName("DirectionButton")
-        self.dir_es_en_btn.clicked.connect(lambda: self._on_direction_clicked("es_to_en"))
-
-        dir_btns.addWidget(self.dir_en_es_btn, 1)
-        dir_btns.addWidget(self.dir_es_en_btn, 1)
-        dir_layout.addLayout(dir_btns)
-        layout.addWidget(dir_card)
-
-        # 2. Headset & Voice Card (Simple, non-technical)
-        setup_card = QFrame()
-        setup_card.setObjectName("Card")
-        sc_layout = QVBoxLayout(setup_card)
-        sc_layout.setContentsMargins(12, 10, 12, 10)
-        sc_layout.setSpacing(8)
+        # 1. Compact Headset Selector Card
+        hs_card = QFrame()
+        hs_card.setObjectName("Card")
+        hs_layout = QVBoxLayout(hs_card)
+        hs_layout.setContentsMargins(12, 10, 12, 10)
+        hs_layout.setSpacing(6)
 
         hs_row = QHBoxLayout()
         hs_row.setSpacing(8)
@@ -207,106 +144,15 @@ class ControlPanelWindow(QWidget):
         hs_row.addWidget(hs_lbl)
         hs_row.addWidget(self.headset_combo, 1)
         hs_row.addWidget(self.refresh_btn)
-        sc_layout.addLayout(hs_row)
+        hs_layout.addLayout(hs_row)
 
-        voice_row = QHBoxLayout()
-        voice_row.setSpacing(8)
-        voice_lbl = QLabel("Voice:")
-        voice_lbl.setObjectName("FieldLabel")
-        voice_lbl.setFixedWidth(64)
-        self.voice_combo = QComboBox()
-        self.voice_combo.setMinimumHeight(30)
-        self.voice_combo.currentIndexChanged.connect(self._on_voice_combo_changed)
-        self.preview_voice_btn = self._make_secondary_button(
-            "Test Voice",
-            self._handle_preview_voice,
-        )
-        voice_row.addWidget(voice_lbl)
-        voice_row.addWidget(self.voice_combo, 1)
-        voice_row.addWidget(self.preview_voice_btn)
-        sc_layout.addLayout(voice_row)
-        layout.addWidget(setup_card)
+        self.headset_detail_label = QLabel("Output: —  •  Mic: —")
+        self.headset_detail_label.setObjectName("DetailLabel")
+        self.headset_detail_label.setWordWrap(True)
+        hs_layout.addWidget(self.headset_detail_label)
+        root.addWidget(hs_card)
 
-        # 3. Quick Options Card (YouTube Sync + On-Screen Subtitles)
-        opt_card = QFrame()
-        opt_card.setObjectName("Card")
-        opt_layout = QVBoxLayout(opt_card)
-        opt_layout.setContentsMargins(12, 10, 12, 10)
-        opt_layout.setSpacing(8)
-
-        yt_top = QHBoxLayout()
-        yt_top.setSpacing(8)
-        self.youtube_prebuffer_checkbox = QCheckBox("YouTube Sync Mode (recommended)")
-        self.youtube_prebuffer_checkbox.setObjectName("ModeSwitch")
-        self.youtube_prebuffer_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.youtube_prebuffer_checkbox.toggled.connect(self._on_youtube_mode_toggled)
-        self.setup_bridge_btn = self._make_secondary_button(
-            "Connect Browser",
-            self._handle_setup_speed_bridge,
-        )
-        yt_top.addWidget(self.youtube_prebuffer_checkbox, 1)
-        yt_top.addWidget(self.setup_bridge_btn)
-        opt_layout.addLayout(yt_top)
-
-        self.bridge_status_label = QLabel(
-            "○ Browser Sync Off — click 'Connect Browser' once for smooth video pacing"
-        )
-        self.bridge_status_label.setObjectName("BridgePendingLabel")
-        self.bridge_status_label.setWordWrap(True)
-        opt_layout.addWidget(self.bridge_status_label)
-
-        sub_row = QHBoxLayout()
-        sub_row.setSpacing(8)
-        self.floating_subtitles_checkbox = QCheckBox("Show Subtitles on Screen")
-        self.floating_subtitles_checkbox.setObjectName("ModeSwitch")
-        self.floating_subtitles_checkbox.setChecked(True)
-        self.floating_subtitles_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.floating_subtitles_checkbox.toggled.connect(self._emit_selection_changed)
-        self.reset_subtitles_btn = self._make_secondary_button(
-            "Center / Show",
-            self._handle_reset_subtitles,
-        )
-        sub_row.addWidget(self.floating_subtitles_checkbox, 1)
-        sub_row.addWidget(self.reset_subtitles_btn)
-        opt_layout.addLayout(sub_row)
-        layout.addWidget(opt_card)
-
-        # 4. Giant Primary Action Button
-        self.toggle_btn = QPushButton("▶  START TRANSLATION (EN → ES)")
-        self.toggle_btn.setObjectName("PrimaryStartButton")
-        self.toggle_btn.setFixedHeight(48)
-        self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_btn.clicked.connect(self._on_toggle)
-        layout.addWidget(self.toggle_btn)
-
-        # 5. Fixed-Height Live Status & Preview Card (never resizes or crushes buttons!)
-        monitor_card = QFrame()
-        monitor_card.setObjectName("Card")
-        monitor_card.setFixedHeight(84)
-        mc_layout = QVBoxLayout(monitor_card)
-        mc_layout.setContentsMargins(12, 8, 12, 8)
-        mc_layout.setSpacing(3)
-
-        self.status_label = QLabel("Ready — choose your headset and press Start")
-        self.status_label.setObjectName("StatusLabel")
-        self.en_preview_label = QLabel("EN: (waiting for audio...)")
-        self.en_preview_label.setObjectName("TranscriptEnLabel")
-        self.en_preview_label.setWordWrap(False)
-        self.es_preview_label = QLabel("ES: (translated voice plays directly in your headset)")
-        self.es_preview_label.setObjectName("TranscriptEsLabel")
-        self.es_preview_label.setWordWrap(False)
-
-        mc_layout.addWidget(self.status_label)
-        mc_layout.addWidget(self.en_preview_label)
-        mc_layout.addWidget(self.es_preview_label)
-        layout.addWidget(monitor_card)
-
-    def _build_config_tab(self) -> None:
-        layout = QVBoxLayout(self.config_tab)
-        layout.setContentsMargins(6, 12, 6, 8)
-        layout.setSpacing(10)
-
-        # 1. Interactive System Doctor Card
+        # 2. System Doctor (Readiness Check) Card — primary desktop interface
         doc_card = QFrame()
         doc_card.setObjectName("Card")
         doc_layout = QVBoxLayout(doc_card)
@@ -326,7 +172,6 @@ class ControlPanelWindow(QWidget):
         self.doctor_summary_label.setObjectName("DetailLabel")
         doc_layout.addWidget(self.doctor_summary_label)
 
-        # Row 1: Headset
         r1 = QHBoxLayout()
         self.doctor_headset_status = QLabel("• Headset: Checking...")
         self.doctor_headset_status.setObjectName("DoctorLabel")
@@ -335,7 +180,6 @@ class ControlPanelWindow(QWidget):
         r1.addWidget(doc_refresh_btn)
         doc_layout.addLayout(r1)
 
-        # Row 2: Silent Audio Cable (VB-Cable / BlackHole)
         r2 = QHBoxLayout()
         self.doctor_cable_status = QLabel("• Silent Audio Bridge: Checking...")
         self.doctor_cable_status.setObjectName("DoctorLabel")
@@ -347,21 +191,19 @@ class ControlPanelWindow(QWidget):
         r2.addWidget(self.install_cable_btn)
         doc_layout.addLayout(r2)
 
-        # Row 3: Browser Extension
         r3 = QHBoxLayout()
-        self.doctor_bridge_status = QLabel("• Browser Speed Extension: Checking...")
+        self.doctor_bridge_status = QLabel("• Browser Extension: Checking...")
         self.doctor_bridge_status.setObjectName("DoctorLabel")
-        doc_bridge_btn = self._make_secondary_button(
+        self.setup_bridge_btn = self._make_secondary_button(
             "Setup Extension",
             self._handle_setup_speed_bridge,
         )
         r3.addWidget(self.doctor_bridge_status, 1)
-        r3.addWidget(doc_bridge_btn)
+        r3.addWidget(self.setup_bridge_btn)
         doc_layout.addLayout(r3)
 
-        # Row 4: Local Offline AI & Voices
         r4 = QHBoxLayout()
-        self.doctor_models_status = QLabel("• Local Offline AI & Voices: Checking...")
+        self.doctor_models_status = QLabel("• Offline AI & Voices: Checking...")
         self.doctor_models_status.setObjectName("DoctorLabel")
         self.preload_models_btn = self._make_secondary_button(
             "Verify / Download",
@@ -370,92 +212,80 @@ class ControlPanelWindow(QWidget):
         r4.addWidget(self.doctor_models_status, 1)
         r4.addWidget(self.preload_models_btn)
         doc_layout.addLayout(r4)
-        layout.addWidget(doc_card)
+        root.addWidget(doc_card)
 
-        # 2. Advanced Settings Card
-        adv_card = QFrame()
-        adv_card.setObjectName("Card")
-        adv_layout = QVBoxLayout(adv_card)
-        adv_layout.setContentsMargins(12, 10, 12, 10)
-        adv_layout.setSpacing(8)
+        # 3. Compact Browser Controls Guide + Live Status Card
+        monitor_card = QFrame()
+        monitor_card.setObjectName("Card")
+        monitor_card.setFixedHeight(88)
+        mc_layout = QVBoxLayout(monitor_card)
+        mc_layout.setContentsMargins(12, 8, 12, 8)
+        mc_layout.setSpacing(3)
 
-        adv_hdr = QLabel("Advanced Audio & AI Settings")
-        adv_hdr.setObjectName("SectionHeader")
-        adv_layout.addWidget(adv_hdr)
-
-        sink_row = QHBoxLayout()
-        sink_row.setSpacing(8)
-        sink_lbl = QLabel("Mute Bridge:")
-        sink_lbl.setObjectName("DetailLabel")
-        sink_lbl.setFixedWidth(82)
-        self.sink_combo = QComboBox()
-        self.sink_combo.setMinimumHeight(28)
-        self.sink_combo.currentIndexChanged.connect(self._emit_selection_changed)
-        sink_row.addWidget(sink_lbl)
-        sink_row.addWidget(self.sink_combo, 1)
-        adv_layout.addLayout(sink_row)
-
-        self.sink_hint_label = QLabel("Dedicated silent virtual cable ready.")
-        self.sink_hint_label.setObjectName("DetailLabel")
-        self.sink_hint_label.setWordWrap(True)
-        adv_layout.addWidget(self.sink_hint_label)
-
-        yt_url_row = QHBoxLayout()
-        yt_url_row.setSpacing(8)
-        yt_lbl = QLabel("YouTube URL:")
-        yt_lbl.setObjectName("DetailLabel")
-        yt_lbl.setFixedWidth(82)
-        self.youtube_url_input = QLineEdit()
-        self.youtube_url_input.setMinimumHeight(28)
-        self.youtube_url_input.setPlaceholderText("Auto-detected from active tab (optional override)")
-        self.youtube_url_input.editingFinished.connect(self._emit_selection_changed)
-        self.paste_yt_btn = self._make_secondary_button(
-            "Paste URL",
-            self._paste_youtube_from_clipboard,
+        self.status_label = QLabel(
+            "Ready — use the top-right bar on YouTube (▶ ON/OFF • EN↔ES • ♂/♀ • Voices)"
         )
-        yt_url_row.addWidget(yt_lbl)
-        yt_url_row.addWidget(self.youtube_url_input, 1)
-        yt_url_row.addWidget(self.paste_yt_btn)
-        adv_layout.addLayout(yt_url_row)
+        self.status_label.setObjectName("StatusLabel")
+        self.en_preview_label = QLabel("EN: (controlled directly from your YouTube video)")
+        self.en_preview_label.setObjectName("TranscriptEnLabel")
+        self.en_preview_label.setWordWrap(False)
+        self.es_preview_label = QLabel("ES: (translated voice plays directly in your headset)")
+        self.es_preview_label.setObjectName("TranscriptEsLabel")
+        self.es_preview_label.setWordWrap(False)
+        mc_layout.addWidget(self.status_label)
+        mc_layout.addWidget(self.en_preview_label)
+        mc_layout.addWidget(self.es_preview_label)
+        root.addWidget(monitor_card)
 
-        ai_row = QHBoxLayout()
-        ai_row.setSpacing(8)
-        asr_lbl = QLabel("Speech AI:")
-        asr_lbl.setObjectName("DetailLabel")
-        self.whisper_combo = QComboBox()
-        self.whisper_combo.setMinimumHeight(28)
+        # Hidden state-holding controls (all live actions are now driven from the YouTube browser HUD)
+        self._hidden_controls = QWidget(self)
+        self._hidden_controls.setVisible(False)
+        self.tabs = QTabWidget(self._hidden_controls)
+        self.start_tab = QWidget()
+        self.config_tab = QWidget()
+        self.tabs.addTab(self.start_tab, "Doctor")
+
+        self.dir_en_es_btn = QPushButton("English → Spanish", self._hidden_controls)
+        self.dir_en_es_btn.setCheckable(True)
+        self.dir_en_es_btn.setChecked(True)
+        self.dir_es_en_btn = QPushButton("Spanish → English", self._hidden_controls)
+        self.dir_es_en_btn.setCheckable(True)
+        self.voice_combo = QComboBox(self._hidden_controls)
+        self.voice_combo.currentIndexChanged.connect(self._on_voice_combo_changed)
+        self.preview_voice_btn = QPushButton("Test Voice", self._hidden_controls)
+        self.preview_voice_btn.clicked.connect(self._handle_preview_voice)
+        self.youtube_prebuffer_checkbox = QCheckBox(self._hidden_controls)
+        self.youtube_prebuffer_checkbox.setChecked(True)
+        self.bridge_status_label = QLabel(self._hidden_controls)
+        self.floating_subtitles_checkbox = QCheckBox(self._hidden_controls)
+        self.floating_subtitles_checkbox.setChecked(False)
+        self.reset_subtitles_btn = QPushButton(self._hidden_controls)
+        self.toggle_btn = QPushButton("▶  START YOUTUBE DUBBING (EN → ES)", self._hidden_controls)
+        self.toggle_btn.clicked.connect(self._on_toggle)
+        self.sink_combo = QComboBox(self._hidden_controls)
+        self.sink_hint_label = QLabel(self._hidden_controls)
+        self.youtube_url_input = QLineEdit(self._hidden_controls)
+        self.paste_yt_btn = QPushButton(self._hidden_controls)
+        self.whisper_combo = QComboBox(self._hidden_controls)
         for m in AVAILABLE_WHISPER_MODELS:
             self.whisper_combo.addItem(m, m)
-        self.whisper_combo.currentIndexChanged.connect(self._emit_selection_changed)
-
-        mt_lbl = QLabel("Translator:")
-        mt_lbl.setObjectName("DetailLabel")
-        self.translator_combo = QComboBox()
-        self.translator_combo.setMinimumHeight(28)
+        self.translator_combo = QComboBox(self._hidden_controls)
         for t_id in AVAILABLE_TRANSLATION_MODELS:
             self.translator_combo.addItem(TRANSLATION_MODEL_LABELS.get(t_id, t_id), t_id)
-        self.translator_combo.currentIndexChanged.connect(self._emit_selection_changed)
+        self.auto_pause_checkbox = QCheckBox(self._hidden_controls)
 
-        ai_row.addWidget(asr_lbl)
-        ai_row.addWidget(self.whisper_combo, 1)
-        ai_row.addWidget(mt_lbl)
-        ai_row.addWidget(self.translator_combo, 2)
-        adv_layout.addLayout(ai_row)
-
-        self.auto_pause_checkbox = QCheckBox(
-            "Auto-Pause Video (Live Audio Mode when YouTube captions are off)"
-        )
-        self.auto_pause_checkbox.setObjectName("ModeSwitch")
-        self.auto_pause_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.auto_pause_checkbox.toggled.connect(self._emit_selection_changed)
-        adv_layout.addWidget(self.auto_pause_checkbox)
-
-        self.headset_detail_label = QLabel("Speakers: —  •  Mic: —")
-        self.headset_detail_label.setObjectName("DetailLabel")
-        self.headset_detail_label.setWordWrap(True)
-        adv_layout.addWidget(self.headset_detail_label)
-        layout.addWidget(adv_card)
-        layout.addStretch()
+        # Footer Row with Printed Version (`version: yyyy.mmdd.hhmm`) + Quit
+        footer = QHBoxLayout()
+        self.version_label = QLabel(f"version: {APP_VERSION}")
+        self.version_label.setObjectName("VersionLabel")
+        tray_note = QLabel("  •  Minimizes to system tray on close")
+        tray_note.setObjectName("DetailLabel")
+        quit_btn = self._make_secondary_button("Quit App", self._on_quit)
+        footer.addWidget(self.version_label)
+        footer.addWidget(tray_note)
+        footer.addStretch()
+        footer.addWidget(quit_btn)
+        root.addLayout(footer)
 
     def _apply_styles(self) -> None:
         self.setStyleSheet(
@@ -859,9 +689,6 @@ class ControlPanelWindow(QWidget):
         self._emit_selection_changed()
 
     def _sync_youtube_controls_visibility(self) -> None:
-        yt_on = self.youtube_prebuffer_checkbox.isChecked()
-        self.bridge_status_label.setVisible(yt_on)
-        self.setup_bridge_btn.setVisible(yt_on)
         self.adjustSize()
 
     def set_doctor_results(

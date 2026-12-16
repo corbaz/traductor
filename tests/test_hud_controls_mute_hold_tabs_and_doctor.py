@@ -109,6 +109,25 @@ def test_speed_bridge_exposes_direction_voices_hold_pause_and_dispatches_hud_com
             },
         )
         assert ("restart_video", "") in commands
+
+        _post_json(
+            sync_url,
+            {
+                "event": "toggle_power",
+                "power_action": "start",
+                "ext_version": "2026.1216.0800",
+                "tab_id": 10,
+                "visible": True,
+                "url": "https://www.youtube.com/watch?v=EEE55555555",
+                "title": "Demo - YouTube",
+                "currentTime": 0.0,
+                "duration": 60.0,
+                "paused": True,
+                "playbackRate": 1.0,
+            },
+        )
+        assert ("toggle_power", "start") in commands
+        assert bridge.last_ext_version == "2026.1216.0800"
     finally:
         bridge.stop()
 

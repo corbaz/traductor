@@ -558,13 +558,13 @@ class YoutubePreBufferOrchestrator:
             self._current_video_sec = start_pos
             self._target_seg_idx = first_idx
 
-            # 2. Fast startup buffer (first 3 sentences ~10-12s) while lookahead builds 45s behind it!
+            # 2. Pre-buffer initial horizon while background lookahead builds 45s behind it
             horizon_end = start_pos + self._initial_buffer_sec
             initial_indices = [
                 seg.index
                 for seg in segments[first_idx:]
                 if seg.start_sec <= horizon_end
-            ][:3]
+            ]
             if not initial_indices and first_idx < len(segments):
                 initial_indices = [segments[first_idx].index]
 

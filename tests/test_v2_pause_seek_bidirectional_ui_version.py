@@ -215,8 +215,8 @@ def test_two_tab_consumer_ui_has_start_and_config_doctor_without_music_mode_and_
     )
     panel.populate_devices([], [], AppConfig())
 
-    # 2 clean tabs: Start + Config & Doctor
-    assert panel.tabs.count() == 2
+    # Minimal Doctor-focused desktop UI (all live controls live directly in YouTube's browser pill)
+    assert hasattr(panel, "doctor_summary_label")
     # Version string printed visibly in UI footer
     assert f"version: {APP_VERSION}" in panel.version_label.text()
     # Music Mode UI clutter removed

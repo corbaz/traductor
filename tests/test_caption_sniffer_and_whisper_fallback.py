@@ -25,7 +25,8 @@ def test_extension_registers_main_world_passive_timedtext_caption_sniffer() -> N
     assert "/api/timedtext" in sniffer
     assert "TRADUCTOR_CAPTIONS_CAPTURED" in sniffer
     assert "TRADUCTOR_TRIGGER_CAPTIONS" in sniffer
-    assert "loadModule" in sniffer
+    assert "arraybuffer" in sniffer
+    assert "player.setOption(" not in sniffer
 
     content = (ext_dir / "content.js").read_text(encoding="utf-8")
     assert "TRADUCTOR_CAPTIONS_CAPTURED" in content
