@@ -72,6 +72,8 @@
       {
         type: "TRADUCTOR_AUDIO_TRACKS",
         videoId,
+        // False when this page's player cannot list audio tracks at all (nothing to wait for).
+        api: Boolean(state.player),
         // The player answers for the video it has loaded, which lags behind the page on a new video.
         ready: Boolean(state.player) && Boolean(videoId) && state.loadedVideoId === videoId,
         tracks: state.tracks,

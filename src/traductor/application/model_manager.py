@@ -180,8 +180,9 @@ def get_voices_for_language(language: str) -> tuple[SpanishVoiceProfile, ...]:
 
 
 def voice_menu_label(profile: SpanishVoiceProfile) -> str:
-    """What the voice menu shows: the name, and where the voice comes from."""
-    origin = profile.accent if profile.online_voice else "offline"
+    """What the voice menu shows: the name, and whether the voice is online (its sentences are
+    sent to the service) or speaks on this computer."""
+    origin = f"online ({profile.accent})" if profile.online_voice else "offline"
     return f"{profile.persona_name} · {origin}"
 
 
@@ -269,6 +270,8 @@ class LocalModelManager:
         self._tts: SpeechSynthesizerPort | None = None
         # Keep a few loaded voices warm in RAM so Male <-> Female switches take 0 ms.
         self._tts_cache: dict[str, SpeechSynthesizerPort] = {}
+        # Online voices are light and remember who spoke last, so they are kept for good.
+        self._online_voices: dict[str, EdgeNeuralSynthesizer] = {}
 
     @property
     def cache_root(self) -> Path:
@@ -314,11 +317,9 @@ class LocalModelManager:
         profile = resolve_voice_profile(voice_id)
         if not profile.online_voice:
             return "local", ""
-        with self._lock:
-            loaded = self._tts_cache.get(profile.voice_id)
-        if isinstance(loaded, EdgeNeuralSynthesizer):
-            return loaded.engine_state()
-        return "online", ""
+        # Read without the manager's lock: it is held for as long as a voice downloads or loads.
+        loaded = self._online_voices.get(profile.voice_id)
+        return loaded.engine_state() if loaded is not None else ("online", "")
 
     def inspect_cache_health(self) -> tuple[bool, str]:
         """Inspect local disk cache for the Doctor diagnostics panel."""
@@ -379,7 +380,7 @@ class LocalModelManager:
         on_progress: Callable[[str], None] | None,
     ) -> SpeechSynthesizerPort:
         profile = resolve_voice_profile(voice_id)
-        cached = self._tts_cache.get(profile.voice_id)
+        cached = self._online_voices.get(profile.voice_id) or self._tts_cache.get(profile.voice_id)
         if cached is not None:
             self._tts = cached
             self._loaded_voice_key = profile.voice_id
@@ -394,7 +395,9 @@ class LocalModelManager:
                 fallback=fallback,
                 fallback_length_scale=fallback_profile.natural_length_scale,
             )
-            self._remember_voice(profile.voice_id, online)
+            self._online_voices[profile.voice_id] = online
+            self._tts = online
+            self._loaded_voice_key = profile.voice_id
             return online
 
         onnx_path = self._piper_dir / f"{profile.onnx_model_id}.onnx"

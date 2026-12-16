@@ -58,6 +58,7 @@
 
   let latestState = {
     session_state: "idle",
+    owner: true, // false in a tab the app is not following
     direction: "en_to_es",
     voice_id: "es_ES-davefx-medium",
     voice_name: "David",
@@ -227,15 +228,20 @@
   // --- YouTube's own audio track in the target language ---------------------------------
   // The page-world script (audio_tracks.js) reads and selects tracks; this side decides.
   const TRACK_QUERY_MS = 400;
-  const TRACK_SETTLE_MS = 2000; // a video's track list is trusted as "no such track" after this
-  const TRACK_LOAD_MS = 6000; // a player that has not loaded the video yet is waited for this long
-  const TRACK_SELECT_MS = 1500; // our own selection is given this long to show up as current
+  // A loaded video's track list is trusted as "no such track" this long after the player loaded it.
+  const TRACK_SETTLE_MS = 2000;
+  // A page whose player cannot list tracks at all (or never answers) is given up after this long.
+  const TRACK_LOAD_MS = 6000;
+  const TRACK_SELECT_MS = 5000; // our own selection is given this long to show up as current
   let audioReport = null; // last answer of the page-world script
   let audioQueryAt = 0;
   let audioVideoId = "";
   let audioVideoSince = 0;
-  // Our own selection for one video and language; "released" once the viewer changes it by hand.
-  let autoTrack = { key: "", originalId: "", at: 0, released: false };
+  let audioReadySince = 0; // when the player first reported this video as loaded
+  // Our own selection for one video and language: "landed" once the player shows it as current,
+  // "released" once the viewer changes it by hand (or the player never applied it).
+  const NO_AUTO_TRACK = { key: "", videoId: "", originalId: "", at: 0, landed: false, released: false };
+  let autoTrack = NO_AUTO_TRACK;
 
   function pageVideoId() {
     try {
@@ -273,24 +279,40 @@
     if (videoId !== audioVideoId) {
       audioVideoId = videoId;
       audioVideoSince = now;
+      audioReadySince = 0;
     }
-    const age = now - audioVideoSince;
-    const view = { state: "unknown", name: "", pending: null, currentIsTarget: false, key: `${videoId}:${lang}` };
+    const view = {
+      state: "unknown",
+      name: "",
+      pending: null,
+      currentIsTarget: false,
+      videoId,
+      key: `${videoId}:${lang}`
+    };
     if (!videoId) {
       return view;
     }
     const r = audioReport;
     if (!r || r.videoId !== videoId || !r.ready) {
-      view.state = age >= TRACK_LOAD_MS ? "none" : "unknown";
+      // A player that is only slow to load stays "unknown" however long it takes. "None" is for
+      // a page that will never tell: no answer at all, or a player that cannot list tracks.
+      const cannotTell = !r || r.videoId !== videoId || !r.api;
+      view.state = cannotTell && now - audioVideoSince >= TRACK_LOAD_MS ? "none" : "unknown";
       return view;
+    }
+    if (!audioReadySince) {
+      audioReadySince = now;
     }
     const target = r.tracks.find((t) => t.lang === lang) || null;
     if (!target) {
-      view.state = age >= TRACK_SETTLE_MS ? "none" : "unknown";
+      view.state = now - audioReadySince >= TRACK_SETTLE_MS ? "none" : "unknown";
       return view;
     }
     const current = r.tracks.find((t) => t.id === r.currentId) || null;
     if (current && current.lang === lang) {
+      if (autoTrack.key === view.key) {
+        autoTrack.landed = true;
+      }
       view.state = "target";
       view.name = current.name;
       view.currentIsTarget = true;
@@ -302,11 +324,12 @@
       view.pending = target;
       return view;
     }
-    if (!autoTrack.released && now - autoTrack.at < TRACK_SELECT_MS) {
+    if (!autoTrack.released && !autoTrack.landed && now - autoTrack.at < TRACK_SELECT_MS) {
       view.state = "target"; // our selection is still taking effect
       return view;
     }
-    // We selected it and another track is playing: the viewer went back by hand. Followed.
+    // Our selection was playing and another track is now: the viewer went back by hand (or the
+    // player never applied it). Followed, never overridden.
     autoTrack.released = true;
     view.state = "none";
     return view;
@@ -317,11 +340,16 @@
   function followAudioTrack() {
     const view = audioTrackView();
     if (latestState.session_state === "native") {
-      if (view.pending) {
+      // Only the tab the app follows is touched: another tab keeps whatever it is playing.
+      if (view.pending && latestState.owner) {
+        // The track to give back is the viewer's own: kept when only the direction changed.
+        const sameVideo = autoTrack.videoId === view.videoId && Boolean(autoTrack.originalId);
         autoTrack = {
           key: view.key,
-          originalId: audioReport ? String(audioReport.currentId || "") : "",
+          videoId: view.videoId,
+          originalId: sameVideo ? autoTrack.originalId : audioReport ? String(audioReport.currentId || "") : "",
           at: Date.now(),
+          landed: false,
           released: false
         };
         window.postMessage({ type: "TRADUCTOR_AUDIO_TRACK_SELECT", trackId: view.pending.id }, "*");
@@ -330,7 +358,7 @@
     }
     if (latestState.session_state === "idle" && autoTrack.key) {
       const ours = autoTrack;
-      autoTrack = { key: "", originalId: "", at: 0, released: false };
+      autoTrack = NO_AUTO_TRACK;
       if (!ours.released && ours.key === view.key && view.currentIsTarget && ours.originalId) {
         window.postMessage({ type: "TRADUCTOR_AUDIO_TRACK_SELECT", trackId: ours.originalId }, "*");
       }
@@ -346,6 +374,7 @@
       audioReport = {
         videoId: String(d.videoId || ""),
         ready: Boolean(d.ready),
+        api: Boolean(d.api),
         tracks: Array.isArray(d.tracks) ? d.tracks.filter((t) => t && t.id) : [],
         currentId: String(d.currentId || "")
       };
@@ -1319,6 +1348,7 @@
         const data = resp.data;
         latestState = {
           session_state: String(data.session_state || (data.controlling ? "active" : "idle")),
+          owner: data.owner !== false,
           direction: data.direction === "es_to_en" ? "es_to_en" : "en_to_es",
           voice_id: String(data.voice_id || latestState.voice_id),
           voice_name: String(data.voice_name || latestState.voice_name),

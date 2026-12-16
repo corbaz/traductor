@@ -223,5 +223,144 @@ function node(env, attr, value) {
     env && lastPayload(env).audio_track_state === "none", env ? lastPayload(env).audio_track_state : "no env");
 })();
 
+// 12. A player that is slow to load the video is never read as "no such track".
+(function slowPlayerLoad() {
+  const { env, player } = start("native");
+  ticks(env, 3);
+  env.location.href = "https://www.youtube.com/watch?v=slow789";
+  ticks(env, 40, 350); // 14 s with the player still on the previous video
+  check("slow_load_stays_unknown", lastPayload(env).audio_track_state === "unknown",
+    lastPayload(env).audio_track_state);
+  player.videoId = "slow789";
+  player.choose(ENGLISH);
+  ticks(env, 3);
+  check("slow_load_then_selects_the_target", lastPayload(env).audio_track_state === "target" &&
+    player.selected[player.selected.length - 1] === SPANISH, `${lastPayload(env).audio_track_state} ${player.selected.join(",")}`);
+})();
+
+// 13. The wait before "no such track" starts when the player has loaded the video, not at the URL change.
+(function settleStartsAtFirstReadyReport() {
+  const { env, player } = start("native", { withSpanish: false });
+  ticks(env, 3);
+  env.location.href = "https://www.youtube.com/watch?v=late0001";
+  ticks(env, 20, 350); // 7 s loading
+  player.videoId = "late0001";
+  ticks(env, 2, 350);
+  check("no_target_is_unknown_right_after_the_player_loads", lastPayload(env).audio_track_state === "unknown",
+    lastPayload(env).audio_track_state);
+  ticks(env, 8, 350);
+  check("no_target_is_none_once_the_loaded_list_settled", lastPayload(env).audio_track_state === "none",
+    lastPayload(env).audio_track_state);
+})();
+
+// 14. The page-world script missing altogether: reported as none, so the app dubs.
+(function pageScriptMissing() {
+  const clock = { now: 1000000 };
+  const env = makePage(contentSource, { clock });
+  env.clock = clock;
+  givePlayerTracks(env, "abc123", true);
+  env.state.reply = reply("native");
+  env.load(); // audio_tracks.js is never run
+  ticks(env, 4, 350);
+  check("missing_page_script_is_unknown_at_first", lastPayload(env).audio_track_state === "unknown",
+    lastPayload(env).audio_track_state);
+  ticks(env, 20, 350);
+  check("missing_page_script_ends_as_none", lastPayload(env).audio_track_state === "none",
+    lastPayload(env).audio_track_state);
+})();
+
+// 15. A selection the player is slow to apply is waited for, not taken for the viewer's choice.
+(function slowSelection() {
+  const { env, player } = start("idle");
+  let held = null;
+  env.player.setAudioTrack = (t) => {
+    player.selected.push(t.getLanguageInfo().id);
+    held = t; // the player takes its time
+    return true;
+  };
+  env.state.reply = reply("native");
+  ticks(env, 9, 350); // 3.15 s
+  check("slow_selection_is_still_reported_as_target", lastPayload(env).audio_track_state === "target",
+    lastPayload(env).audio_track_state);
+  check("slow_selection_is_asked_only_once", player.selected.length === 1, player.selected.join(","));
+  if (!held) {
+    check("slow_selection_was_asked", false, "the target track was never selected");
+    return;
+  }
+  player.choose(held.getLanguageInfo().id);
+  ticks(env, 3);
+  check("slow_selection_lands_as_target", lastPayload(env).audio_track_state === "target",
+    lastPayload(env).audio_track_state);
+  // Once it has landed, the viewer going back is seen at once.
+  player.choose(ENGLISH);
+  ticks(env, 2);
+  check("switch_back_after_it_landed_is_seen_at_once", lastPayload(env).audio_track_state === "none",
+    lastPayload(env).audio_track_state);
+})();
+
+// 16. A selection that never lands is given up, so the app can dub.
+(function selectionNeverLands() {
+  const { env, player } = start("idle");
+  env.player.setAudioTrack = (t) => {
+    player.selected.push(t.getLanguageInfo().id);
+    return false;
+  };
+  env.state.reply = reply("native");
+  ticks(env, 20, 350); // 7 s
+  check("failed_selection_ends_as_none", lastPayload(env).audio_track_state === "none",
+    lastPayload(env).audio_track_state);
+  check("failed_selection_is_not_retried", player.selected.length === 1, player.selected.join(","));
+})();
+
+// 17. Changing direction while YouTube's track is in use keeps the viewer's own track for power off.
+(function directionChangeKeepsTheOriginal() {
+  const tracks = (env) => {
+    const list = [
+      track("fr-FR.3", "French (France) original", true, false),
+      track(SPANISH, "Spanish (United States)", false, true),
+      track(ENGLISH, "English (United States)", false, true)
+    ];
+    const state = { current: list[0], selected: [], videoId: "abc123" };
+    Object.assign(env.player, {
+      getVideoData: () => ({ video_id: state.videoId }),
+      getAvailableAudioTracks: () => list,
+      getAudioTrack: () => state.current,
+      setAudioTrack(t) {
+        state.selected.push(t.getLanguageInfo().id);
+        state.current = t;
+        return true;
+      }
+    });
+    return state;
+  };
+  const clock = { now: 1000000 };
+  const env = makePage(contentSource, { clock });
+  env.clock = clock;
+  const player = tracks(env);
+  env.state.reply = reply("native", "en_to_es");
+  env.run(pageSource, "audio_tracks.js");
+  env.load();
+  ticks(env, 4);
+  env.state.reply = reply("native", "es_to_en");
+  ticks(env, 4);
+  check("direction_change_selects_the_new_target", player.selected.join(",") === `${SPANISH},${ENGLISH}`,
+    player.selected.join(","));
+  env.state.reply = reply("idle", "es_to_en");
+  ticks(env, 4);
+  check("power_off_after_a_direction_change_restores_the_viewers_track",
+    player.selected[player.selected.length - 1] === "fr-FR.3", player.selected.join(","));
+})();
+
+// 18. A tab the app is not following never has its track changed.
+(function backgroundTabIsLeftAlone() {
+  const { env, player } = start("idle");
+  env.state.reply = Object.assign(reply("native"), { owner: false });
+  ticks(env, 6);
+  check("tab_not_followed_is_never_switched", player.selected.length === 0, player.selected.join(","));
+  env.state.reply = Object.assign(reply("native"), { owner: true });
+  ticks(env, 3);
+  check("tab_followed_is_switched", player.selected.join(",") === SPANISH, player.selected.join(","));
+})();
+
 process.stdout.write(JSON.stringify(checks) + "\n");
 process.exit(checks.every((c) => c.ok) ? 0 : 1);

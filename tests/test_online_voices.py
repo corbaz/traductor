@@ -14,6 +14,7 @@ import pytest
 from traductor.adapters.ml.edge_tts_voice import (
     EdgeNeuralSynthesizer,
     decode_mp3,
+    deadline_for,
     rate_for_length_scale,
 )
 from traductor.application.model_manager import (
@@ -199,34 +200,87 @@ def test_a_service_that_does_not_answer_in_time_is_not_waited_for() -> None:
     assert "time" in voice.engine_state()[1].lower()
 
 
-def test_after_a_failure_the_service_is_left_alone_for_a_while_and_then_tried_again() -> None:
+def test_after_a_failure_the_service_is_left_alone_for_a_while() -> None:
     clock = _Clock()
-    answers: list[object] = [OSError("offline"), b"mp3", b"mp3"]
     asked: list[str] = []
 
     def fetch(text: str, voice: str, rate: str) -> bytes:
         asked.append(text)
-        answer = answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer  # type: ignore[return-value]
+        raise OSError("offline")
 
     local = _LocalVoice()
     voice = _online(fetch, local, retry_after_sec=30.0, clock=clock)
 
     voice.synthesize_spanish("one")  # fails: local voice
     clock.now += 5.0
-    voice.synthesize_spanish("two")  # still inside the quiet period: not even asked
+    voice.synthesize_spanish("two")  # inside the quiet period: the service is not even asked
+
     assert asked == ["one"]
     assert [text for text, _ in local.calls] == ["one", "two"]
     assert voice.engine_state()[0] == "fallback"
 
-    clock.now += 30.0
-    _, rate = voice.synthesize_spanish("three")  # tried again, and it is back
 
-    assert asked == ["one", "three"]
-    assert rate == ONLINE_RATE
+def test_the_service_is_tried_again_without_holding_a_sentence_back() -> None:
+    clock = _Clock()
+    release = threading.Event()
+    asked: list[str] = []
+
+    def fetch(text: str, voice: str, rate: str) -> bytes:
+        asked.append(text)
+        if len(asked) == 1:
+            raise OSError("offline")
+        release.wait(5.0)  # the service is slow to come back
+        return b"mp3"
+
+    local = _LocalVoice()
+    voice = _online(fetch, local, retry_after_sec=30.0, clock=clock, timeout_sec=5.0)
+    voice.synthesize_spanish("one")
+    clock.now += 31.0
+
+    started = time.monotonic()
+    _, rate = voice.synthesize_spanish("two")  # the retry runs aside; the local voice speaks now
+    waited = time.monotonic() - started
+
+    assert rate == LOCAL_RATE and waited < 0.5
+    deadline = time.monotonic() + 2.0
+    while len(asked) < 2 and time.monotonic() < deadline:  # the retry starts on its own thread
+        time.sleep(0.01)
+    assert asked == ["one", "two"]
+    _, rate = voice.synthesize_spanish("three")  # still being tried: nothing new is asked
+    assert rate == LOCAL_RATE and asked == ["one", "two"]
+
+    release.set()
+    voice._probe.join(2.0)
     assert voice.engine_state() == ("online", "")
+    _, rate = voice.synthesize_spanish("four")
+    assert rate == ONLINE_RATE and asked == ["one", "two", "four"]
+
+
+def test_a_service_that_stays_down_is_tried_less_and_less_often() -> None:
+    clock = _Clock()
+    asked: list[float] = []
+
+    def fetch(text: str, voice: str, rate: str) -> bytes:
+        asked.append(clock.now)
+        raise OSError("offline")
+
+    voice = _online(fetch, _LocalVoice(), retry_after_sec=30.0, max_retry_after_sec=100.0, clock=clock)
+    voice.synthesize_spanish("first")
+    for _ in range(400):  # 400 s of sentences, one a second
+        clock.now += 1.0
+        voice.synthesize_spanish("next")
+        if voice._probe is not None:
+            voice._probe.join(2.0)
+
+    gaps = [round(b - a) for a, b in zip(asked, asked[1:])]
+    assert gaps[:3] == [30, 60, 100]  # 30 s, then twice that, then the longest allowed
+    assert set(gaps[2:]) == {100}
+
+
+def test_longer_sentences_are_given_longer_to_arrive() -> None:
+    assert deadline_for("") == 6.0
+    assert deadline_for("a" * 100) == 10.0
+    assert deadline_for("a" * 5000) == 15.0  # never waited for longer than this
 
 
 def test_the_real_decoder_reads_the_service_audio_format() -> None:
@@ -315,7 +369,8 @@ def test_switching_gender_stays_with_the_kind_of_voice_in_use() -> None:
 def test_the_menu_says_where_each_voice_comes_from() -> None:
     dalia = next(v for v in get_voices_for_language("es") if v.persona_name == "Dalia")
 
-    assert voice_menu_label(dalia) == "Dalia · Mexico"
+    # An online voice sends each sentence to its service: the menu says so before it is chosen.
+    assert voice_menu_label(dalia) == "Dalia · online (Mexico)"
     assert voice_menu_label(resolve_voice_profile("es_MX-claude-high")) == "Claudia · offline"
 
 
@@ -359,6 +414,35 @@ def test_an_online_voice_is_loaded_with_its_local_voice_ready(manager: LocalMode
     assert _FakePiper.loaded == [fallback.onnx_model_id]  # ready before the network is ever needed
     assert manager.get_tts(dalia.voice_id) is tts
     assert manager.voice_engine_state(dalia.voice_id) == ("online", "")
+
+
+def test_the_engine_of_an_online_voice_is_known_however_many_voices_were_loaded_since(
+    manager: LocalModelManager,
+) -> None:
+    dalia = next(v for v in get_voices_for_language("es") if v.persona_name == "Dalia")
+    tts = manager.get_tts(dalia.voice_id)
+    tts._fetch = lambda text, voice, rate: (_ for _ in ()).throw(OSError("offline"))
+    tts.synthesize_spanish("Hola.")
+    for profile in SPANISH_VOICE_PROFILES + ENGLISH_VOICE_PROFILES:
+        manager.get_tts(profile.voice_id)
+
+    assert manager.voice_engine_state(dalia.voice_id)[0] == "fallback"
+    assert manager.get_tts(dalia.voice_id) is tts
+
+
+def test_asking_who_speaks_never_waits_for_a_voice_being_loaded(manager: LocalModelManager) -> None:
+    dalia = next(v for v in get_voices_for_language("es") if v.persona_name == "Dalia")
+    answers: list[tuple[str, str]] = []
+
+    with manager._lock:  # a voice is being downloaded or loaded
+        asker = threading.Thread(target=lambda: answers.append(manager.voice_engine_state(dalia.voice_id)))
+        asker.start()
+        asker.join(1.0)
+        answered_in_time = not asker.is_alive()
+    asker.join(2.0)
+
+    assert answered_in_time
+    assert answers == [("online", "")]
 
 
 def test_a_local_voice_is_loaded_as_before(manager: LocalModelManager) -> None:
@@ -430,6 +514,6 @@ def test_the_pill_is_sent_every_voice_with_its_menu_label() -> None:
     sent = tray._speed_bridge.set_hud_state.call_args.kwargs
     assert sent["voice_id"] == _dalia().voice_id and sent["voice_name"] == "Dalia"
     by_name = {v["name"]: v for v in sent["voices"]}
-    assert by_name["Dalia"] == {"id": _dalia().voice_id, "name": "Dalia", "gender": "Female", "label": "Dalia · Mexico"}
+    assert by_name["Dalia"] == {"id": _dalia().voice_id, "name": "Dalia", "gender": "Female", "label": "Dalia · online (Mexico)"}
     assert by_name["Claudia"]["label"] == "Claudia · offline"
     assert [v["name"] for v in sent["voices"]][:2] == ["Dalia", "Jorge"]
