@@ -47,6 +47,45 @@ function updateToolbarBadge(reachable, controlling, rate) {
   chrome.action.setBadgeBackgroundColor({ color: "#0284C7" });
 }
 
+function isYouTubeUrl(url) {
+  return (
+    typeof url === "string" &&
+    (url.startsWith("https://www.youtube.com/") || url.startsWith("https://m.youtube.com/"))
+  );
+}
+
+function injectIntoSingleTab(tabId) {
+  if (!tabId) return;
+  chrome.scripting
+    .executeScript({
+      target: { tabId },
+      world: "MAIN",
+      files: ["caption_sniffer.js"]
+    })
+    .catch(() => {});
+  chrome.scripting
+    .executeScript({
+      target: { tabId },
+      files: ["content.js"]
+    })
+    .catch(() => {});
+}
+
+function ensureTabHasHud(tabId, url) {
+  if (!tabId || !isYouTubeUrl(url)) {
+    return;
+  }
+  try {
+    chrome.tabs.sendMessage(tabId, { type: "traductor_tab_activated" }, (resp) => {
+      if (chrome.runtime.lastError || !resp || !resp.ok) {
+        injectIntoSingleTab(tabId);
+      }
+    });
+  } catch (_err) {
+    injectIntoSingleTab(tabId);
+  }
+}
+
 async function injectIntoOpenYouTubeTabs() {
   try {
     const tabs = await chrome.tabs.query({
@@ -54,19 +93,7 @@ async function injectIntoOpenYouTubeTabs() {
     });
     for (const tab of tabs) {
       if (tab.id) {
-        chrome.scripting
-          .executeScript({
-            target: { tabId: tab.id },
-            world: "MAIN",
-            files: ["caption_sniffer.js"]
-          })
-          .catch(() => {});
-        chrome.scripting
-          .executeScript({
-            target: { tabId: tab.id },
-            files: ["content.js"]
-          })
-          .catch(() => {});
+        injectIntoSingleTab(tab.id);
       }
     }
     return tabs.length;
@@ -82,6 +109,21 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   injectIntoOpenYouTubeTabs();
+});
+
+// Always ensure the HUD is visible whenever the user switches to ANY YouTube tab!
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  chrome.tabs.get(tabId, (tab) => {
+    if (!chrome.runtime.lastError && tab && tab.url) {
+      ensureTabHasHud(tabId, tab.url);
+    }
+  });
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if ((changeInfo.status === "complete" || changeInfo.url) && tab && tab.url) {
+    ensureTabHasHud(tabId, tab.url);
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -134,7 +176,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     ext_version: extVer
   });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 800);
+  const timer = setTimeout(() => controller.abort(), 2000);
 
   fetch(BRIDGE_SYNC_URL, {
     method: "POST",

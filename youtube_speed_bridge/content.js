@@ -24,6 +24,8 @@
 
   let wasControlledByTraductor = false;
   let inFlight = false;
+  let inFlightSince = 0;
+  let consecutiveErrors = 0;
   let boundVideo = null;
   let lastSeenUrl = "";
   let optimisticBusyUntil = 0;
@@ -138,10 +140,19 @@
         to { transform: rotate(360deg); }
       }
       #${HUD_ID} {
-        opacity: 0.85;
+        opacity: 0.88;
         transition: opacity 0.16s ease, border-color 0.2s ease, background-color 0.2s ease;
       }
-      #${HUD_ID}:hover, #${HUD_ID}.menu-open, #${HUD_ID}.busy {
+      #${HUD_ID}.tr-visible,
+      .ytp-autohide #${HUD_ID}.tr-visible {
+        display: inline-flex !important;
+        visibility: visible !important;
+        opacity: 0.88 !important;
+        z-index: 2147483640 !important;
+        pointer-events: auto !important;
+      }
+      #${HUD_ID}:hover, #${HUD_ID}.menu-open, #${HUD_ID}.busy,
+      .ytp-autohide #${HUD_ID}:hover, .ytp-autohide #${HUD_ID}.menu-open, .ytp-autohide #${HUD_ID}.busy {
         opacity: 1 !important;
         background-color: rgba(15, 23, 42, 0.94) !important;
       }
@@ -314,7 +325,7 @@
         transform: translateX(-50%);
         max-width: 86%;
         min-width: 280px;
-        z-index: 72;
+        z-index: 2147483635 !important;
         display: none;
         flex-direction: column;
         align-items: center;
@@ -329,6 +340,12 @@
         user-select: none;
         text-align: center;
         font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+      }
+      #${CC_ID}.tr-cc-visible,
+      .ytp-autohide #${CC_ID}.tr-cc-visible {
+        display: flex !important;
+        visibility: visible !important;
+        opacity: 1 !important;
       }
       #${CC_ID} .tr-cc-orig {
         font-size: 20px;
@@ -387,22 +404,28 @@
       box = document.createElement("div");
       box.id = CC_ID;
       player.appendChild(box);
+      lastCcSignature = "";
     } else if (box.parentElement !== player) {
       player.appendChild(box);
+      lastCcSignature = "";
     }
 
     const orig = String(latestState.subtitle_orig || "").trim();
     const trans = String(latestState.subtitle_trans || "").trim();
     const shouldShow = visible && ccEnabled && Boolean(orig || trans);
+    if (!shouldShow) {
+      box.classList.remove("tr-cc-visible");
+      box.style.display = "none";
+      lastCcSignature = "hidden";
+      return;
+    }
+    box.classList.add("tr-cc-visible");
+    box.style.display = "flex";
     const sig = `${shouldShow}|${latestState.direction}|${orig}|${trans}`;
     if (sig === lastCcSignature) {
       return;
     }
     lastCcSignature = sig;
-    if (!shouldShow) {
-      box.style.display = "none";
-      return;
-    }
 
     const srcTag = latestState.direction === "es_to_en" ? "ES" : "EN";
     const tgtTag = latestState.direction === "es_to_en" ? "EN" : "ES";
@@ -414,7 +437,6 @@
       html += `<div class="tr-cc-trans"><span class="tr-cc-tag">${tgtTag}</span>${escapeHtml(trans)}</div>`;
     }
     box.innerHTML = html;
-    box.style.display = "flex";
   }
 
   function renderVoiceDropdown() {
@@ -606,8 +628,11 @@
         }
       });
       player.appendChild(hud);
+      // Force fresh render whenever a new HUD element is created (e.g. after YouTube rebuilds #movie_player!)
+      lastHudSignature = "";
     } else if (hud.parentElement !== player) {
       player.appendChild(hud);
+      lastHudSignature = "";
     }
     return hud;
   }
@@ -619,11 +644,16 @@
     }
     if (!visible) {
       closeVoiceMenu();
+      hud.classList.remove("tr-visible");
       hud.style.display = "none";
       lastHudSignature = "hidden";
       renderSubtitlesBox(false);
       return;
     }
+    // Always re-assert visibility even when HTML signature hasn't changed!
+    hud.classList.add("tr-visible");
+    hud.style.display = "inline-flex";
+
     const activeBusy =
       busyMessage || (Date.now() < optimisticBusyUntil ? optimisticBusyText : "");
     const pct = Math.round((rate || 1.0) * 100);
@@ -637,7 +667,6 @@
       return;
     }
     lastHudSignature = sig;
-    hud.style.display = "inline-flex";
 
     if (activeBusy) {
       closeVoiceMenu();
@@ -731,15 +760,26 @@
     }
   }
 
+  function isYouTubeVideoPage() {
+    const path = location.pathname || "";
+    return (
+      path.startsWith("/watch") ||
+      path.startsWith("/shorts") ||
+      path.startsWith("/live") ||
+      Boolean(window.__traductorForceHudPreview)
+    );
+  }
+
   function sendSync(eventName, urgent, extraFields) {
+    // Recover automatically if a previous Chrome service-worker message stalled
+    if (inFlight && Date.now() - inFlightSince > 2200) {
+      inFlight = false;
+    }
     if (inFlight && !urgent) {
       return;
     }
-    const path = location.pathname || "";
-    const isVideoRoute =
-      path.startsWith("/watch") || path.startsWith("/shorts") || window.__traductorForceHudPreview;
     const video = findMainVideo();
-    if (!isVideoRoute || !video) {
+    if (!isYouTubeVideoPage() || !video) {
       restoreNormalSpeed(video);
       releaseFreeze(video);
       renderHud(false, false, 1.0, false, "");
@@ -747,9 +787,10 @@
     }
 
     const isVisible = document.visibilityState === "visible";
+    // Dormant paused background tabs skip polling to avoid multi-tab interference,
+    // WITHOUT destroying the pill DOM so switching back shows it instantaneously!
     if (!isVisible && video.paused && !urgent) {
       restoreNormalSpeed(video);
-      renderHud(false, false, 1.0, true, "");
       return;
     }
 
@@ -785,6 +826,7 @@
 
     if (!urgent && !urlChanged) {
       inFlight = true;
+      inFlightSince = Date.now();
     }
     const payload = Object.assign(
       {
@@ -810,11 +852,16 @@
           inFlight = false;
         }
         if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data) {
-          restoreNormalSpeed(video);
-          releaseFreeze(video);
-          renderHud(false, false, 1.0, false, "");
+          consecutiveErrors += 1;
+          // Never flicker/hide on a single slow tick — only hide after 6 consecutive failures (~2s offline)!
+          if (consecutiveErrors >= 6) {
+            restoreNormalSpeed(video);
+            releaseFreeze(video);
+            renderHud(false, false, 1.0, false, "");
+          }
           return;
         }
+        consecutiveErrors = 0;
 
         const data = resp.data;
         latestState = {
@@ -900,10 +947,35 @@
       if (!urgent && !urlChanged) {
         inFlight = false;
       }
-      restoreNormalSpeed(video);
-      releaseFreeze(video);
-      renderHud(false, false, 1.0, false, "");
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 6) {
+        restoreNormalSpeed(video);
+        releaseFreeze(video);
+        renderHud(false, false, 1.0, false, "");
+      }
     }
+  }
+
+  function ensureHudShownNow() {
+    if (!isYouTubeVideoPage()) {
+      return;
+    }
+    const video = findMainVideo();
+    if (!video) {
+      return;
+    }
+    lastHudSignature = "";
+    lastCcSignature = "";
+    inFlight = false;
+    consecutiveErrors = 0;
+    renderHud(
+      true,
+      wasControlledByTraductor || latestState.session_state === "active",
+      video.playbackRate,
+      Boolean(video.paused),
+      ""
+    );
+    sendSync("tick", true);
   }
 
   function onVisibilityChange() {
@@ -915,10 +987,33 @@
         sendSync("pause", true);
       }
     } else if (document.visibilityState === "visible") {
-      sendSync("tick", true);
+      ensureHudShownNow();
     }
   }
   document.addEventListener("visibilitychange", onVisibilityChange);
+
+  function onWindowFocus() {
+    ensureHudShownNow();
+  }
+  window.addEventListener("focus", onWindowFocus);
+
+  function onYtNavigateFinish() {
+    boundVideo = null;
+    ensureHudShownNow();
+  }
+  window.addEventListener("yt-navigate-finish", onYtNavigateFinish);
+
+  function onRuntimeMessage(msg, _sender, sendResponse) {
+    if (msg && msg.type === "traductor_tab_activated") {
+      ensureHudShownNow();
+      sendResponse({ ok: true });
+      return false;
+    }
+    return false;
+  }
+  if (chrome && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  }
 
   const timerId = setInterval(() => sendSync("tick", false), 180);
   window.__traductorBridgeCleanup = () => {
@@ -926,6 +1021,11 @@
     window.removeEventListener("message", onPageMessage);
     document.removeEventListener("click", onDocClick);
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("focus", onWindowFocus);
+    window.removeEventListener("yt-navigate-finish", onYtNavigateFinish);
+    if (chrome && chrome.runtime && chrome.runtime.onMessage) {
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    }
   };
   sendSync("tick", true);
 })();
