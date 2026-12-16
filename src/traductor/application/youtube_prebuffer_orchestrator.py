@@ -350,7 +350,7 @@ class YoutubePreBufferOrchestrator:
             browser_cues = self._speed_bridge.request_browser_captions(
                 vid,
                 lang=source_lang,
-                timeout_sec=2.6,
+                timeout_sec=3.8,
             )
             if browser_cues:
                 return browser_cues
@@ -417,6 +417,7 @@ class YoutubePreBufferOrchestrator:
         direction: str = "en_to_es",
         auto_gender_match: bool = False,
         voice_gender: str = "Male",
+        suppress_start_error_callback: bool = False,
     ) -> None:
         with self._lock:
             if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
@@ -607,11 +608,13 @@ class YoutubePreBufferOrchestrator:
                 self._speed_bridge.set_transport_listener(None)
                 self._speed_bridge.reset_rate()
             if paused_at_startup:
-                self._resume_video()
+                self._resume_video_reliably()
             self._route_guard.restore_previous_output()
             with self._lock:
-                self._set_status(SessionStatus.ERROR)
-            if self._on_error:
+                self._status = SessionStatus.IDLE if suppress_start_error_callback else SessionStatus.ERROR
+                if not suppress_start_error_callback and self._on_status:
+                    self._on_status(SessionStatus.ERROR)
+            if self._on_error and not suppress_start_error_callback:
                 self._on_error(str(exc))
             raise
 
@@ -1011,8 +1014,8 @@ class YoutubePreBufferOrchestrator:
             return True
         except Exception as exc:
             self._failed_video_until[new_vid] = time.monotonic() + 15.0
-            if self._on_error and not self._stop_event.is_set():
-                self._on_error(f"Could not switch to new video: {exc}")
+            if self._on_info and not self._stop_event.is_set():
+                self._on_info(f"New video captions unavailable ({exc}) — resuming video.")
             return False
         finally:
             with self._buffer_cond:

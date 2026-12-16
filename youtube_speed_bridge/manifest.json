@@ -36,10 +36,21 @@
         "https://m.youtube.com/*"
       ],
       "js": [
+        "caption_sniffer.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*"
+      ],
+      "js": [
         "content.js"
       ],
       "run_at": "document_idle"
     }
   ],
-  "version_name": "2026.1215.2336"
+  "version_name": "2026.1215.2350"
 }

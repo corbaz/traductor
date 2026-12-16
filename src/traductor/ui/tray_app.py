@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 import subprocess
@@ -54,6 +55,49 @@ from traductor.domain.models import (
 from traductor.ui.control_panel import ControlPanelWindow
 from traductor.ui.floating_subtitles import FloatingSubtitleOverlay
 from traductor.ui.icons import build_app_icon, build_tray_icon
+
+
+def _is_youtube_caption_unavailable_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "429",
+            "too many requests",
+            "ipblocked",
+            "requestblocked",
+            "subtitles",
+            "captions",
+            "no youtube url",
+            "no readable subtitle",
+            "could not locate youtube",
+        )
+    )
+
+
+def run_with_youtube_caption_fallback(
+    start_youtube: Callable[[], None],
+    stop_youtube: Callable[[], None],
+    start_live_whisper: Callable[[], None],
+    on_info: Callable[[str], None] | None = None,
+) -> bool:
+    """Start YouTube Pre-Buffer mode; if YouTube captions are blocked/missing, switch seamlessly to offline Whisper."""
+    try:
+        start_youtube()
+        return False
+    except Exception as exc:
+        if not _is_youtube_caption_unavailable_error(exc):
+            raise
+        try:
+            stop_youtube()
+        except Exception:
+            pass
+        if on_info is not None:
+            on_info(
+                "YouTube captions unavailable/rate-limited — running 100% offline Live Audio Mode (Whisper)..."
+            )
+        start_live_whisper()
+        return True
 
 
 class _UiBridge(QObject):
@@ -404,34 +448,43 @@ class TraductorTrayApp:
         direction = self._config.direction
 
         def _launch_worker() -> None:
+            def _start_live_whisper() -> None:
+                self._window_status_message("Loading 100% local AI models (offline Whisper)...")
+                self._model_manager.ensure_all_loaded(
+                    whisper_model=self._config.whisper_model,
+                    translation_model=self._config.translation_model,
+                    spanish_voice=self._active_voice_id(),
+                    on_progress=self._bridge.info_message.emit,
+                )
+                self._orchestrator.start(
+                    headset=headset,
+                    sink=sink,
+                    base_length_scale=effective_scale,
+                    music_mode=False,
+                    auto_pause_media=self._config.auto_pause_media,
+                    direction=direction,
+                    auto_gender_match=False,
+                )
+
             try:
                 if yt_mode:
-                    self._yt_orchestrator.start(
-                        youtube_url=yt_url,
-                        headset=headset,
-                        sink=sink,
-                        base_length_scale=effective_scale,
-                        direction=direction,
-                        auto_gender_match=False,
-                        voice_gender=voice_profile.gender,
+                    run_with_youtube_caption_fallback(
+                        start_youtube=lambda: self._yt_orchestrator.start(
+                            youtube_url=yt_url,
+                            headset=headset,
+                            sink=sink,
+                            base_length_scale=effective_scale,
+                            direction=direction,
+                            auto_gender_match=False,
+                            voice_gender=voice_profile.gender,
+                            suppress_start_error_callback=True,
+                        ),
+                        stop_youtube=self._yt_orchestrator.stop,
+                        start_live_whisper=_start_live_whisper,
+                        on_info=self._bridge.info_message.emit,
                     )
                 else:
-                    self._window_status_message("Loading 100% local AI models...")
-                    self._model_manager.ensure_all_loaded(
-                        whisper_model=self._config.whisper_model,
-                        translation_model=self._config.translation_model,
-                        spanish_voice=self._active_voice_id(),
-                        on_progress=self._bridge.info_message.emit,
-                    )
-                    self._orchestrator.start(
-                        headset=headset,
-                        sink=sink,
-                        base_length_scale=effective_scale,
-                        music_mode=False,
-                        auto_pause_media=self._config.auto_pause_media,
-                        direction=direction,
-                        auto_gender_match=False,
-                    )
+                    _start_live_whisper()
             except Exception as exc:
                 self._bridge.error_message.emit(str(exc))
                 self._bridge.status_changed.emit(SessionStatus.ERROR)

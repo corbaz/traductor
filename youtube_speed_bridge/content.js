@@ -17,6 +17,30 @@
   let optimisticBusyUntil = 0;
   let optimisticBusyText = "";
   let lastHudSignature = "";
+  let lastTriggeredCaptionKey = "";
+  let lastTriggeredCaptionAt = 0;
+
+  // Forward passively captured pot-signed YouTube captions from caption_sniffer.js -> background -> Traductor
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data || event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
+      return;
+    }
+    const { videoId, lang, cues } = event.data;
+    if (!videoId || !Array.isArray(cues) || cues.length === 0) {
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "traductor_yt_captions",
+          payload: { video_id: String(videoId), lang: String(lang || "en"), cues }
+        },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    } catch (_err) {}
+  });
 
   function ensureHudStyles() {
     if (document.getElementById(STYLE_ID)) {
@@ -273,6 +297,22 @@
         }
 
         const data = resp.data;
+        if (data.need_captions && data.need_captions.video_id) {
+          const capKey = `${data.need_captions.video_id}:${data.need_captions.lang || "en"}`;
+          const nowMs = Date.now();
+          if (capKey !== lastTriggeredCaptionKey || nowMs - lastTriggeredCaptionAt > 1600) {
+            lastTriggeredCaptionKey = capKey;
+            lastTriggeredCaptionAt = nowMs;
+            window.postMessage(
+              {
+                type: "TRADUCTOR_TRIGGER_CAPTIONS",
+                videoId: String(data.need_captions.video_id),
+                lang: String(data.need_captions.lang || "en")
+              },
+              "*"
+            );
+          }
+        }
         if (!data.busy_message && optimisticBusyUntil > 0 && Date.now() > optimisticBusyUntil - 2900) {
           optimisticBusyUntil = 0;
         }
