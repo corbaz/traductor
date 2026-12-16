@@ -258,3 +258,139 @@ def test_the_pause_after_the_last_known_sentence_is_not_borrowed_while_more_of_t
     finally:
         transcriber.rest_of_video.set()
         orch.stop()
+
+
+class _RealTimePlayback:
+    """Plays in real time and stops as soon as the orchestrator asks, like the audio device does."""
+
+    def __init__(self) -> None:
+        self.plays: list[tuple[float, float]] = []  # (length, played)
+
+    def play_pcm(self, output_device_id: str, samples: np.ndarray, sample_rate: int, should_abort=None) -> float:
+        del output_device_id
+        length = samples.shape[0] / float(sample_rate)
+        started = time.monotonic()
+        while time.monotonic() - started < length:
+            if should_abort is not None and should_abort():
+                break
+            time.sleep(0.01)
+        played = time.monotonic() - started
+        self.plays.append((length, played))
+        return played
+
+    def stop(self) -> None:
+        return None
+
+
+class _VideoAtSpeed:
+    """A video the viewer watches at their own speed (no browser bridge: the app is not told it)."""
+
+    def __init__(self, speed: float) -> None:
+        self._speed = speed
+        self._playing = False
+        self._pos = 0.0
+        self._wall = time.monotonic()
+        self._lock = threading.Lock()
+
+    def _advance(self) -> None:
+        now = time.monotonic()
+        if self._playing:
+            self._pos += (now - self._wall) * self._speed
+        self._wall = now
+
+    def pause_media(self) -> bool:
+        with self._lock:
+            self._advance()
+            self._playing = False
+        return True
+
+    def resume_media(self) -> bool:
+        with self._lock:
+            self._advance()
+            self._playing = True
+        return True
+
+    def get_media_clock(self, include_url: bool = False) -> MediaClockSnapshot:
+        del include_url
+        with self._lock:
+            self._advance()
+            return MediaClockSnapshot("chrome", "Talk", "Channel", self._pos, 300.0, self._playing, VIDEO_URL)
+
+
+def test_speech_is_not_cut_short_when_the_viewer_watches_at_four_times_the_speed(tmp_path: Path) -> None:
+    # Found by the independent verifier: the video moving at 4x was taken for a jump, so every
+    # sentence was cut after about a second and started again.
+    sentences = [_sentence(i * 10.0, i * 10.0 + 6.0, 40, f"fast{i}") for i in range(3)]
+    playback = _RealTimePlayback()
+    tts = _RecordingTts()
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=playback,
+        media_transport=_VideoAtSpeed(4.0),
+        transcript_fetcher=_CaptionFetcher([]),
+        mt_provider=_SameLengthMt,
+        tts_provider=lambda: tts,
+        audio_transcriber=_SentenceTranscriber(sentences, tmp_path / "fake.m4a"),
+        asr_provider=lambda: object(),  # type: ignore[arg-type,return-value]
+        initial_buffer_seconds=60.0,
+        lookahead_buffer_seconds=60.0,
+    )
+    orch.start(
+        youtube_url=VIDEO_URL,
+        headset=HeadsetProfile("h1", "G432", "out", "Out", "m", "Mic"),
+        sink=CaptureSink("sink", "CABLE", "in", "In", "virtual_cable"),
+        base_length_scale=1.0,
+    )
+    try:
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline and len(playback.plays) < 2:
+            time.sleep(0.05)
+    finally:
+        orch.stop()
+
+    assert len(playback.plays) >= 2
+    cut_short = [(round(length, 2), round(played, 2)) for length, played in playback.plays[:2] if played < length - 0.15]
+    assert cut_short == []
+
+
+def test_a_voice_change_while_a_sentence_is_prepared_leaves_nothing_of_the_old_voice_behind(
+    tmp_path: Path,
+) -> None:
+    # Found by the independent verifier: the sentence being prepared when the voice changed wrote
+    # the old voice's pace and its end time into the state the new voice starts from.
+    from traductor.adapters.youtube.transcript_fetcher import SubtitleSegment
+    from traductor.application.dub_timeline import SourceSpeechRate
+
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=_Playback(),
+        media_transport=_PausedVideo(),
+        transcript_fetcher=_CaptionFetcher([]),
+        mt_provider=_SameLengthMt,
+        tts_provider=lambda: None,  # type: ignore[arg-type,return-value]
+    )
+
+    class _SlowOldVoice:
+        changed = False
+
+        def synthesize_spanish(self, text: str, length_scale: float = 1.0) -> tuple[np.ndarray, int]:
+            # The voice change lands while this sentence is being spoken by the old voice.
+            if not self.changed:
+                self.changed = True
+                with orch._buffer_cond:
+                    orch._voice_generation += 1
+                    orch._forget_voice_pace()
+            return np.zeros(int(len(text) * 0.12 * length_scale * SAMPLE_RATE), dtype=np.float32), SAMPLE_RATE
+
+    segments = [
+        SubtitleSegment(i, i * 3.0, i * 3.0 + 2.5, f"This is a rather ordinary sentence number {i}.")
+        for i in range(4)
+    ]
+
+    orch._build_chunk(segments, 0, _SameLengthMt(), _SlowOldVoice(), 1.0, 0)
+
+    fresh = SourceSpeechRate().seconds_per_char
+    assert orch._target_speech.seconds_per_char == fresh
+    assert orch._source_speech.seconds_per_char == fresh
+    assert orch._pace_key is None
+    assert orch._pace_free_sec is None

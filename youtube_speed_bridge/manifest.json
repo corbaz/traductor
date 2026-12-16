@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Traductor — YouTube Natural Speed Bridge",
   "version": "1.2.0",
-  "description": "100% local 127.0.0.1 bridge coordinating YouTube playback speed (~88%-100%) with natural Spanish speech and live on-video HUD.",
+  "description": "100% local 127.0.0.1 bridge that keeps the Traductor dub on the YouTube video's clock, with on-video controls. It never changes your playback speed.",
   "permissions": [
     "scripting",
     "tabs"
@@ -52,5 +52,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "2026.1216.1517"
+  "version_name": "2026.1216.1530"
 }

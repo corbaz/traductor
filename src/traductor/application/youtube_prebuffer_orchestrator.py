@@ -53,6 +53,8 @@ from traductor.domain.ports import (
 _STALE_SENTENCE_SEC = 4.0
 # How long a chunk that is not ready yet is waited for before the video is paused.
 _CHUNK_GRACE_SEC = 0.35
+# The fastest a browser plays a video. Used when the viewer's speed is not known (no browser bridge).
+_MAX_VIDEO_SPEED = 4.0
 # How far ahead of a sentence its pace is planned.
 _PACE_LOOKAHEAD_SEC = 30.0
 # A sentence is spoken a second time only when its real length moves its tempo by more than this.
@@ -955,7 +957,10 @@ class YoutubePreBufferOrchestrator:
             self._translated_texts[cache_key] = spanish
         t1 = time.perf_counter()
 
-        plan, free_sec = self._plan_sentence(segments, seg_idx, spanish, video_gen)
+        # The voice this sentence is prepared for: if it changes meanwhile, nothing learned from
+        # this sentence may reach the state the new voice starts from.
+        voice_gen = self._voice_generation
+        plan, free_sec = self._plan_sentence(segments, seg_idx, spanish, video_gen, voice_gen)
         pcm, rate = tts.synthesize_spanish(spanish, length_scale=base_length_scale / plan.tempo)
         synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
         # The plan was made from estimated lengths. Now that this sentence's real length is known
@@ -963,10 +968,11 @@ class YoutubePreBufferOrchestrator:
         # tempo audibly.
         natural_sec = synth_dur * plan.tempo
         with self._pace_lock:
-            self._target_speech.observe(spanish, natural_sec)
-            self._source_speech.observe(seg.english_text, natural_sec)
+            if voice_gen == self._voice_generation:
+                self._target_speech.observe(spanish, natural_sec)
+                self._source_speech.observe(seg.english_text, natural_sec)
         actual, _ = self._plan_sentence(
-            segments, seg_idx, spanish, video_gen, natural_sec=natural_sec
+            segments, seg_idx, spanish, video_gen, voice_gen, natural_sec=natural_sec
         )
         if rate > 0 and abs(actual.tempo - plan.tempo) > _RESPEAK_TEMPO_DELTA:
             plan = actual
@@ -974,7 +980,7 @@ class YoutubePreBufferOrchestrator:
             synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
         else:
             plan = TempoPlan(actual.shared, plan.tempo)
-        self._note_placed(seg, seg_idx, video_gen, plan, free_sec, synth_dur)
+        self._note_placed(seg, seg_idx, video_gen, voice_gen, plan, free_sec, synth_dur)
         t2 = time.perf_counter()
 
         return BufferedDubChunk(
@@ -994,12 +1000,20 @@ class YoutubePreBufferOrchestrator:
             return max(0.25, min(4.0, float(self._speed_bridge.last_reported_rate)))
         return 1.0
 
+    def _fastest_video_speed(self) -> float:
+        """How fast the video can be moving: the viewer's speed with some slack when the browser
+        reports it, otherwise the fastest a browser plays."""
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            return max(1.0, self._playback_rate()) * 1.25
+        return _MAX_VIDEO_SPEED
+
     def _plan_sentence(
         self,
         segments: list[SubtitleSegment],
         seg_idx: int,
         target_text: str,
         video_gen: int,
+        voice_gen: int,
         natural_sec: float | None = None,
     ) -> tuple[TempoPlan, float | None]:
         """The pace for one sentence, from the sentences after it; and where the one before it ends.
@@ -1011,7 +1025,7 @@ class YoutubePreBufferOrchestrator:
         with self._pace_lock:
             key = self._pace_key
             same_video = key is not None and key[0] == video_gen
-            follows = key == (video_gen, self._voice_generation, seg_idx - 1)
+            follows = key == (video_gen, voice_gen, seg_idx - 1)
             free_sec = self._pace_free_sec if follows else None
             previous = self._pace_shared if same_video else None
             own_natural = (
@@ -1055,6 +1069,7 @@ class YoutubePreBufferOrchestrator:
         seg: SubtitleSegment,
         seg_idx: int,
         video_gen: int,
+        voice_gen: int,
         plan: TempoPlan,
         free_sec: float | None,
         synth_dur: float,
@@ -1063,10 +1078,13 @@ class YoutubePreBufferOrchestrator:
         start = seg.start_sec
         if free_sec is not None:
             start = max(start, free_sec + TIMELINE.min_gap_sec)
+        end_sec = start + synth_dur * self._playback_rate()
         with self._pace_lock:
-            self._pace_free_sec = start + synth_dur * self._playback_rate()
+            if voice_gen != self._voice_generation or video_gen != self._video_generation:
+                return  # prepared for a voice or a video that is no longer the current one
+            self._pace_free_sec = end_sec
             self._pace_shared = plan.shared
-            self._pace_key = (video_gen, self._voice_generation, seg_idx)
+            self._pace_key = (video_gen, voice_gen, seg_idx)
 
     def _lookahead_producer_loop(
         self,
@@ -1582,6 +1600,7 @@ class YoutubePreBufferOrchestrator:
                 play_probe_wall = time.monotonic()
                 play_started_wall = play_probe_wall
                 play_start_sec = video_now
+                fastest_video_speed = self._fastest_video_speed()
 
                 def _should_abort_cue() -> bool:
                     nonlocal play_probe_wall
@@ -1597,8 +1616,10 @@ class YoutubePreBufferOrchestrator:
                                 self._playback_abort_event.set()
                                 return True
                             # The video moves with the audio; a position it could not have
-                            # reached by playing (up to 2.5x) is a jump.
-                            reachable = play_start_sec + (now - play_started_wall) * 2.5 + 1.5
+                            # reached by playing at the viewer's speed is a jump.
+                            reachable = (
+                                play_start_sec + (now - play_started_wall) * fastest_video_speed + 1.5
+                            )
                             if clk.position_sec < play_start_sec - 0.8 or clk.position_sec > reachable:
                                 self._transport_abort_reason = "seek"
                                 self._playback_abort_event.set()
@@ -1670,6 +1691,8 @@ class YoutubePreBufferOrchestrator:
                 self._buffer_cond.wait(timeout=0.05)
             if seg_idx in self._buffered:
                 return self._buffered[seg_idx]
+        if self._stop_event.is_set():
+            return None
 
         rebuffer_paused = self._pause_video()
         if self._on_info:
