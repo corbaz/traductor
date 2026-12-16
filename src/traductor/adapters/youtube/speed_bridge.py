@@ -23,6 +23,7 @@ from traductor.domain.models import MediaClockSnapshot
 
 DEFAULT_BRIDGE_PORT = 18765
 _CONNECTION_TTL_SEC = 2.8
+_UNSET = object()
 
 
 class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
@@ -71,13 +72,19 @@ class YoutubeSpeedBridgeServer:
         self._on_shutdown_requested = on_shutdown_requested
         self._transport_listener: Callable[[bool, float, str], None] | None = None
         self._gender_switch_listener: Callable[[str], None] | None = None
+        self._hud_command_listener: Callable[[str, str], None] | None = None
 
         self._lock = threading.Lock()
         self._caption_cond = threading.Condition(self._lock)
         self._target_rate = 1.0
         self._controlling = False
+        self._direction = "en_to_es"
+        self._voice_id = "es_ES-davefx-medium"
+        self._voice_name = "David"
         self._voice_gender = "Male"
+        self._voices: list[dict[str, str]] = []
         self._busy_message = ""
+        self._hold_paused_at: float | None = None
         self._pending_action = "none"
         self._pending_seek_sec: float | None = None
 
@@ -122,6 +129,11 @@ class YoutubeSpeedBridgeServer:
     def last_reported_rate(self) -> float:
         with self._lock:
             return self._last_reported_rate
+
+    @property
+    def hold_paused_at(self) -> float | None:
+        with self._lock:
+            return self._hold_paused_at
 
     @property
     def setup_url(self) -> str:
@@ -254,6 +266,7 @@ class YoutubeSpeedBridgeServer:
             self._target_rate = 1.0
             self._controlling = False
             self._busy_message = ""
+            self._hold_paused_at = None
             self._pending_action = "none"
             self._pending_seek_sec = None
 
@@ -267,6 +280,42 @@ class YoutubeSpeedBridgeServer:
                 self._voice_gender = "Female" if str(gender).lower().startswith("f") else "Male"
             if busy_message is not None:
                 self._busy_message = str(busy_message)
+
+    def set_hud_state(
+        self,
+        direction: str | None = None,
+        voice_id: str | None = None,
+        voice_name: str | None = None,
+        gender: str | None = None,
+        voices: list[dict[str, str]] | None = None,
+        busy_message: str | None = None,
+        hold_paused_at: float | None | object = _UNSET,
+    ) -> None:
+        with self._lock:
+            if direction is not None:
+                self._direction = "es_to_en" if direction == "es_to_en" else "en_to_es"
+            if voice_id is not None:
+                self._voice_id = str(voice_id)
+            if voice_name is not None:
+                self._voice_name = str(voice_name)
+            if gender is not None:
+                self._voice_gender = "Female" if str(gender).lower().startswith("f") else "Male"
+            if voices is not None:
+                self._voices = [dict(v) for v in voices]
+            if busy_message is not None:
+                self._busy_message = str(busy_message)
+            if hold_paused_at is not _UNSET:
+                self._hold_paused_at = (
+                    None if hold_paused_at is None else max(0.0, float(hold_paused_at))  # type: ignore[arg-type]
+                )
+
+    def set_hud_command_listener(
+        self,
+        listener: Callable[[str, str], None] | None,
+    ) -> None:
+        """Register callback invoked on YouTube HUD actions (direction_switch, voice_select, restart_video)."""
+        with self._lock:
+            self._hud_command_listener = listener
 
     def set_gender_switch_listener(
         self,
@@ -392,12 +441,22 @@ class YoutubeSpeedBridgeServer:
         now = time.monotonic()
         listener: Callable[[bool, float, str], None] | None = None
         gender_listener: Callable[[str], None] | None = None
+        hud_listener: Callable[[str, str], None] | None = None
         requested_gender: str | None = None
+        hud_commands: list[tuple[str, str]] = []
         should_notify = False
         event_name = str(data.get("event") or "tick").strip().lower()
         raw_gender_req = str(data.get("gender_switch") or "").strip()
         if raw_gender_req:
             requested_gender = "Female" if raw_gender_req.lower().startswith("f") else "Male"
+        raw_dir_req = str(data.get("direction_switch") or "").strip()
+        if raw_dir_req in ("en_to_es", "es_to_en"):
+            hud_commands.append(("direction_switch", raw_dir_req))
+        raw_voice_req = str(data.get("voice_select") or "").strip()
+        if raw_voice_req:
+            hud_commands.append(("voice_select", raw_voice_req))
+        if event_name == "restart_video":
+            hud_commands.append(("restart_video", ""))
 
         raw_tab_id = data.get("tab_id")
         try:
@@ -408,7 +467,8 @@ class YoutubeSpeedBridgeServer:
         tab_active = bool(data.get("tab_active", visible))
         new_paused = bool(data.get("paused", False))
         is_foreground = visible or tab_active
-        if requested_gender is not None or (
+        has_explicit_hud_click = requested_gender is not None or bool(hud_commands)
+        if has_explicit_hud_click or (
             is_foreground and event_name in ("play", "seeking", "seeked", "video_changed")
         ):
             incoming_priority = 4
@@ -435,8 +495,13 @@ class YoutubeSpeedBridgeServer:
                     "app_version": APP_VERSION,
                     "target_rate": 1.0,
                     "controlling": False,
+                    "direction": self._direction,
+                    "voice_id": self._voice_id,
+                    "voice_name": self._voice_name,
                     "voice_gender": self._voice_gender,
+                    "voices": list(self._voices),
                     "busy_message": "",
+                    "hold_paused_at": None,
                     "action": "none",
                     "seek_to": None,
                     "need_captions": None,
@@ -449,6 +514,8 @@ class YoutubeSpeedBridgeServer:
 
             if requested_gender is not None:
                 gender_listener = self._gender_switch_listener
+            if hud_commands:
+                hud_listener = self._hud_command_listener
             prev_paused = self._last_paused
             prev_pos = self._last_pos_sec
             prev_wall = self._last_tick_wall
@@ -507,8 +574,13 @@ class YoutubeSpeedBridgeServer:
                 "app_version": APP_VERSION,
                 "target_rate": self._target_rate,
                 "controlling": self._controlling,
+                "direction": self._direction,
+                "voice_id": self._voice_id,
+                "voice_name": self._voice_name,
                 "voice_gender": self._voice_gender,
+                "voices": list(self._voices),
                 "busy_message": self._busy_message,
+                "hold_paused_at": self._hold_paused_at,
                 "action": action,
                 "seek_to": seek_to,
                 "need_captions": need_cap,
@@ -519,6 +591,13 @@ class YoutubeSpeedBridgeServer:
                 gender_listener(requested_gender)
             except Exception:
                 pass
+
+        if hud_commands and hud_listener is not None:
+            for cmd_kind, cmd_val in hud_commands:
+                try:
+                    hud_listener(cmd_kind, cmd_val)
+                except Exception:
+                    pass
 
         if should_notify and listener is not None:
             try:

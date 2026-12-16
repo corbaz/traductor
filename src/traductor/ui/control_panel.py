@@ -322,6 +322,10 @@ class ControlPanelWindow(QWidget):
         doc_hdr_row.addWidget(self.run_doctor_btn)
         doc_layout.addLayout(doc_hdr_row)
 
+        self.doctor_summary_label = QLabel("Click 'Run Check' to inspect audio, browser bridge, and local AI.")
+        self.doctor_summary_label.setObjectName("DetailLabel")
+        doc_layout.addWidget(self.doctor_summary_label)
+
         # Row 1: Headset
         r1 = QHBoxLayout()
         self.doctor_headset_status = QLabel("• Headset: Checking...")
@@ -438,7 +442,9 @@ class ControlPanelWindow(QWidget):
         ai_row.addWidget(self.translator_combo, 2)
         adv_layout.addLayout(ai_row)
 
-        self.auto_pause_checkbox = QCheckBox("Auto-Pause Video (Live Audio Mode without YouTube captions)")
+        self.auto_pause_checkbox = QCheckBox(
+            "Auto-Pause Video (Live Audio Mode when YouTube captions are off)"
+        )
         self.auto_pause_checkbox.setObjectName("ModeSwitch")
         self.auto_pause_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
         self.auto_pause_checkbox.toggled.connect(self._emit_selection_changed)
@@ -868,6 +874,7 @@ class ControlPanelWindow(QWidget):
         bridge_msg: str,
         models_ok: bool,
         models_msg: str,
+        checked_at: str | None = None,
     ) -> None:
         items = [
             (self.doctor_headset_status, headset_ok, f"Headset: {headset_msg}"),
@@ -875,12 +882,27 @@ class ControlPanelWindow(QWidget):
             (self.doctor_bridge_status, bridge_ok, f"Browser Extension: {bridge_msg}"),
             (self.doctor_models_status, models_ok, f"Offline AI & Voices: {models_msg}"),
         ]
+        warn_count = 0
         for lbl, ok, text in items:
+            if not ok:
+                warn_count += 1
             prefix = "✓" if ok else "!"
             lbl.setText(f"{prefix}  {text}")
             lbl.setObjectName("DoctorOk" if ok else "DoctorWarn")
             lbl.style().unpolish(lbl)
             lbl.style().polish(lbl)
+
+        ts_suffix = f" (checked at {checked_at})" if checked_at else ""
+        if warn_count == 0:
+            self.doctor_summary_label.setText(f"✓ All systems ready{ts_suffix}")
+            self.doctor_summary_label.setObjectName("DoctorOk")
+        else:
+            self.doctor_summary_label.setText(
+                f"! {warn_count} item(s) need attention{ts_suffix}"
+            )
+            self.doctor_summary_label.setObjectName("DoctorWarn")
+        self.doctor_summary_label.style().unpolish(self.doctor_summary_label)
+        self.doctor_summary_label.style().polish(self.doctor_summary_label)
 
     def set_speed_bridge_status(
         self,
@@ -989,7 +1011,7 @@ class ControlPanelWindow(QWidget):
         self.youtube_url_input.setEnabled(controls_enabled)
         self.paste_yt_btn.setEnabled(controls_enabled)
         self.setup_bridge_btn.setEnabled(True)
-        self.auto_pause_checkbox.setEnabled(status != SessionStatus.PREPARING and not yt_on)
+        self.auto_pause_checkbox.setEnabled(status != SessionStatus.PREPARING)
         self.floating_subtitles_checkbox.setEnabled(True)
 
         if status == SessionStatus.ACTIVE:

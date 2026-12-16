@@ -1,16 +1,14 @@
 // Runs in YouTube's MAIN world at document_start.
 // Passively captures YouTube's OWN pot-signed /api/timedtext responses (zero extra requests,
-// immune to HTTP 429 / IpBlocked) and can gently ask movie_player to load captions if CC is off.
+// immune to HTTP 429 / IpBlocked) and NEVER disables the user's visible YouTube CC subtitles.
 
 (() => {
-  if (window.__traductorCaptionSnifferV1) {
+  if (window.__traductorCaptionSnifferV2) {
     return;
   }
-  window.__traductorCaptionSnifferV1 = true;
+  window.__traductorCaptionSnifferV2 = true;
 
   const captionCache = new Map();
-  let restoreHiddenCcTimer = null;
-  let temporarilyEnabledCc = false;
 
   function normLang(raw) {
     const s = String(raw || "").toLowerCase();
@@ -144,21 +142,6 @@
         },
         "*"
       );
-
-      // If we silently toggled CC on just to trigger YouTube's pot-signed caption load, turn CC back off
-      if (temporarilyEnabledCc) {
-        temporarilyEnabledCc = false;
-        if (restoreHiddenCcTimer) {
-          clearTimeout(restoreHiddenCcTimer);
-          restoreHiddenCcTimer = null;
-        }
-        try {
-          const player = document.getElementById("movie_player");
-          if (player && typeof player.setOption === "function") {
-            player.setOption("captions", "track", {});
-          }
-        } catch (_e) {}
-      }
     } catch (_e) {}
   }
 
@@ -206,7 +189,7 @@
     return origSend.apply(this, args);
   };
 
-  // 3. Respond to on-demand caption triggers from content.js using YouTube's OWN player
+  // 3. Respond to on-demand caption triggers without EVER turning off the user's YouTube CC!
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.type !== "TRADUCTOR_TRIGGER_CAPTIONS") {
       return;
@@ -217,7 +200,6 @@
       return;
     }
 
-    // Already captured passively? Replay instantaneously with zero network traffic!
     const cached = captionCache.get(`${targetVid}:${targetLang}`);
     if (cached && cached.length > 0) {
       window.postMessage(
@@ -232,7 +214,6 @@
       return;
     }
 
-    // Otherwise ask YouTube's native player to load the track (so YouTube supplies its valid pot token!)
     try {
       const player = document.getElementById("movie_player");
       if (!player) {
@@ -241,11 +222,6 @@
       if (typeof player.loadModule === "function") {
         player.loadModule("captions");
       }
-      const hadActiveTrack = Boolean(
-        typeof player.getOption === "function" &&
-          player.getOption("captions", "track") &&
-          player.getOption("captions", "track").languageCode
-      );
       const tracklist =
         typeof player.getOption === "function" ? player.getOption("captions", "tracklist") : null;
       if (Array.isArray(tracklist) && tracklist.length > 0 && typeof player.setOption === "function") {
@@ -254,22 +230,8 @@
           tracklist.find((t) => normLang(t.languageCode) === targetLang) ||
           tracklist[0];
         if (match) {
-          if (!hadActiveTrack) {
-            temporarilyEnabledCc = true;
-            if (restoreHiddenCcTimer) clearTimeout(restoreHiddenCcTimer);
-            restoreHiddenCcTimer = setTimeout(() => {
-              temporarilyEnabledCc = false;
-            }, 3500);
-          }
-          // Toggle track so YouTube player fires its native pot-signed /api/timedtext fetch
-          if (hadActiveTrack) {
-            player.setOption("captions", "track", {});
-          }
-          setTimeout(() => {
-            try {
-              player.setOption("captions", "track", match);
-            } catch (_e) {}
-          }, 40);
+          // Select matching track without ever clearing/hiding the user's real YouTube CC!
+          player.setOption("captions", "track", match);
         }
       }
     } catch (_e) {}

@@ -382,6 +382,23 @@ class YoutubePreBufferOrchestrator:
     def set_auto_gender_match(self, enabled: bool) -> None:
         self._auto_gender_match = bool(enabled)
 
+    def restart_from_zero(self) -> None:
+        """Rewind active YouTube video cleanly back to 0:00 and restart synced audio from segment 0."""
+        if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
+            return
+        with self._buffer_cond:
+            self._target_seg_idx = 0
+            self._current_video_sec = 0.0
+            self._transport_abort_reason = "seek"
+            self._playback_abort_event.set()
+            self._buffer_cond.notify_all()
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
+            self._speed_bridge.queue_seek(0.0)
+            self._speed_bridge.queue_action("play")
+        if self._on_info:
+            self._on_info("Restarting synced video from 0:00...")
+
     def switch_voice_live(
         self,
         new_base_length_scale: float | None = None,
@@ -429,9 +446,11 @@ class YoutubePreBufferOrchestrator:
         self._active_sink = sink
         self._active_base_scale = float(base_length_scale)
         if self._speed_bridge is not None:
-            self._speed_bridge.set_voice_state(
+            self._speed_bridge.set_hud_state(
+                direction=direction,
                 gender=voice_gender,
-                busy_message="Buffering dubbing...",
+                busy_message="Preparing from 0:00...",
+                hold_paused_at=0.0,
             )
         if direction == "es_to_en":
             self._source_lang, self._target_lang = "es", "en"
@@ -452,6 +471,9 @@ class YoutubePreBufferOrchestrator:
                 self._buffered = {}
                 self._translated_texts = {}
                 self._active_video_id = None
+
+            # 0. Mute original video audio IMMEDIATELY on PREPARING so English never leaks!
+            self._route_guard.activate_silent_sink(headset=headset, sink=sink)
 
             # 1. Always prioritize the LIVE ACTIVE YouTube video playing on the machine first!
             clock = self._query_clock(include_url=True)
@@ -481,12 +503,12 @@ class YoutubePreBufferOrchestrator:
             if self._on_detected_source and live_machine_query:
                 self._on_detected_source(live_machine_query)
 
-            # Rewind the active YouTube video straight back to 0:00 and pause while pre-buffering!
+            # Rewind the active YouTube video straight back to 0:00 and HOLD PAUSED while preparing!
             if bridge_connected and self._speed_bridge is not None:
+                self._speed_bridge.set_hud_state(hold_paused_at=0.0)
                 self._speed_bridge.queue_seek_and_pause(0.0)
                 paused_at_startup = True
                 start_pos = 0.0
-                # Wait briefly for browser tab to apply seek_to=0.0 & pause cleanly
                 settle_deadline = time.monotonic() + 0.45
                 while time.monotonic() < settle_deadline:
                     clk_check = self._speed_bridge.get_live_clock()
@@ -506,7 +528,7 @@ class YoutubePreBufferOrchestrator:
                     else (clock.title if clock and clock.title else query)
                 )
                 src_name = "Spanish" if self._source_lang == "es" else "English"
-                self._on_info(f"Paused '{label}' — loading {src_name} captions...")
+                self._on_info(f"Paused at 0:00 — loading {src_name} captions for '{label}'...")
 
             raw_cues = self._fetch_cues_browser_first(
                 query,
@@ -536,16 +558,13 @@ class YoutubePreBufferOrchestrator:
             self._current_video_sec = start_pos
             self._target_seg_idx = first_idx
 
-            # 2. Mute original English to user's ears via Silent Capture Sink
-            self._route_guard.activate_silent_sink(headset=headset, sink=sink)
-
-            # 3. Pre-generate initial 25-second Spanish buffer BEFORE pressing Play!
+            # 2. Fast startup buffer (first 3 sentences ~10-12s) while lookahead builds 45s behind it!
             horizon_end = start_pos + self._initial_buffer_sec
             initial_indices = [
                 seg.index
                 for seg in segments[first_idx:]
                 if seg.start_sec <= horizon_end
-            ]
+            ][:3]
             if not initial_indices and first_idx < len(segments):
                 initial_indices = [segments[first_idx].index]
 
@@ -555,12 +574,12 @@ class YoutubePreBufferOrchestrator:
                     return
                 if self._on_info:
                     self._on_info(
-                        f"Pre-buffering {int(self._initial_buffer_sec)}s audio "
-                        f"({step_n}/{total_init})..."
+                        f"Pre-buffering from 0:00 ({step_n}/{total_init})..."
                     )
                 if self._speed_bridge is not None:
-                    self._speed_bridge.set_voice_state(
-                        busy_message=f"Buffering ({step_n}/{total_init})..."
+                    self._speed_bridge.set_hud_state(
+                        busy_message=f"Buffering ({step_n}/{total_init})...",
+                        hold_paused_at=0.0 if bridge_connected else None,
                     )
                 chunk = self._build_chunk(
                     segments, seg_idx, mt, tts, base_length_scale, start_gen
@@ -569,9 +588,9 @@ class YoutubePreBufferOrchestrator:
                     self._buffered[seg_idx] = chunk
                     self._buffer_cond.notify_all()
 
-            # 4. Register instant Pause/Seek transport hook, clear spinner, and resume YouTube!
+            # 3. Release pause-hold, clear spinner, register transport hook, and start cleanly at 0:00!
             if self._speed_bridge is not None:
-                self._speed_bridge.set_voice_state(busy_message="")
+                self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
                 self._speed_bridge.set_transport_listener(self._on_bridge_transport_event)
 
             if paused_at_startup:
@@ -952,9 +971,12 @@ class YoutubePreBufferOrchestrator:
         if self._on_info:
             self._on_info("New YouTube video detected — rewinding to 0:00 & loading captions...")
         if self._speed_bridge is not None:
-            self._speed_bridge.set_voice_state(busy_message="Loading new video...")
+            self._speed_bridge.set_hud_state(
+                busy_message="Loading new video...",
+                hold_paused_at=0.0,
+            )
 
-        # 2. Pause & rewind the new video cleanly to 0:00 while pre-buffering
+        # 2. Pause & HOLD at 0:00 while pre-buffering the newly selected video
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
             self._speed_bridge.set_target_rate(1.0, controlling=True)
             self._speed_bridge.queue_seek_and_pause(0.0)
@@ -1022,7 +1044,7 @@ class YoutubePreBufferOrchestrator:
                 self._switching = False
                 self._buffer_cond.notify_all()
             if self._speed_bridge is not None:
-                self._speed_bridge.set_voice_state(busy_message="")
+                self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
             if not self._stop_event.is_set():
                 self._resume_video_reliably()
 

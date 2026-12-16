@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -38,6 +39,7 @@ from traductor.application.headset_matcher import (
 )
 from traductor.application.model_manager import (
     LocalModelManager,
+    get_voices_for_language,
     pick_voice_for_gender,
     resolve_voice_profile,
 )
@@ -109,6 +111,7 @@ class _UiBridge(QObject):
     driver_install_done = Signal(bool, str)
     shutdown_requested = Signal()
     speaker_gender_detected = Signal(str)
+    hud_command = Signal(str, str)
 
 
 class TraductorTrayApp:
@@ -127,6 +130,7 @@ class TraductorTrayApp:
         self._bridge.driver_install_done.connect(self._on_driver_install_done_ui)
         self._bridge.shutdown_requested.connect(self.quit_application)
         self._bridge.speaker_gender_detected.connect(self._on_speaker_gender_detected_ui)
+        self._bridge.hud_command.connect(self._on_hud_command_ui)
 
         self._config_store = JsonConfigStore()
         self._catalog = SystemAudioDeviceCatalog()
@@ -170,6 +174,9 @@ class TraductorTrayApp:
         self._speed_bridge.set_gender_switch_listener(
             self._bridge.speaker_gender_detected.emit,
         )
+        self._speed_bridge.set_hud_command_listener(
+            self._bridge.hud_command.emit,
+        )
         self._speed_bridge.start()
         self._yt_orchestrator = YoutubePreBufferOrchestrator(
             route_guard=self._route_guard,
@@ -197,7 +204,7 @@ class TraductorTrayApp:
             on_reset_subtitles=self._center_and_preview_subtitles,
             on_preview_voice=self._preview_selected_voice,
             on_setup_speed_bridge=self._show_speed_bridge_setup,
-            on_run_doctor=self._refresh_doctor_panel,
+            on_run_doctor=self._run_doctor_clicked,
             on_preload_models=self._start_preload_models,
         )
         self._window.setWindowIcon(build_app_icon())
@@ -278,7 +285,41 @@ class TraductorTrayApp:
             return self._config.english_voice
         return self._config.spanish_voice
 
-    def _refresh_doctor_panel(self) -> None:
+    def _sync_hud_bridge_state(self) -> None:
+        active_lang = "en" if self._config.direction == "es_to_en" else "es"
+        active_profile = resolve_voice_profile(self._active_voice_id(), target_lang=active_lang)
+        voices_payload = [
+            {
+                "id": vp.voice_id,
+                "name": vp.persona_name,
+                "gender": vp.gender,
+            }
+            for vp in get_voices_for_language(active_lang)
+        ]
+        self._speed_bridge.set_hud_state(
+            direction=self._config.direction,
+            voice_id=active_profile.voice_id,
+            voice_name=active_profile.persona_name,
+            gender=active_profile.gender,
+            voices=voices_payload,
+        )
+
+    def _run_doctor_clicked(self) -> None:
+        """Triggered explicitly when user clicks 'Run Check' in Config & Doctor."""
+        self._window.run_doctor_btn.setText("Checking...")
+        self._window.run_doctor_btn.setEnabled(False)
+        if self._active_status() in (SessionStatus.IDLE, SessionStatus.ERROR):
+            self.refresh_devices(force_rescan=True)
+        self._refresh_doctor_panel(explicit=True)
+        self._window.run_doctor_btn.setText("✓ Checked")
+
+        def _reset_btn() -> None:
+            self._window.run_doctor_btn.setText("Run Check")
+            self._window.run_doctor_btn.setEnabled(True)
+
+        QTimer.singleShot(1400, _reset_btn)
+
+    def _refresh_doctor_panel(self, explicit: bool = False) -> None:
         headset = self._window.selected_headset()
         sink = self._window.selected_sink()
         models_ok, models_msg = self._model_manager.inspect_cache_health()
@@ -301,6 +342,7 @@ class TraductorTrayApp:
             if bridge_ok
             else "Not connected — click 'Setup Extension'"
         )
+        checked_at = time.strftime("%H:%M:%S")
         self._window.set_doctor_results(
             headset_ok=headset_ok,
             headset_msg=headset_msg,
@@ -310,7 +352,10 @@ class TraductorTrayApp:
             bridge_msg=bridge_msg,
             models_ok=models_ok,
             models_msg=models_msg,
+            checked_at=checked_at,
         )
+        if explicit:
+            self._on_info_ui(f"System Doctor verified at {checked_at}.")
 
     def _start_preload_models(self) -> None:
         if self._active_status() not in (SessionStatus.IDLE, SessionStatus.ERROR):
@@ -566,10 +611,8 @@ class TraductorTrayApp:
         self._yt_prebuffer_action.setChecked(self._config.youtube_prebuffer_mode)
         self._subtitles_action.setChecked(self._config.show_floating_subtitles)
 
-        # Keep YouTube on-video Male/Female pill synced with current voice gender
-        active_lang = "en" if self._config.direction == "es_to_en" else "es"
-        active_profile = resolve_voice_profile(self._active_voice_id(), target_lang=active_lang)
-        self._speed_bridge.set_voice_state(gender=active_profile.gender)
+        # Keep YouTube on-video HUD pill synced with current direction, voice & filtered voice catalog
+        self._sync_hud_bridge_state()
 
         if self._active_status() == SessionStatus.IDLE:
             self._window.update_status(SessionStatus.IDLE)
@@ -871,6 +914,57 @@ class TraductorTrayApp:
         else:
             self._speed_bridge.set_voice_state(busy_message="")
             self._on_info_ui(f"Voice selected from YouTube: {matched.persona_name} ({matched.gender})")
+        self._sync_hud_bridge_state()
+
+    def _on_hud_command_ui(self, kind: str, value: str) -> None:
+        """Handle sleek on-video YouTube HUD commands (voice_select, direction_switch, restart_video)."""
+        if kind == "voice_select" and value:
+            target_lang = "en" if self._config.direction == "es_to_en" else "es"
+            profile = resolve_voice_profile(value, target_lang=target_lang)
+            if target_lang == "en":
+                self._config = replace(self._config, english_voice=profile.voice_id)
+            else:
+                self._config = replace(self._config, spanish_voice=profile.voice_id)
+            self._config_store.save_config(self._config)
+            self._window.select_voice_silently(profile.voice_id)
+            self._sync_hud_bridge_state()
+            if self._active_status() == SessionStatus.ACTIVE:
+                self._apply_live_voice_switch(profile.voice_id, manual=True)
+            else:
+                self._speed_bridge.set_hud_state(busy_message="")
+                self._on_info_ui(f"Voice selected from YouTube: {profile.persona_name} ({profile.gender})")
+            return
+
+        if kind == "direction_switch" and value in ("en_to_es", "es_to_en"):
+            if value == self._config.direction:
+                self._speed_bridge.set_hud_state(busy_message="")
+                return
+            was_active = self._active_status() == SessionStatus.ACTIVE
+            self._window.set_direction(value)  # type: ignore[arg-type]
+            self._config = replace(self._config, direction=value)  # type: ignore[arg-type]
+            self._config_store.save_config(self._config)
+            self._sync_hud_bridge_state()
+            dir_label = "ES → EN" if value == "es_to_en" else "EN → ES"
+            if was_active:
+                self._speed_bridge.set_hud_state(busy_message=f"Switching to {dir_label}...")
+                self._on_info_ui(f"Switching translation direction to {dir_label}...")
+                # Stop current session cleanly and restart immediately in the new direction!
+                if self._yt_orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
+                    self._yt_orchestrator.stop()
+                if self._orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
+                    self._orchestrator.stop()
+                QTimer.singleShot(120, self.toggle_translation)
+            else:
+                self._speed_bridge.set_hud_state(busy_message="")
+                self._window.update_status(SessionStatus.IDLE, f"Direction set to {dir_label}")
+            return
+
+        if kind == "restart_video":
+            if self._yt_orchestrator.status == SessionStatus.ACTIVE:
+                self._yt_orchestrator.restart_from_zero()
+            else:
+                self._speed_bridge.set_hud_state(busy_message="")
+                self._speed_bridge.queue_seek(0.0)
 
     def _on_detected_youtube_source_ui(self, source: str) -> None:
         self._window.set_youtube_url_text(source)
