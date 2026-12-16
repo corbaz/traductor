@@ -166,6 +166,27 @@ function makePage(source, options) {
       }
       return null;
     }
+    getBoundingClientRect() {
+      return this._rect || { left: 0, top: 0, width: 0, height: 0 };
+    }
+    // Bubbling dispatch of any event, with the fields a handler reads (clientX, button...).
+    fire(evt, props) {
+      const ev = Object.assign(
+        { target: this, _stop: false, defaultPrevented: false, button: 0 },
+        props || {},
+        {
+          stopPropagation() { this._stop = true; },
+          preventDefault() { this.defaultPrevented = true; }
+        }
+      );
+      let n = this;
+      while (n) {
+        for (const fn of [...(n._listeners[evt] || [])]) fn(ev);
+        if (ev._stop) break;
+        n = n.parentElement;
+      }
+      return ev;
+    }
     // Bubbling dispatch honouring disabled buttons, like a browser.
     click() {
       if (this._disabled) return;
@@ -284,6 +305,7 @@ function makePage(source, options) {
   win.window = win;
 
   const state = { failing: false, reply: null, lastError: null };
+  const storage = Object.assign({}, opts.storage || {});
   const runtime = {
     id: "extension-id",
     get lastError() {
@@ -316,7 +338,15 @@ function makePage(source, options) {
     document: doc,
     chrome: { runtime },
     location: { pathname: "/watch", href: "https://www.youtube.com/watch?v=abc123", origin: "https://www.youtube.com" },
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: {
+      getItem: (key) => (Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : null),
+      setItem(key, value) {
+        storage[key] = String(value);
+      },
+      removeItem(key) {
+        delete storage[key];
+      }
+    },
     setInterval(fn, ms) {
       const id = nextTimerId++;
       intervals.set(id, fn);
@@ -351,6 +381,12 @@ function makePage(source, options) {
     find,
     walk,
     posted,
+    storage,
+    // Events the script listens for on the document itself (a drag goes on outside its box).
+    fireDocument(evt, props) {
+      const ev = Object.assign({ target: doc, button: 0, preventDefault() {}, stopPropagation() {} }, props || {});
+      for (const fn of [...(doc._named[evt] || [])]) fn(ev);
+    },
     location: sandbox.location,
     load() {
       vm.runInContext(source, sandbox, { filename: "content.js" });

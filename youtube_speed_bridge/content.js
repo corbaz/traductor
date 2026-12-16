@@ -56,6 +56,16 @@
     }
   } catch (_e) {}
 
+  // Where the viewer dragged the subtitles box: its centre and its top, as fractions of the player.
+  const CC_POSITION_KEY = "traductor_cc_position";
+  let ccPosition = null;
+  try {
+    const savedPos = JSON.parse(localStorage.getItem(CC_POSITION_KEY) || "null");
+    if (savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.y)) {
+      ccPosition = { x: savedPos.x, y: savedPos.y };
+    }
+  } catch (_e) {}
+
   let latestState = {
     session_state: "idle",
     owner: true, // false in a tab the app is not following
@@ -458,7 +468,7 @@
         color: #052E16;
         border-radius: 999px;
         padding: 2px 9px;
-        min-width: 58px;
+        min-width: 30px;
         justify-content: center;
         font-size: 11px;
         font-weight: 800;
@@ -474,9 +484,31 @@
         filter: brightness(1.08);
       }
       #${HUD_ID} .tr-power.running {
-        border-color: #F87171;
+        border-color: #FBBF24;
+        background: #F59E0B;
+        color: #1C1917;
+      }
+      #${HUD_ID} .tr-stop {
+        border: 1px solid #F87171;
         background: #EF4444;
         color: #FFFFFF;
+        border-radius: 999px;
+        padding: 2px 9px;
+        min-width: 30px;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+        line-height: 1.5;
+        transition: filter 0.14s ease;
+      }
+      #${HUD_ID} .tr-stop:not(:disabled):hover {
+        filter: brightness(1.08);
+      }
+      #${HUD_ID} .tr-stop:disabled {
+        border-color: rgba(148, 163, 184, 0.25);
+        background: transparent;
+        color: #64748B;
+        cursor: default;
       }
       #${HUD_ID} .tr-icon-btn {
         border: 1px solid rgba(148, 163, 184, 0.25);
@@ -652,7 +684,8 @@
         border: 1px solid rgba(148, 163, 184, 0.24);
         box-shadow: 0 8px 26px rgba(0, 0, 0, 0.65);
         backdrop-filter: blur(6px);
-        pointer-events: none;
+        pointer-events: auto;
+        cursor: move;
         user-select: none;
         text-align: center;
         font-family: 'Segoe UI', Roboto, Arial, sans-serif;
@@ -748,11 +781,99 @@
       box.appendChild(origRow);
       box.appendChild(transRow);
       ui.cc = { box, origRow, origTag, origText, transRow, transTag, transText };
+      patchProp(box, "title", "Drag to move · double-click to put it back");
+      makeCcBoxMovable(box);
     }
     if (ui.cc.box.parentElement !== player) {
       player.appendChild(ui.cc.box);
     }
     return ui.cc;
+  }
+
+  function placeCcBox() {
+    if (!ui.cc) {
+      return;
+    }
+    const box = ui.cc.box;
+    if (!ccPosition) {
+      patchStyle(box, "left", "");
+      patchStyle(box, "top", "");
+      patchStyle(box, "bottom", "");
+      return;
+    }
+    const percent = (v) => `${Math.round(v * 1000) / 10}%`;
+    patchStyle(box, "left", percent(ccPosition.x));
+    patchStyle(box, "top", percent(ccPosition.y));
+    patchStyle(box, "bottom", "auto");
+  }
+
+  function saveCcPosition() {
+    try {
+      if (ccPosition) {
+        localStorage.setItem(CC_POSITION_KEY, JSON.stringify(ccPosition));
+      } else {
+        localStorage.removeItem(CC_POSITION_KEY);
+      }
+    } catch (_e) {}
+  }
+
+  // The viewer drags the box wherever it does not get in the way; it never leaves the player.
+  function makeCcBoxMovable(box) {
+    let drag = null;
+    for (const evt of ["click", "mouseup"]) {
+      box.addEventListener(evt, (e) => e.stopPropagation());
+    }
+    box.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+      const player = box.parentElement;
+      if (dead || e.button !== 0 || !player) {
+        return;
+      }
+      if (typeof e.preventDefault === "function") {
+        e.preventDefault();
+      }
+      const area = player.getBoundingClientRect();
+      const rect = box.getBoundingClientRect();
+      if (!(area.width > 0 && area.height > 0)) {
+        return;
+      }
+      drag = {
+        area,
+        width: rect.width,
+        height: rect.height,
+        centreX: rect.left + rect.width / 2 - e.clientX,
+        topY: rect.top - e.clientY
+      };
+    });
+    box.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      drag = null;
+      ccPosition = null;
+      saveCcPosition();
+      placeCcBox();
+    });
+    listen(document, "mousemove", (e) => {
+      if (!drag) {
+        return;
+      }
+      const { area, width, height } = drag;
+      const half = Math.min(0.5, width / area.width / 2);
+      const lowest = Math.max(0, 1 - height / area.height);
+      const x = (e.clientX + drag.centreX - area.left) / area.width;
+      const y = (e.clientY + drag.topY - area.top) / area.height;
+      const round = (v) => Math.round(v * 1000) / 1000;
+      ccPosition = {
+        x: round(Math.min(1 - half, Math.max(half, x))),
+        y: round(Math.min(lowest, Math.max(0, y)))
+      };
+      placeCcBox();
+    });
+    listen(document, "mouseup", () => {
+      if (drag) {
+        drag = null;
+        saveCcPosition();
+      }
+    });
   }
 
   function renderSubtitlesBox(visible) {
@@ -761,6 +882,7 @@
       return;
     }
     const cc = ensureCcBox(player);
+    placeCcBox();
     const orig = String(latestState.subtitle_orig || "").trim();
     const trans = String(latestState.subtitle_trans || "").trim();
     const shouldShow = visible && ccEnabled && Boolean(orig || trans);
@@ -899,16 +1021,19 @@
     });
     ui.hud = hud;
 
-    const power = makeButton("tr-power", "toggle_power", "Start live dubbing", "▶ ON");
-    const dir = makeButton(
-      "tr-chip",
-      "toggle_dir",
-      "Original language to translated language",
-      "EN (orig) → ES"
-    );
-    const male = makeButton("tr-seg-btn active", "gender", "Male voice", "♂");
+    const power = makeButton("tr-power", "play_pause", "Start live dubbing", "▶");
+    const stop = makeButton("tr-stop", "stop", "Stop dubbing & restore audio", "■");
+    // Both directions stay on show, so it is plain that there is another one to pick.
+    const dirToSpanish = makeButton("tr-seg-btn active", "set_dir", "English video, dubbed in Spanish", "EN → ES");
+    dirToSpanish.setAttribute("data-dir", "en_to_es");
+    const dirToEnglish = makeButton("tr-seg-btn", "set_dir", "Spanish video, dubbed in English", "ES → EN");
+    dirToEnglish.setAttribute("data-dir", "es_to_en");
+    const dirSeg = makeEl("span", "tr-seg");
+    dirSeg.appendChild(dirToSpanish);
+    dirSeg.appendChild(dirToEnglish);
+    const male = makeButton("tr-seg-btn active", "gender", "Dub with a male voice", "Male voice");
     male.setAttribute("data-gender", "Male");
-    const female = makeButton("tr-seg-btn", "gender", "Female voice", "♀");
+    const female = makeButton("tr-seg-btn", "gender", "Dub with a female voice", "Female voice");
     female.setAttribute("data-gender", "Female");
     const seg = makeEl("span", "tr-seg");
     seg.appendChild(male);
@@ -925,8 +1050,9 @@
     status.appendChild(statusText);
 
     hud.appendChild(power);
+    hud.appendChild(stop);
     hud.appendChild(makeEl("span", "tr-sep"));
-    hud.appendChild(dir);
+    hud.appendChild(dirSeg);
     hud.appendChild(seg);
     hud.appendChild(voice);
     hud.appendChild(cc);
@@ -934,7 +1060,7 @@
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(status);
 
-    ui.parts = { power, dir, male, female, voice, cc, restart, status, statusText };
+    ui.parts = { power, stop, dirToSpanish, dirToEnglish, male, female, voice, cc, restart, status, statusText };
 
     for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
       hud.addEventListener(evt, (e) => e.stopPropagation());
@@ -970,35 +1096,61 @@
     const action = target.getAttribute("data-action");
     const video = findMainVideo();
 
-    // While busy or offline the controls keep their place but ignore clicks (only the power button works).
-    if (action !== "toggle_power" && (hudFlags.busy || hudFlags.offline)) {
+    // While busy or offline the controls keep their place but ignore clicks (play and stop decide for themselves).
+    if (action !== "play_pause" && action !== "stop" && (hudFlags.busy || hudFlags.offline)) {
       return;
     }
 
-    if (action === "toggle_power") {
+    const session = latestState.session_state;
+    const dubbing = session === "active" || session === "native";
+    const isRunning = dubbing || session === "preparing";
+
+    if (action === "play_pause") {
       closeVoiceMenu();
-      if (hudFlags.offline) {
+      if (hudFlags.offline || session === "preparing") {
         return;
       }
-      const isRunning =
-        latestState.session_state === "active" ||
-        latestState.session_state === "preparing" ||
-        latestState.session_state === "native";
-      const nextPower = isRunning ? "stop" : "start";
+      if (dubbing) {
+        // The dub stays on: this is YouTube's own play and pause, and the dub follows the video.
+        if (video && !isFreezeActive()) {
+          if (video.paused) {
+            const playing = video.play();
+            if (playing && typeof playing.catch === "function") {
+              playing.catch(() => {});
+            }
+          } else {
+            video.pause();
+          }
+        }
+        paintHud();
+        return;
+      }
       // A video that brings its own track in the target language is not dubbed: nothing to prepare.
-      const ownTrack = !isRunning && audioTrackView().state === "target";
-      optimisticBusyText = isRunning ? "Stopping..." : ownTrack ? "YouTube audio..." : "Preparing 0:00...";
+      const ownTrack = audioTrackView().state === "target";
+      optimisticBusyText = ownTrack ? "YouTube audio..." : "Preparing 0:00...";
       optimisticBusyUntil = Date.now() + (ownTrack ? 3000 : 8000);
-      if (!isRunning && video && !ownTrack) {
+      if (video && !ownTrack) {
         // STRICT ZERO-LEAK: immediately mute, freeze, and rewind to 0:00 in browser!
         localHoldAt = 0;
         localHoldUntil = Date.now() + 20000;
         enforceFreeze(video, 0);
-      } else if (isRunning && video) {
+      }
+      paintHud();
+      sendSync("toggle_power", true, { power_action: "start" });
+      return;
+    }
+    if (action === "stop") {
+      closeVoiceMenu();
+      if (hudFlags.offline || !(isRunning || hudModel.controlling)) {
+        return;
+      }
+      optimisticBusyText = "Stopping...";
+      optimisticBusyUntil = Date.now() + 8000;
+      if (video) {
         releaseFreeze(video);
       }
       paintHud();
-      sendSync("toggle_power", true, { power_action: nextPower });
+      sendSync("toggle_power", true, { power_action: "stop" });
       return;
     }
     if (action === "toggle_cc") {
@@ -1022,9 +1174,13 @@
       sendSync("restart_video", true);
       return;
     }
-    if (action === "toggle_dir") {
+    if (action === "set_dir") {
       closeVoiceMenu();
-      const nextDir = latestState.direction === "es_to_en" ? "en_to_es" : "es_to_en";
+      const nextDir = target.getAttribute("data-dir") === "es_to_en" ? "es_to_en" : "en_to_es";
+      const current = latestState.direction === "es_to_en" ? "es_to_en" : "en_to_es";
+      if (nextDir === current) {
+        return;
+      }
       optimisticBusyText =
         nextDir === "es_to_en" ? "ES (orig) → EN..." : "EN (orig) → ES...";
       optimisticBusyUntil = Date.now() + 6000;
@@ -1092,8 +1248,12 @@
     const isRunning =
       !offline && (hudModel.controlling || latestState.session_state === "active" || native);
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
-    const dirLabel =
-      latestState.direction === "es_to_en" ? "ES (orig) → EN" : "EN (orig) → ES";
+    const toEnglish = latestState.direction === "es_to_en";
+    const preparing = !offline && latestState.session_state === "preparing";
+    const video = findMainVideo();
+    // The first button mirrors YouTube's own: a pause while the video plays, a play while it waits.
+    const playing = isRunning && !preparing && Boolean(video) && !video.paused;
+    const paused = isRunning && !preparing && !busy && !playing;
     const voiceShort = String(latestState.voice_name || "Voice");
     const locked = busy || offline;
     const noVoice = locked || native; // YouTube's own track has no voice of ours to choose
@@ -1107,19 +1267,23 @@
     hudFlags.offline = offline;
     hudFlags.busy = busy;
     applyHudClass();
-    patchAttr(hud, "data-state", offline ? "offline" : busy ? "busy" : isRunning ? "running" : "idle");
-
-    patchProp(p.power, "className", isRunning ? "tr-power running" : "tr-power");
-    patchProp(p.power, "textContent", isRunning ? "■ OFF" : "▶ ON");
-    patchProp(
-      p.power,
-      "title",
-      native ? "Go back to the original audio" : isRunning ? "Stop dubbing & restore audio" : "Start live dubbing"
+    patchAttr(
+      hud,
+      "data-state",
+      offline ? "offline" : busy ? "busy" : paused ? "paused" : isRunning ? "running" : "idle"
     );
-    patchProp(p.power, "disabled", offline);
 
-    patchProp(p.dir, "textContent", dirLabel);
-    patchProp(p.dir, "disabled", locked);
+    patchProp(p.power, "className", playing ? "tr-power running" : "tr-power");
+    patchProp(p.power, "textContent", playing ? "⏸" : "▶");
+    patchProp(p.power, "title", playing ? "Pause" : isRunning ? "Play" : "Start live dubbing");
+    patchProp(p.power, "disabled", offline || preparing || (busy && isRunning));
+    patchProp(p.stop, "title", native ? "Go back to the original audio" : "Stop dubbing & restore audio");
+    patchProp(p.stop, "disabled", offline || !(isRunning || preparing));
+
+    patchProp(p.dirToSpanish, "className", toEnglish ? "tr-seg-btn" : "tr-seg-btn active");
+    patchProp(p.dirToSpanish, "disabled", locked);
+    patchProp(p.dirToEnglish, "className", toEnglish ? "tr-seg-btn active" : "tr-seg-btn");
+    patchProp(p.dirToEnglish, "disabled", locked);
     patchProp(p.male, "className", gender === "Male" ? "tr-seg-btn active" : "tr-seg-btn");
     patchProp(p.male, "disabled", noVoice);
     patchProp(p.female, "className", gender === "Female" ? "tr-seg-btn active" : "tr-seg-btn");
@@ -1186,6 +1350,7 @@
           sendSync("video_changed", true);
           return;
         }
+        paintHud(); // YouTube's own play shows on the pill at once
         sendSync("play", true);
       },
       { passive: true }
@@ -1195,6 +1360,9 @@
         evtName,
         () => {
           if (!dead) {
+            if (evtName === "pause") {
+              paintHud(); // YouTube's own pause shows on the pill at once
+            }
             sendSync(evtName, true);
           }
         },

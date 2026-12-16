@@ -115,11 +115,11 @@ function node(env, attr, value) {
   const p = lastPayload(env);
   check("native_keeps_reporting_target", p.audio_track_state === "target", p.audio_track_state);
   const status = node(env, "data-role", "status");
-  const power = node(env, "data-action", "toggle_power");
+  const power = node(env, "data-action", "stop");
   check("native_pill_says_youtube_audio_is_in_use",
     status && /^YouTube audio/.test(status.textContent), status ? status.textContent : "no status slot");
-  check("native_power_button_reads_as_on", power && /OFF/.test(power.textContent),
-    power ? power.textContent : "no power button");
+  check("native_power_button_reads_as_on", power && power.disabled === false,
+    power ? `disabled=${power.disabled}` : "no stop button");
   check("native_does_not_freeze_or_mute_the_video",
     env.video.paused === false && env.video.muted === false && env.video.currentTime === 12,
     `paused=${env.video.paused} muted=${env.video.muted} t=${env.video.currentTime}`);
@@ -190,7 +190,7 @@ function node(env, attr, value) {
 (function powerOnWithoutFreeze() {
   const { env } = start("idle");
   ticks(env, 3);
-  const power = node(env, "data-action", "toggle_power");
+  const power = node(env, "data-action", "play_pause");
   if (power) power.click();
   check("power_on_with_a_target_track_leaves_the_video_playing",
     env.video.paused === false && env.video.muted === false && env.video.currentTime === 12,

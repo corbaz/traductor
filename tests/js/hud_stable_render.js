@@ -133,7 +133,7 @@ function isDisplayed(hud) {
 
   const hudEnd = env.hud();
   const buttonsEnd = hudEnd ? buttons(env) : [];
-  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 7 &&
+  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 9 &&
     buttonsEnd.length === buttons0.length && buttons0.every((b, k) => b === buttonsEnd[k]),
     `pill same=${hudEnd === hud0}; buttons start=${buttons0.length} end=${buttonsEnd.length}`);
   check("a_every_pill_node_keeps_identity_over_200_replies", sameChildren, "a pill descendant was replaced");
@@ -214,7 +214,7 @@ function isDisplayed(hud) {
     status ? status.textContent : "no status slot");
   const power = buttons(env)[0];
   check("f_power_shown_as_off_and_others_disabled",
-    power && /ON/.test(power.textContent) && buttons(env).slice(1).every((b) => b.disabled),
+    power && /▶/.test(power.textContent) && buttons(env).slice(1).every((b) => b.disabled),
     buttons(env).map((b) => `${b.textContent}:${b.disabled}`).join(" "));
   const mark = env.log.length;
   env.tick();
@@ -227,7 +227,9 @@ function isDisplayed(hud) {
   env.tick();
   const back = statusNode(env);
   check("f_returns_to_normal_on_next_good_reply",
-    isDisplayed(env.hud()) && back && back.textContent === "" && buttons(env).every((b) => !b.disabled),
+    isDisplayed(env.hud()) && back && back.textContent === "" &&
+      // Nothing is being dubbed, so stop is the one control with nothing to do.
+      buttons(env).every((b) => b.disabled === (b.getAttribute("data-action") === "stop")),
     back ? `status="${back.textContent}"` : "no status slot");
 })();
 
@@ -246,7 +248,7 @@ function isDisplayed(hud) {
   const slot = statusNode(env);
   check("s22_status_slot_shows_busy_text", slot && slot.textContent === "Preparing 0:00...",
     slot ? slot.textContent : "no status slot");
-  const [power, dir] = buttons(env);
+  const [power, , dir] = buttons(env);
   check("s22_controls_disabled_look_while_busy", dir && dir.disabled === true && power && power.disabled === false,
     `power.disabled=${power && power.disabled} dir.disabled=${dir && dir.disabled}`);
   const before = env.sent.length;
@@ -257,7 +259,7 @@ function isDisplayed(hud) {
   idleEnv.state.reply = idleReply();
   idleEnv.load();
   if (idleEnv.hud()) {
-    const idleDir = buttons(idleEnv)[1];
+    const idleDir = buttons(idleEnv)[3]; // the direction that is not in use
     const b2 = idleEnv.sent.length;
     if (idleDir) idleDir.click();
     check("s22_idle_click_still_sends_direction_switch",
