@@ -435,6 +435,7 @@ class YoutubePreBufferOrchestrator:
         auto_gender_match: bool = False,
         voice_gender: str = "Male",
         suppress_start_error_callback: bool = False,
+        keep_frozen_on_error: bool = False,
     ) -> None:
         with self._lock:
             if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
@@ -623,24 +624,37 @@ class YoutubePreBufferOrchestrator:
         except Exception as exc:
             self._stop_event.set()
             self._playback_abort_event.set()
-            if self._speed_bridge is not None:
-                self._speed_bridge.set_transport_listener(None)
-                self._speed_bridge.reset_rate()
-            if paused_at_startup:
-                self._resume_video_reliably()
-            self._route_guard.restore_previous_output()
-            with self._lock:
-                self._status = SessionStatus.IDLE if suppress_start_error_callback else SessionStatus.ERROR
-                if not suppress_start_error_callback and self._on_status:
-                    self._on_status(SessionStatus.ERROR)
-            if self._on_error and not suppress_start_error_callback:
-                self._on_error(str(exc))
+            if keep_frozen_on_error:
+                # Caller is seamlessly handing off to offline Whisper: keep video FROZEN & MUTED at 0:00!
+                if self._speed_bridge is not None:
+                    self._speed_bridge.set_transport_listener(None)
+                    self._speed_bridge.set_hud_state(
+                        busy_message="Preparing offline audio...",
+                        hold_paused_at=0.0,
+                        session_state="preparing",
+                    )
+                with self._lock:
+                    self._status = SessionStatus.IDLE
+            else:
+                if self._speed_bridge is not None:
+                    self._speed_bridge.set_transport_listener(None)
+                    self._speed_bridge.reset_rate()
+                if paused_at_startup:
+                    self._resume_video_reliably()
+                self._route_guard.restore_previous_output()
+                with self._lock:
+                    self._status = SessionStatus.IDLE if suppress_start_error_callback else SessionStatus.ERROR
+                    if not suppress_start_error_callback and self._on_status:
+                        self._on_status(SessionStatus.ERROR)
+                if self._on_error and not suppress_start_error_callback:
+                    self._on_error(str(exc))
             raise
 
-    def stop(self) -> None:
+    def stop(self, preserve_freeze: bool = False) -> None:
         with self._lock:
             if self._status == SessionStatus.IDLE:
-                self._route_guard.restore_previous_output()
+                if not preserve_freeze:
+                    self._route_guard.restore_previous_output()
                 return
 
         self._stop_event.set()
@@ -652,7 +666,8 @@ class YoutubePreBufferOrchestrator:
                 pass
         if self._speed_bridge is not None:
             self._speed_bridge.set_transport_listener(None)
-            self._speed_bridge.reset_rate()
+            if not preserve_freeze:
+                self._speed_bridge.reset_rate()
         self._playback.stop()
         with self._buffer_cond:
             self._buffer_cond.notify_all()

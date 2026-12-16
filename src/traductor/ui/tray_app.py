@@ -462,6 +462,8 @@ class TraductorTrayApp:
             self._yt_orchestrator.stop()
             return
         if self._orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
+            self._speed_bridge.set_transport_listener(None)
+            self._speed_bridge.reset_rate()
             self._orchestrator.stop()
             return
 
@@ -505,7 +507,37 @@ class TraductorTrayApp:
         direction = self._config.direction
 
         def _launch_worker() -> None:
+            # STRICT ZERO-LEAK: immediately hold browser frozen & muted at 0:00 before any work starts!
+            self._speed_bridge.set_hud_state(
+                busy_message="Preparing 0:00...",
+                hold_paused_at=0.0,
+                session_state="preparing",
+            )
+
+            def _on_whisper_bridge_transport(_playing: bool, _pos: float, event_name: str) -> None:
+                if event_name == "video_changed" and self._orchestrator.status == SessionStatus.ACTIVE:
+                    self._speed_bridge.set_subtitle("", "")
+                    self._speed_bridge.set_hud_state(
+                        busy_message="Switching video 0:00...",
+                        hold_paused_at=0.0,
+                    )
+                    try:
+                        self._playback_stream.stop()
+                    except Exception:
+                        pass
+                    time.sleep(0.25)
+                    if self._orchestrator.status == SessionStatus.ACTIVE:
+                        self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
+                        self._speed_bridge.queue_seek(0.0)
+                        self._speed_bridge.queue_action("play")
+
             def _start_live_whisper() -> None:
+                self._route_guard.activate_silent_sink(headset=headset, sink=sink)
+                self._speed_bridge.set_hud_state(
+                    busy_message="Loading offline AI...",
+                    hold_paused_at=0.0,
+                    session_state="preparing",
+                )
                 self._window_status_message("Loading 100% local AI models (offline Whisper)...")
                 self._model_manager.ensure_all_loaded(
                     whisper_model=self._config.whisper_model,
@@ -522,6 +554,15 @@ class TraductorTrayApp:
                     direction=direction,
                     auto_gender_match=False,
                 )
+                # ONLY NOW — once Whisper is 100% listening & audio muted — release 0:00 freeze & Play!
+                self._speed_bridge.set_transport_listener(_on_whisper_bridge_transport)
+                self._speed_bridge.set_hud_state(
+                    busy_message="",
+                    hold_paused_at=None,
+                    session_state="active",
+                )
+                self._speed_bridge.queue_seek(0.0)
+                self._speed_bridge.queue_action("play")
 
             try:
                 if yt_mode:
@@ -535,14 +576,18 @@ class TraductorTrayApp:
                             auto_gender_match=False,
                             voice_gender=voice_profile.gender,
                             suppress_start_error_callback=True,
+                            keep_frozen_on_error=True,
                         ),
-                        stop_youtube=self._yt_orchestrator.stop,
+                        stop_youtube=lambda: self._yt_orchestrator.stop(preserve_freeze=True),
                         start_live_whisper=_start_live_whisper,
                         on_info=self._bridge.info_message.emit,
                     )
                 else:
                     _start_live_whisper()
             except Exception as exc:
+                self._speed_bridge.set_transport_listener(None)
+                self._speed_bridge.reset_rate()
+                self._route_guard.restore_previous_output()
                 self._bridge.error_message.emit(str(exc))
                 self._bridge.status_changed.emit(SessionStatus.ERROR)
 
@@ -851,11 +896,14 @@ class TraductorTrayApp:
             self._toggle_action.setText("Start Live Translation (EN → ES)")
             self._tray.setToolTip("Traductor — Idle (Click to open)")
             self._subtitle_overlay.hide()
+            self._speed_bridge.set_subtitle("", "")
+            self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
         self._window.update_status(status)
         self._sync_hud_bridge_state()
 
     def _on_translation_ui(self, event: TranslationEvent) -> None:
         self._window.update_translation_preview(event)
+        self._speed_bridge.set_subtitle(event.source_text, event.translated_text)
         if self._config.show_floating_subtitles:
             speed_pct = (
                 int(round(self._speed_bridge.target_rate * 100))

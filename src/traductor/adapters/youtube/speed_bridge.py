@@ -84,6 +84,8 @@ class YoutubeSpeedBridgeServer:
         self._voice_name = "David"
         self._voice_gender = "Male"
         self._voices: list[dict[str, str]] = []
+        self._subtitle_orig = ""
+        self._subtitle_trans = ""
         self._busy_message = ""
         self._hold_paused_at: float | None = None
         self._pending_action = "none"
@@ -272,10 +274,17 @@ class YoutubeSpeedBridgeServer:
         with self._lock:
             self._target_rate = 1.0
             self._controlling = False
+            self._subtitle_orig = ""
+            self._subtitle_trans = ""
             self._busy_message = ""
             self._hold_paused_at = None
             self._pending_action = "none"
             self._pending_seek_sec = None
+
+    def set_subtitle(self, orig: str, trans: str) -> None:
+        with self._lock:
+            self._subtitle_orig = str(orig or "").strip()
+            self._subtitle_trans = str(trans or "").strip()
 
     def set_voice_state(
         self,
@@ -517,6 +526,8 @@ class YoutubeSpeedBridgeServer:
                     "voice_name": self._voice_name,
                     "voice_gender": self._voice_gender,
                     "voices": list(self._voices),
+                    "subtitle_orig": "",
+                    "subtitle_trans": "",
                     "busy_message": "",
                     "hold_paused_at": None,
                     "action": "none",
@@ -574,6 +585,8 @@ class YoutubeSpeedBridgeServer:
                 should_notify = listener is not None
                 if video_changed:
                     event_name = "video_changed"
+                    self._subtitle_orig = ""
+                    self._subtitle_trans = ""
                 elif seek_jump and event_name == "tick":
                     event_name = "seeking"
 
@@ -597,6 +610,8 @@ class YoutubeSpeedBridgeServer:
                 "voice_name": self._voice_name,
                 "voice_gender": self._voice_gender,
                 "voices": list(self._voices),
+                "subtitle_orig": self._subtitle_orig,
+                "subtitle_trans": self._subtitle_trans,
                 "busy_message": self._busy_message,
                 "hold_paused_at": self._hold_paused_at,
                 "action": action,
