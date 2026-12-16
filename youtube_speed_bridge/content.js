@@ -1,7 +1,9 @@
 // Content script on youtube.com (Browser-First Full Control Pill + Big Bottom-Center Dual Subtitles):
-// - Top-right controls: [▶ ON / ■ OFF] | [EN (orig) → ES] | [♂ ♀] | [Voice ▾] | [CC] | [↻]
+// - Top-right controls: [▶ ON / ■ OFF] | [EN (orig) → ES] | [♂ ♀] | [Voice ▾] | [CC] | [↻] | [status]
 // - Bottom-center large toggleable subtitles (Original top + Translated bottom) directly inside YouTube player.
 // - STRICT zero-leak freeze (video.muted = true + pause + 0:00 hold) during startup, switching, and tab handoff.
+// - The pill is built ONCE; every later render only patches the properties whose wanted value changed,
+//   so buttons never flicker, never lose a click to a re-render and the pill never changes size.
 
 (() => {
   if (typeof window.__traductorBridgeCleanup === "function") {
@@ -26,15 +28,18 @@
   let inFlight = false;
   let inFlightSince = 0;
   let consecutiveErrors = 0;
+  let appOffline = false;
   let boundVideo = null;
+  let unbindVideo = null;
   let lastSeenUrl = "";
   let optimisticBusyUntil = 0;
   let optimisticBusyText = "";
-  let lastHudSignature = "";
-  let lastCcSignature = "";
   let lastTriggeredCaptionKey = "";
   let lastTriggeredCaptionAt = 0;
   let voiceMenuOpen = false;
+  let dead = false;
+  let timerId = null;
+  const disposers = [];
 
   // Strict zero-leak freeze state (prevents video advancing or audio leaking during prepare/tab-switch!)
   let localHoldUntil = 0;
@@ -68,6 +73,127 @@
     ]
   };
 
+  // What the pill should look like, as last told by a render (never reset by focus/visibility events).
+  const hudModel = { visible: false, controlling: false, busyMessage: "" };
+  const hudFlags = { visible: false, menuOpen: false, running: false, offline: false, busy: false };
+  const ui = { hud: null, menu: null, cc: null };
+
+  // ---------------------------------------------------------------------------
+  // Patch-only DOM writes: remember the last value written to each node property.
+  // ---------------------------------------------------------------------------
+  const written = new Map();
+
+  function lastWritten(node) {
+    let rec = written.get(node);
+    if (!rec) {
+      rec = {};
+      written.set(node, rec);
+    }
+    return rec;
+  }
+
+  function patchProp(node, prop, value) {
+    const rec = lastWritten(node);
+    if (rec[prop] === value) {
+      return;
+    }
+    rec[prop] = value;
+    node[prop] = value;
+  }
+
+  function patchStyle(node, prop, value) {
+    const rec = lastWritten(node);
+    const key = `style.${prop}`;
+    if (rec[key] === value) {
+      return;
+    }
+    rec[key] = value;
+    node.style[prop] = value;
+  }
+
+  function patchAttr(node, name, value) {
+    const rec = lastWritten(node);
+    const key = `attr.${name}`;
+    if (rec[key] === value) {
+      return;
+    }
+    rec[key] = value;
+    node.setAttribute(name, value);
+  }
+
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) {
+      patchProp(el, "className", className);
+    }
+    if (text) {
+      patchProp(el, "textContent", text);
+    }
+    return el;
+  }
+
+  function makeButton(className, action, title, text) {
+    const btn = makeEl("button", className, text);
+    btn.setAttribute("type", "button");
+    btn.setAttribute("data-action", action);
+    if (title) {
+      patchProp(btn, "title", title);
+    }
+    return btn;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lifecycle: every listener/timer this script registers is undone by cleanup().
+  // ---------------------------------------------------------------------------
+  function listen(target, evt, fn, opts) {
+    target.addEventListener(evt, fn, opts);
+    disposers.push(() => target.removeEventListener(evt, fn, opts));
+  }
+
+  function cleanup() {
+    if (dead) {
+      return;
+    }
+    dead = true;
+    try {
+      if (timerId !== null) {
+        clearInterval(timerId);
+      }
+    } catch (_e) {}
+    timerId = null;
+    if (typeof unbindVideo === "function") {
+      try {
+        unbindVideo();
+      } catch (_e) {}
+      unbindVideo = null;
+    }
+    boundVideo = null;
+    for (const undo of disposers.splice(0)) {
+      try {
+        undo();
+      } catch (_e) {}
+    }
+    if (window.__traductorBridgeCleanup === cleanup) {
+      window.__traductorBridgeCleanup = null;
+    }
+  }
+  window.__traductorBridgeCleanup = cleanup;
+
+  function contextAlive() {
+    try {
+      return Boolean(chrome && chrome.runtime && chrome.runtime.id);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function isInvalidatedError(err) {
+    const msg = String((err && err.message) || err || "");
+    return /context invalidated/i.test(msg);
+  }
+
+  // ---------------------------------------------------------------------------
+
   function isFreezeActive() {
     return serverHolding || Date.now() < localHoldUntil;
   }
@@ -98,20 +224,16 @@
     }
   }
 
-  function escapeHtml(text) {
-    return String(text || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
   function onPageMessage(event) {
-    if (event.source !== window || !event.data || event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
+    if (dead || event.source !== window || !event.data || event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
       return;
     }
     const { videoId, lang, cues } = event.data;
     if (!videoId || !Array.isArray(cues) || cues.length === 0) {
+      return;
+    }
+    if (!contextAlive()) {
+      cleanup();
       return;
     }
     try {
@@ -121,12 +243,18 @@
           payload: { video_id: String(videoId), lang: String(lang || "en"), cues }
         },
         () => {
-          void chrome.runtime.lastError;
+          try {
+            void chrome.runtime.lastError;
+          } catch (_e) {}
         }
       );
-    } catch (_err) {}
+    } catch (err) {
+      if (isInvalidatedError(err)) {
+        cleanup();
+      }
+    }
   }
-  window.addEventListener("message", onPageMessage);
+  listen(window, "message", onPageMessage);
 
   function ensureHudStyles() {
     if (document.getElementById(STYLE_ID)) {
@@ -141,7 +269,7 @@
       }
       #${HUD_ID} {
         opacity: 0.88;
-        transition: opacity 0.16s ease, border-color 0.2s ease, background-color 0.2s ease;
+        transition: opacity 0.16s ease;
       }
       #${HUD_ID}.tr-visible,
       .ytp-autohide #${HUD_ID}.tr-visible {
@@ -151,10 +279,16 @@
         z-index: 2147483640 !important;
         pointer-events: auto !important;
       }
-      #${HUD_ID}:hover, #${HUD_ID}.menu-open, #${HUD_ID}.busy,
-      .ytp-autohide #${HUD_ID}:hover, .ytp-autohide #${HUD_ID}.menu-open, .ytp-autohide #${HUD_ID}.busy {
+      #${HUD_ID}:hover, #${HUD_ID}.menu-open,
+      .ytp-autohide #${HUD_ID}:hover, .ytp-autohide #${HUD_ID}.menu-open {
         opacity: 1 !important;
         background-color: rgba(15, 23, 42, 0.94) !important;
+      }
+      #${HUD_ID}.tr-running { border-color: rgba(248, 113, 113, 0.72) !important; }
+      #${HUD_ID}.tr-offline { border-color: rgba(148, 163, 184, 0.5) !important; }
+      #${HUD_ID} button:disabled {
+        opacity: 0.45;
+        cursor: default;
       }
       #${HUD_ID} .tr-sep {
         width: 1px;
@@ -169,6 +303,8 @@
         color: #052E16;
         border-radius: 999px;
         padding: 2px 9px;
+        min-width: 58px;
+        justify-content: center;
         font-size: 11px;
         font-weight: 800;
         cursor: pointer;
@@ -177,9 +313,9 @@
         align-items: center;
         gap: 4px;
         letter-spacing: 0.02em;
-        transition: all 0.14s ease;
+        transition: filter 0.14s ease;
       }
-      #${HUD_ID} .tr-power:hover {
+      #${HUD_ID} .tr-power:not(:disabled):hover {
         filter: brightness(1.08);
       }
       #${HUD_ID} .tr-power.running {
@@ -200,9 +336,9 @@
         font-size: 11px;
         cursor: pointer;
         padding: 0;
-        transition: all 0.14s ease;
+        transition: background-color 0.14s ease, color 0.14s ease;
       }
-      #${HUD_ID} .tr-icon-btn:hover {
+      #${HUD_ID} .tr-icon-btn:not(:disabled):hover {
         background: rgba(51, 65, 85, 0.98);
         color: #FFFFFF;
       }
@@ -216,9 +352,15 @@
         font-weight: 700;
         cursor: pointer;
         line-height: 1.5;
-        transition: all 0.14s ease;
+        white-space: nowrap;
+        transition: background-color 0.14s ease, color 0.14s ease;
       }
-      #${HUD_ID} .tr-chip:hover {
+      #${HUD_ID} .tr-chip.tr-voice {
+        max-width: 112px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #${HUD_ID} .tr-chip:not(:disabled):hover {
         background: rgba(51, 65, 85, 0.98);
         color: #FFFFFF;
       }
@@ -246,30 +388,49 @@
         font-weight: 700;
         cursor: pointer;
         line-height: 1.45;
-        transition: all 0.14s ease;
+        transition: background-color 0.14s ease, color 0.14s ease;
       }
-      #${HUD_ID} .tr-seg-btn:hover {
+      #${HUD_ID} .tr-seg-btn:not(:disabled):hover {
         color: #FFFFFF;
       }
       #${HUD_ID} .tr-seg-btn.active {
         background: #10B981;
         color: #052E16;
       }
-      #${HUD_ID} .tr-speed {
-        color: #34D399;
-        font-size: 10.5px;
-        font-weight: 700;
-        padding: 0 2px;
+      #${HUD_ID} .tr-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        box-sizing: border-box;
+        min-width: 150px;
+        max-width: 150px;
+        overflow: hidden;
+        flex-shrink: 0;
       }
+      #${HUD_ID} .tr-status-text {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 11px;
+        color: #94A3B8;
+      }
+      #${HUD_ID} .tr-status.tr-busy .tr-status-text { color: #FDE68A; }
+      #${HUD_ID} .tr-status.tr-offline .tr-status-text { color: #FCA5A5; }
       #${HUD_ID} .tr-spinner {
         width: 12px;
         height: 12px;
+        box-sizing: border-box;
         border: 2px solid rgba(251, 191, 36, 0.3);
         border-top-color: #FBBF24;
         border-radius: 50%;
         display: inline-block;
+        flex-shrink: 0;
+        visibility: hidden;
         animation: traductor-spin 0.75s linear infinite;
       }
+      #${HUD_ID} .tr-status.tr-busy .tr-spinner { visibility: visible; }
       #${MENU_ID} {
         position: absolute;
         top: 44px;
@@ -373,6 +534,13 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
+  function findPlayer() {
+    return (
+      document.querySelector("#movie_player") ||
+      document.querySelector(".html5-video-player")
+    );
+  }
+
   function findMainVideo() {
     return (
       document.querySelector("video.html5-main-video") ||
@@ -380,80 +548,97 @@
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Pill classes: one composed className, written only when it changes.
+  // ---------------------------------------------------------------------------
+  function applyHudClass() {
+    if (!ui.hud) {
+      return;
+    }
+    const parts = ["tr-hud"];
+    if (hudFlags.visible) parts.push("tr-visible");
+    if (hudFlags.menuOpen) parts.push("menu-open");
+    if (hudFlags.running) parts.push("tr-running");
+    if (hudFlags.offline) parts.push("tr-offline");
+    if (hudFlags.busy) parts.push("tr-busy");
+    patchProp(ui.hud, "className", parts.join(" "));
+  }
+
   function closeVoiceMenu() {
     voiceMenuOpen = false;
-    const menu = document.getElementById(MENU_ID);
-    if (menu) {
-      menu.style.display = "none";
+    hudFlags.menuOpen = false;
+    if (ui.menu) {
+      patchStyle(ui.menu, "display", "none");
     }
-    const hud = document.getElementById(HUD_ID);
-    if (hud) {
-      hud.classList.remove("menu-open");
+    applyHudClass();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Captions box (built once; text patched only when it changes)
+  // ---------------------------------------------------------------------------
+  function ensureCcBox(player) {
+    if (!ui.cc) {
+      const box = makeEl("div", "");
+      box.id = CC_ID;
+      const origTag = makeEl("span", "tr-cc-tag");
+      const origText = makeEl("span", "");
+      const origRow = makeEl("div", "tr-cc-orig");
+      origRow.appendChild(origTag);
+      origRow.appendChild(origText);
+      const transTag = makeEl("span", "tr-cc-tag");
+      const transText = makeEl("span", "");
+      const transRow = makeEl("div", "tr-cc-trans");
+      transRow.appendChild(transTag);
+      transRow.appendChild(transText);
+      box.appendChild(origRow);
+      box.appendChild(transRow);
+      ui.cc = { box, origRow, origTag, origText, transRow, transTag, transText };
     }
+    if (ui.cc.box.parentElement !== player) {
+      player.appendChild(ui.cc.box);
+    }
+    return ui.cc;
   }
 
   function renderSubtitlesBox(visible) {
-    const player =
-      document.querySelector("#movie_player") ||
-      document.querySelector(".html5-video-player");
+    const player = findPlayer();
     if (!player) {
       return;
     }
-    let box = document.getElementById(CC_ID);
-    if (!box) {
-      box = document.createElement("div");
-      box.id = CC_ID;
-      player.appendChild(box);
-      lastCcSignature = "";
-    } else if (box.parentElement !== player) {
-      player.appendChild(box);
-      lastCcSignature = "";
-    }
-
+    const cc = ensureCcBox(player);
     const orig = String(latestState.subtitle_orig || "").trim();
     const trans = String(latestState.subtitle_trans || "").trim();
     const shouldShow = visible && ccEnabled && Boolean(orig || trans);
+    patchProp(cc.box, "className", shouldShow ? "tr-cc-visible" : "");
     if (!shouldShow) {
-      box.classList.remove("tr-cc-visible");
-      box.style.display = "none";
-      lastCcSignature = "hidden";
       return;
     }
-    box.classList.add("tr-cc-visible");
-    box.style.display = "flex";
-    const sig = `${shouldShow}|${latestState.direction}|${orig}|${trans}`;
-    if (sig === lastCcSignature) {
-      return;
-    }
-    lastCcSignature = sig;
-
     const srcTag = latestState.direction === "es_to_en" ? "ES" : "EN";
     const tgtTag = latestState.direction === "es_to_en" ? "EN" : "ES";
-    let html = "";
-    if (orig) {
-      html += `<div class="tr-cc-orig"><span class="tr-cc-tag">${srcTag}</span>${escapeHtml(orig)}</div>`;
-    }
-    if (trans) {
-      html += `<div class="tr-cc-trans"><span class="tr-cc-tag">${tgtTag}</span>${escapeHtml(trans)}</div>`;
-    }
-    box.innerHTML = html;
+    patchStyle(cc.origRow, "display", orig ? "" : "none");
+    patchStyle(cc.transRow, "display", trans ? "" : "none");
+    patchProp(cc.origTag, "textContent", srcTag);
+    patchProp(cc.origText, "textContent", orig);
+    patchProp(cc.transTag, "textContent", tgtTag);
+    patchProp(cc.transText, "textContent", trans);
   }
 
-  function renderVoiceDropdown() {
-    const player =
-      document.querySelector("#movie_player") ||
-      document.querySelector(".html5-video-player");
-    if (!player) {
-      return;
-    }
-    let menu = document.getElementById(MENU_ID);
-    if (!menu) {
-      menu = document.createElement("div");
+  // ---------------------------------------------------------------------------
+  // Voice menu: item buttons are rebuilt only when the voice list itself changes.
+  // ---------------------------------------------------------------------------
+  let menuItemsSig = "";
+  let menuItems = [];
+
+  function ensureMenuElement(player) {
+    if (!ui.menu) {
+      const menu = makeEl("div", "");
       menu.id = MENU_ID;
+      patchStyle(menu, "display", "none");
       for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
         menu.addEventListener(evt, (e) => e.stopPropagation());
       }
       menu.addEventListener("click", (e) => {
+        if (dead) return;
         const item = e.target && e.target.closest ? e.target.closest("[data-voice-id]") : null;
         if (!item) return;
         const vid = item.getAttribute("data-voice-id");
@@ -462,14 +647,26 @@
         if (vid) {
           optimisticBusyText = `Switching to ${vname}...`;
           optimisticBusyUntil = Date.now() + 3500;
-          lastHudSignature = "";
+          paintHud();
           sendSync("voice_select", true, { voice_select: vid });
         }
       });
-      player.appendChild(menu);
-    } else if (menu.parentElement !== player) {
-      player.appendChild(menu);
+      ui.menuHeader = makeEl("div", "tr-menu-hdr");
+      menu.appendChild(ui.menuHeader);
+      ui.menu = menu;
     }
+    if (ui.menu.parentElement !== player) {
+      player.appendChild(ui.menu);
+    }
+    return ui.menu;
+  }
+
+  function renderVoiceDropdown() {
+    const player = findPlayer();
+    if (!player) {
+      return;
+    }
+    const menu = ensureMenuElement(player);
 
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
     const langTag = latestState.direction === "es_to_en" ? "English" : "Spanish";
@@ -477,20 +674,37 @@
     const filtered = allVoices.filter((v) => v && v.gender === gender);
     const list = filtered.length ? filtered : allVoices;
 
-    let html = `<div class="tr-menu-hdr">${langTag} &bull; ${gender}</div>`;
-    for (const v of list) {
-      const isSel = v.id === latestState.voice_id;
-      const cls = isSel ? "tr-menu-item selected" : "tr-menu-item";
-      const safeName = escapeHtml(v.name || v.id);
-      const safeId = escapeHtml(v.id || "");
-      html += `<button type="button" class="${cls}" data-voice-id="${safeId}" data-voice-name="${safeName}"><span>${safeName}</span><span>${isSel ? "&#10003;" : ""}</span></button>`;
+    patchProp(ui.menuHeader, "textContent", `${langTag} • ${gender}`);
+
+    const sig = list.map((v) => `${v.id || ""}\u0001${v.name || v.id || ""}`).join("\u0002");
+    if (sig !== menuItemsSig) {
+      menuItemsSig = sig;
+      for (const old of menuItems) {
+        menu.removeChild(old.btn);
+        written.delete(old.btn);
+      }
+      menuItems = list.map((v) => {
+        const name = String(v.name || v.id || "");
+        const btn = makeEl("button", "tr-menu-item");
+        btn.setAttribute("type", "button");
+        btn.setAttribute("data-voice-id", String(v.id || ""));
+        btn.setAttribute("data-voice-name", name);
+        const label = makeEl("span", "", name);
+        const mark = makeEl("span", "");
+        btn.appendChild(label);
+        btn.appendChild(mark);
+        menu.appendChild(btn);
+        return { id: v.id, btn, mark };
+      });
     }
-    menu.innerHTML = html;
-    menu.style.display = "flex";
-    const hud = document.getElementById(HUD_ID);
-    if (hud) {
-      hud.classList.add("menu-open");
+    for (const item of menuItems) {
+      const isSel = item.id === latestState.voice_id;
+      patchProp(item.btn, "className", isSel ? "tr-menu-item selected" : "tr-menu-item");
+      patchProp(item.mark, "textContent", isSel ? "✓" : "");
     }
+    patchStyle(menu, "display", "flex");
+    hudFlags.menuOpen = true;
+    applyHudClass();
   }
 
   function onDocClick() {
@@ -498,212 +712,266 @@
       closeVoiceMenu();
     }
   }
-  document.addEventListener("click", onDocClick);
+  listen(document, "click", onDocClick);
 
-  function ensureHudElement() {
-    ensureHudStyles();
-    const player =
-      document.querySelector("#movie_player") ||
-      document.querySelector(".html5-video-player");
-    if (!player) {
-      return null;
-    }
-    let hud = document.getElementById(HUD_ID);
-    if (!hud) {
-      hud = document.createElement("div");
-      hud.id = HUD_ID;
-      Object.assign(hud.style, {
-        position: "absolute",
-        top: "12px",
-        right: "14px",
-        zIndex: "75",
-        display: "none",
-        alignItems: "center",
-        gap: "5px",
-        padding: "4px 8px",
-        borderRadius: "999px",
-        backgroundColor: "rgba(15, 23, 42, 0.84)",
-        border: "1px solid rgba(52, 211, 153, 0.5)",
-        color: "#F8FAFC",
-        fontFamily: "'Segoe UI', Roboto, Arial, sans-serif",
-        fontSize: "11.5px",
-        fontWeight: "600",
-        pointerEvents: "auto",
-        userSelect: "none",
-        boxShadow: "0 4px 16px rgba(0, 0, 0, 0.5)",
-        backdropFilter: "blur(8px)"
-      });
-      for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
-        hud.addEventListener(evt, (e) => e.stopPropagation());
-      }
-      hud.addEventListener("click", (e) => {
-        const target = e.target && e.target.closest ? e.target.closest("[data-action]") : null;
-        if (!target) {
-          return;
-        }
-        const action = target.getAttribute("data-action");
-        const video = findMainVideo();
+  // ---------------------------------------------------------------------------
+  // The pill: created once, kept for its whole life.
+  // ---------------------------------------------------------------------------
+  function buildHud() {
+    const hud = document.createElement("div");
+    hud.id = HUD_ID;
+    Object.assign(hud.style, {
+      position: "absolute",
+      top: "12px",
+      right: "14px",
+      zIndex: "75",
+      display: "none",
+      alignItems: "center",
+      gap: "5px",
+      padding: "4px 8px",
+      borderRadius: "999px",
+      backgroundColor: "rgba(15, 23, 42, 0.84)",
+      border: "1px solid rgba(52, 211, 153, 0.52)",
+      color: "#F8FAFC",
+      fontFamily: "'Segoe UI', Roboto, Arial, sans-serif",
+      fontSize: "11.5px",
+      fontWeight: "600",
+      pointerEvents: "auto",
+      userSelect: "none",
+      boxShadow: "0 4px 16px rgba(0, 0, 0, 0.5)",
+      backdropFilter: "blur(8px)"
+    });
+    ui.hud = hud;
 
-        if (action === "toggle_power") {
-          closeVoiceMenu();
-          const isRunning =
-            latestState.session_state === "active" || latestState.session_state === "preparing";
-          const nextPower = isRunning ? "stop" : "start";
-          optimisticBusyText = isRunning ? "Stopping..." : "Preparing 0:00...";
-          optimisticBusyUntil = Date.now() + 8000;
-          lastHudSignature = "";
-          if (!isRunning && video) {
-            // STRICT ZERO-LEAK: immediately mute, freeze, and rewind to 0:00 in browser!
-            localHoldAt = 0;
-            localHoldUntil = Date.now() + 20000;
-            enforceFreeze(video, 0);
-          } else if (isRunning && video) {
-            releaseFreeze(video);
-          }
-          sendSync("toggle_power", true, { power_action: nextPower });
-          return;
-        }
-        if (action === "toggle_cc") {
-          closeVoiceMenu();
-          ccEnabled = !ccEnabled;
-          try {
-            localStorage.setItem("traductor_cc_enabled", ccEnabled ? "1" : "0");
-          } catch (_e) {}
-          lastHudSignature = "";
-          lastCcSignature = "";
-          renderHud(
-            true,
-            wasControlledByTraductor,
-            video ? video.playbackRate : 1.0,
-            video ? Boolean(video.paused) : false,
-            ""
-          );
-          renderSubtitlesBox(true);
-          return;
-        }
-        if (action === "restart") {
-          closeVoiceMenu();
-          optimisticBusyText = "Restarting 0:00...";
-          optimisticBusyUntil = Date.now() + 3000;
-          lastHudSignature = "";
-          if (video) {
-            video.currentTime = 0;
-          }
-          sendSync("restart_video", true);
-          return;
-        }
-        if (action === "toggle_dir") {
-          closeVoiceMenu();
-          const nextDir = latestState.direction === "es_to_en" ? "en_to_es" : "es_to_en";
-          optimisticBusyText =
-            nextDir === "es_to_en" ? "ES (orig) &rarr; EN..." : "EN (orig) &rarr; ES...";
-          optimisticBusyUntil = Date.now() + 6000;
-          lastHudSignature = "";
-          if (latestState.session_state === "active" && video) {
-            localHoldAt = 0;
-            localHoldUntil = Date.now() + 20000;
-            enforceFreeze(video, 0);
-          }
-          sendSync("direction_switch", true, { direction_switch: nextDir });
-          return;
-        }
-        if (action === "gender") {
-          closeVoiceMenu();
-          const chosen = target.getAttribute("data-gender");
-          if (chosen === "Male" || chosen === "Female") {
-            optimisticBusyText = chosen === "Female" ? "Female voice..." : "Male voice...";
-            optimisticBusyUntil = Date.now() + 3500;
-            lastHudSignature = "";
-            sendSync("gender_switch", true, { gender_switch: chosen });
-          }
-          return;
-        }
-        if (action === "toggle_voices") {
-          if (voiceMenuOpen) {
-            closeVoiceMenu();
-          } else {
-            voiceMenuOpen = true;
-            renderVoiceDropdown();
-          }
-        }
-      });
-      player.appendChild(hud);
-      // Force fresh render whenever a new HUD element is created (e.g. after YouTube rebuilds #movie_player!)
-      lastHudSignature = "";
-    } else if (hud.parentElement !== player) {
-      player.appendChild(hud);
-      lastHudSignature = "";
+    const power = makeButton("tr-power", "toggle_power", "Start live dubbing", "▶ ON");
+    const dir = makeButton(
+      "tr-chip",
+      "toggle_dir",
+      "Original language to translated language",
+      "EN (orig) → ES"
+    );
+    const male = makeButton("tr-seg-btn active", "gender", "Male voice", "♂");
+    male.setAttribute("data-gender", "Male");
+    const female = makeButton("tr-seg-btn", "gender", "Female voice", "♀");
+    female.setAttribute("data-gender", "Female");
+    const seg = makeEl("span", "tr-seg");
+    seg.appendChild(male);
+    seg.appendChild(female);
+    const voice = makeButton("tr-chip tr-voice", "toggle_voices", "Choose voice", "David ▾");
+    const cc = makeButton("tr-chip cc-on", "toggle_cc", "Hide subtitles", "CC");
+    const restart = makeButton("tr-icon-btn", "restart", "Restart from 0:00", "↻");
+
+    const status = makeEl("span", "tr-status");
+    const spinner = makeEl("span", "tr-spinner");
+    const statusText = makeEl("span", "tr-status-text");
+    statusText.setAttribute("data-role", "status");
+    status.appendChild(spinner);
+    status.appendChild(statusText);
+
+    hud.appendChild(power);
+    hud.appendChild(makeEl("span", "tr-sep"));
+    hud.appendChild(dir);
+    hud.appendChild(seg);
+    hud.appendChild(voice);
+    hud.appendChild(cc);
+    hud.appendChild(restart);
+    hud.appendChild(makeEl("span", "tr-sep"));
+    hud.appendChild(status);
+
+    ui.parts = { power, dir, male, female, voice, cc, restart, status, statusText };
+
+    for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
+      hud.addEventListener(evt, (e) => e.stopPropagation());
     }
+    hud.addEventListener("click", onHudClick);
     return hud;
   }
 
-  function renderHud(visible, controlling, rate, paused, busyMessage) {
+  function ensureHudElement() {
+    ensureHudStyles();
+    const player = findPlayer();
+    if (!player) {
+      return null;
+    }
+    if (!ui.hud) {
+      buildHud();
+    }
+    // Re-attach (never rebuild) when YouTube replaced #movie_player.
+    if (ui.hud.parentElement !== player) {
+      player.appendChild(ui.hud);
+    }
+    return ui.hud;
+  }
+
+  function onHudClick(e) {
+    if (dead) {
+      return;
+    }
+    const target = e.target && e.target.closest ? e.target.closest("[data-action]") : null;
+    if (!target || target.disabled) {
+      return;
+    }
+    const action = target.getAttribute("data-action");
+    const video = findMainVideo();
+
+    // While busy or offline the controls keep their place but ignore clicks (only the power button works).
+    if (action !== "toggle_power" && (hudFlags.busy || hudFlags.offline)) {
+      return;
+    }
+
+    if (action === "toggle_power") {
+      closeVoiceMenu();
+      if (hudFlags.offline) {
+        return;
+      }
+      const isRunning =
+        latestState.session_state === "active" || latestState.session_state === "preparing";
+      const nextPower = isRunning ? "stop" : "start";
+      optimisticBusyText = isRunning ? "Stopping..." : "Preparing 0:00...";
+      optimisticBusyUntil = Date.now() + 8000;
+      if (!isRunning && video) {
+        // STRICT ZERO-LEAK: immediately mute, freeze, and rewind to 0:00 in browser!
+        localHoldAt = 0;
+        localHoldUntil = Date.now() + 20000;
+        enforceFreeze(video, 0);
+      } else if (isRunning && video) {
+        releaseFreeze(video);
+      }
+      paintHud();
+      sendSync("toggle_power", true, { power_action: nextPower });
+      return;
+    }
+    if (action === "toggle_cc") {
+      closeVoiceMenu();
+      ccEnabled = !ccEnabled;
+      try {
+        localStorage.setItem("traductor_cc_enabled", ccEnabled ? "1" : "0");
+      } catch (_e) {}
+      paintHud();
+      renderSubtitlesBox(true);
+      return;
+    }
+    if (action === "restart") {
+      closeVoiceMenu();
+      optimisticBusyText = "Restarting 0:00...";
+      optimisticBusyUntil = Date.now() + 3000;
+      if (video) {
+        video.currentTime = 0;
+      }
+      paintHud();
+      sendSync("restart_video", true);
+      return;
+    }
+    if (action === "toggle_dir") {
+      closeVoiceMenu();
+      const nextDir = latestState.direction === "es_to_en" ? "en_to_es" : "es_to_en";
+      optimisticBusyText =
+        nextDir === "es_to_en" ? "ES (orig) → EN..." : "EN (orig) → ES...";
+      optimisticBusyUntil = Date.now() + 6000;
+      if (latestState.session_state === "active" && video) {
+        localHoldAt = 0;
+        localHoldUntil = Date.now() + 20000;
+        enforceFreeze(video, 0);
+      }
+      paintHud();
+      sendSync("direction_switch", true, { direction_switch: nextDir });
+      return;
+    }
+    if (action === "gender") {
+      closeVoiceMenu();
+      const chosen = target.getAttribute("data-gender");
+      if (chosen === "Male" || chosen === "Female") {
+        optimisticBusyText = chosen === "Female" ? "Female voice..." : "Male voice...";
+        optimisticBusyUntil = Date.now() + 3500;
+        paintHud();
+        sendSync("gender_switch", true, { gender_switch: chosen });
+      }
+      return;
+    }
+    if (action === "toggle_voices") {
+      if (voiceMenuOpen) {
+        closeVoiceMenu();
+      } else {
+        voiceMenuOpen = true;
+        renderVoiceDropdown();
+      }
+    }
+  }
+
+  // Store what the pill should show and paint it. Callers pass server/optimistic state only.
+  function renderHud(visible, controlling, busyMessage) {
+    hudModel.visible = visible;
+    hudModel.controlling = controlling;
+    hudModel.busyMessage = busyMessage || "";
+    paintHud();
+  }
+
+  // Compute the wanted value of every dynamic property and patch only the ones that differ.
+  function paintHud() {
+    if (dead) {
+      return;
+    }
     const hud = ensureHudElement();
     if (!hud) {
       return;
     }
-    if (!visible) {
+    if (!hudModel.visible) {
       closeVoiceMenu();
-      hud.classList.remove("tr-visible");
-      hud.style.display = "none";
-      lastHudSignature = "hidden";
+      hudFlags.visible = false;
+      applyHudClass();
       renderSubtitlesBox(false);
       return;
     }
-    // Always re-assert visibility even when HTML signature hasn't changed!
-    hud.classList.add("tr-visible");
-    hud.style.display = "inline-flex";
 
-    const activeBusy =
-      busyMessage || (Date.now() < optimisticBusyUntil ? optimisticBusyText : "");
-    const pct = Math.round((rate || 1.0) * 100);
-    const isRunning = controlling || latestState.session_state === "active";
+    const offline = appOffline;
+    const activeBusy = offline
+      ? ""
+      : hudModel.busyMessage || (Date.now() < optimisticBusyUntil ? optimisticBusyText : "");
+    const busy = Boolean(activeBusy);
+    const isRunning = !offline && (hudModel.controlling || latestState.session_state === "active");
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
     const dirLabel =
-      latestState.direction === "es_to_en" ? "ES (orig) &rarr; EN" : "EN (orig) &rarr; ES";
-    const voiceShort = escapeHtml(latestState.voice_name || "Voice");
-    const sig = `${isRunning}|${pct}|${paused}|${gender}|${dirLabel}|${voiceShort}|${ccEnabled}|${activeBusy}`;
-    if (sig === lastHudSignature) {
-      return;
-    }
-    lastHudSignature = sig;
+      latestState.direction === "es_to_en" ? "ES (orig) → EN" : "EN (orig) → ES";
+    const voiceShort = String(latestState.voice_name || "Voice");
+    const locked = busy || offline;
+    const p = ui.parts;
 
-    if (activeBusy) {
+    if (busy) {
       closeVoiceMenu();
-      hud.classList.add("busy");
-      hud.style.borderColor = "rgba(251, 191, 36, 0.85)";
-      hud.innerHTML =
-        `<span class="tr-spinner"></span>` +
-        `<span style="color:#FDE68A">${activeBusy}</span>`;
-      return;
     }
-    hud.classList.remove("busy");
+    hudFlags.visible = true;
+    hudFlags.running = isRunning;
+    hudFlags.offline = offline;
+    hudFlags.busy = busy;
+    applyHudClass();
+    patchAttr(hud, "data-state", offline ? "offline" : busy ? "busy" : isRunning ? "running" : "idle");
 
-    const powerCls = isRunning ? "tr-power running" : "tr-power";
-    const powerHtml = isRunning ? `&#9632; OFF` : `&#9654; ON`;
-    const powerTitle = isRunning ? "Stop dubbing & restore audio" : "Start live dubbing";
-    const speedTag = isRunning && !paused ? `<span class="tr-speed">${pct}%</span>` : "";
-    const maleCls = gender === "Male" ? "tr-seg-btn active" : "tr-seg-btn";
-    const femCls = gender === "Female" ? "tr-seg-btn active" : "tr-seg-btn";
-    const ccCls = ccEnabled ? "tr-chip cc-on" : "tr-chip";
-    const ccTitle = ccEnabled ? "Hide subtitles" : "Show subtitles";
+    patchProp(p.power, "className", isRunning ? "tr-power running" : "tr-power");
+    patchProp(p.power, "textContent", isRunning ? "■ OFF" : "▶ ON");
+    patchProp(p.power, "title", isRunning ? "Stop dubbing & restore audio" : "Start live dubbing");
+    patchProp(p.power, "disabled", offline);
 
-    hud.style.borderColor = isRunning
-      ? "rgba(248, 113, 113, 0.72)"
-      : "rgba(52, 211, 153, 0.52)";
+    patchProp(p.dir, "textContent", dirLabel);
+    patchProp(p.dir, "disabled", locked);
+    patchProp(p.male, "className", gender === "Male" ? "tr-seg-btn active" : "tr-seg-btn");
+    patchProp(p.male, "disabled", locked);
+    patchProp(p.female, "className", gender === "Female" ? "tr-seg-btn active" : "tr-seg-btn");
+    patchProp(p.female, "disabled", locked);
+    patchProp(p.voice, "textContent", `${voiceShort} ▾`);
+    patchProp(p.voice, "disabled", locked);
+    patchProp(p.cc, "className", ccEnabled ? "tr-chip cc-on" : "tr-chip");
+    patchProp(p.cc, "title", ccEnabled ? "Hide subtitles" : "Show subtitles");
+    patchProp(p.cc, "disabled", locked);
+    patchProp(p.restart, "disabled", locked);
 
-    hud.innerHTML =
-      `<button type="button" class="${powerCls}" data-action="toggle_power" title="${powerTitle}">${powerHtml}</button>` +
-      speedTag +
-      `<span class="tr-sep"></span>` +
-      `<button type="button" class="tr-chip" data-action="toggle_dir" title="Original language to translated language">${dirLabel}</button>` +
-      `<span class="tr-seg">` +
-      `<button type="button" class="${maleCls}" data-action="gender" data-gender="Male" title="Male voice">&#9794;</button>` +
-      `<button type="button" class="${femCls}" data-action="gender" data-gender="Female" title="Female voice">&#9792;</button>` +
-      `</span>` +
-      `<button type="button" class="tr-chip" data-action="toggle_voices" title="Choose voice">${voiceShort} &#9662;</button>` +
-      `<button type="button" class="${ccCls}" data-action="toggle_cc" title="${ccTitle}">CC</button>` +
-      `<button type="button" class="tr-icon-btn" data-action="restart" title="Restart from 0:00">&#8635;</button>`;
+    const statusText = offline ? "App not running" : activeBusy;
+    patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
+    patchProp(p.statusText, "textContent", statusText);
+    patchProp(p.statusText, "title", statusText);
+
+    if (voiceMenuOpen) {
+      renderVoiceDropdown();
+    }
   }
 
   function restoreNormalSpeed(video) {
@@ -719,10 +987,20 @@
     if (!video || video === boundVideo) {
       return;
     }
+    if (typeof unbindVideo === "function") {
+      unbindVideo();
+      unbindVideo = null;
+    }
     boundVideo = video;
-    video.addEventListener(
+    const undo = [];
+    const on = (evtName, fn, opts) => {
+      video.addEventListener(evtName, fn, opts);
+      undo.push(() => video.removeEventListener(evtName, fn, opts));
+    };
+    on(
       "play",
       () => {
+        if (dead) return;
         // STRICT ZERO-LEAK GUARD 1: block YouTube auto-resuming while preparing!
         if (isFreezeActive()) {
           enforceFreeze(video, localHoldAt);
@@ -739,9 +1017,8 @@
           localHoldUntil = Date.now() + 15000;
           optimisticBusyText = "Loading new video...";
           optimisticBusyUntil = Date.now() + 15000;
-          lastHudSignature = "";
           enforceFreeze(video, 0);
-          renderHud(true, false, 1.0, true, optimisticBusyText);
+          renderHud(true, false, optimisticBusyText);
           sendSync("video_changed", true);
           return;
         }
@@ -750,14 +1027,23 @@
       { passive: true }
     );
     for (const evtName of ["pause", "seeking", "seeked"]) {
-      video.addEventListener(
+      on(
         evtName,
         () => {
-          sendSync(evtName, true);
+          if (!dead) {
+            sendSync(evtName, true);
+          }
         },
         { passive: true }
       );
     }
+    unbindVideo = () => {
+      for (const fn of undo.splice(0)) {
+        try {
+          fn();
+        } catch (_e) {}
+      }
+    };
   }
 
   function isYouTubeVideoPage() {
@@ -770,7 +1056,28 @@
     );
   }
 
+  // One failed reply/attempt. Only after the threshold the pill shows a STEADY "App not running" state.
+  function noteSyncFailure(video) {
+    consecutiveErrors += 1;
+    // Never flicker on a single slow tick — only after 6 consecutive failures (~2s offline)!
+    if (consecutiveErrors >= 6) {
+      appOffline = true;
+      restoreNormalSpeed(video);
+      releaseFreeze(video);
+      renderHud(true, false, "");
+      renderSubtitlesBox(false);
+    }
+  }
+
   function sendSync(eventName, urgent, extraFields) {
+    if (dead) {
+      return;
+    }
+    // Extension reloaded/removed: this orphan script must stop everything and never touch the pill again.
+    if (!contextAlive()) {
+      cleanup();
+      return;
+    }
     // Recover automatically if a previous Chrome service-worker message stalled
     if (inFlight && Date.now() - inFlightSince > 2200) {
       inFlight = false;
@@ -782,7 +1089,7 @@
     if (!isYouTubeVideoPage() || !video) {
       restoreNormalSpeed(video);
       releaseFreeze(video);
-      renderHud(false, false, 1.0, false, "");
+      renderHud(false, false, "");
       return;
     }
 
@@ -805,7 +1112,6 @@
       localHoldUntil = Date.now() + 15000;
       optimisticBusyText = "Loading new video...";
       optimisticBusyUntil = Date.now() + 15000;
-      lastHudSignature = "";
       enforceFreeze(video, 0);
     }
 
@@ -848,20 +1154,28 @@
 
     try {
       chrome.runtime.sendMessage({ type: "traductor_yt_sync", payload }, (resp) => {
+        if (dead) {
+          return;
+        }
         if (!urgent && !urlChanged) {
           inFlight = false;
         }
-        if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data) {
-          consecutiveErrors += 1;
-          // Never flicker/hide on a single slow tick — only hide after 6 consecutive failures (~2s offline)!
-          if (consecutiveErrors >= 6) {
-            restoreNormalSpeed(video);
-            releaseFreeze(video);
-            renderHud(false, false, 1.0, false, "");
-          }
+        let runtimeError = null;
+        try {
+          runtimeError = chrome.runtime.lastError;
+        } catch (err) {
+          runtimeError = err || new Error("Extension context invalidated.");
+        }
+        if ((runtimeError && isInvalidatedError(runtimeError)) || !contextAlive()) {
+          cleanup();
+          return;
+        }
+        if (runtimeError || !resp || !resp.ok || !resp.data) {
+          noteSyncFailure(video);
           return;
         }
         consecutiveErrors = 0;
+        appOffline = false;
 
         const data = resp.data;
         latestState = {
@@ -935,50 +1249,45 @@
           if (data.controlling && Math.abs(video.playbackRate - target) > 0.005) {
             video.playbackRate = target;
           }
-          renderHud(true, true, video.playbackRate, Boolean(video.paused), data.busy_message || "");
+          renderHud(true, true, data.busy_message || "");
           renderSubtitlesBox(true);
         } else {
           restoreNormalSpeed(video);
-          renderHud(true, false, video.playbackRate, Boolean(video.paused), data.busy_message || "");
+          renderHud(true, false, data.busy_message || "");
           renderSubtitlesBox(false);
         }
       });
-    } catch (_err) {
+    } catch (err) {
       if (!urgent && !urlChanged) {
         inFlight = false;
       }
-      consecutiveErrors += 1;
-      if (consecutiveErrors >= 6) {
-        restoreNormalSpeed(video);
-        releaseFreeze(video);
-        renderHud(false, false, 1.0, false, "");
+      if (isInvalidatedError(err) || !contextAlive()) {
+        cleanup();
+        return;
       }
+      noteSyncFailure(video);
     }
   }
 
+  // Only make sure the pill is attached to the player and visible; render state is never reset.
   function ensureHudShownNow() {
-    if (!isYouTubeVideoPage()) {
+    if (dead || !isYouTubeVideoPage()) {
       return;
     }
     const video = findMainVideo();
     if (!video) {
       return;
     }
-    lastHudSignature = "";
-    lastCcSignature = "";
     inFlight = false;
-    consecutiveErrors = 0;
-    renderHud(
-      true,
-      wasControlledByTraductor || latestState.session_state === "active",
-      video.playbackRate,
-      Boolean(video.paused),
-      ""
-    );
+    hudModel.visible = true;
+    paintHud();
     sendSync("tick", true);
   }
 
   function onVisibilityChange() {
+    if (dead) {
+      return;
+    }
     const video = findMainVideo();
     if (document.visibilityState === "hidden") {
       closeVoiceMenu();
@@ -990,20 +1299,23 @@
       ensureHudShownNow();
     }
   }
-  document.addEventListener("visibilitychange", onVisibilityChange);
+  listen(document, "visibilitychange", onVisibilityChange);
 
   function onWindowFocus() {
     ensureHudShownNow();
   }
-  window.addEventListener("focus", onWindowFocus);
+  listen(window, "focus", onWindowFocus);
 
   function onYtNavigateFinish() {
     boundVideo = null;
     ensureHudShownNow();
   }
-  window.addEventListener("yt-navigate-finish", onYtNavigateFinish);
+  listen(window, "yt-navigate-finish", onYtNavigateFinish);
 
   function onRuntimeMessage(msg, _sender, sendResponse) {
+    if (dead) {
+      return false;
+    }
     if (msg && msg.type === "traductor_tab_activated") {
       ensureHudShownNow();
       sendResponse({ ok: true });
@@ -1013,19 +1325,9 @@
   }
   if (chrome && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    disposers.push(() => chrome.runtime.onMessage.removeListener(onRuntimeMessage));
   }
 
-  const timerId = setInterval(() => sendSync("tick", false), 180);
-  window.__traductorBridgeCleanup = () => {
-    clearInterval(timerId);
-    window.removeEventListener("message", onPageMessage);
-    document.removeEventListener("click", onDocClick);
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-    window.removeEventListener("focus", onWindowFocus);
-    window.removeEventListener("yt-navigate-finish", onYtNavigateFinish);
-    if (chrome && chrome.runtime && chrome.runtime.onMessage) {
-      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
-    }
-  };
+  timerId = setInterval(() => sendSync("tick", false), 180);
   sendSync("tick", true);
 })();
