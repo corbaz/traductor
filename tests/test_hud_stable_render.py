@@ -33,6 +33,7 @@ CHECK_NAMES = [
     "s22_busy_click_on_control_is_ignored",
     "s22_idle_click_still_sends_direction_switch",
     "s23_no_speed_percentage_in_pill",
+    "viewer_playback_speed_is_never_changed",
     "e_timers_cleared_after_context_invalidated",
     "e_listeners_removed_after_context_invalidated",
     "e_no_pill_write_after_context_invalidated",

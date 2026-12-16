@@ -222,7 +222,6 @@ class FloatingSubtitleOverlay(QWidget):
         self,
         event: TranslationEvent,
         auto_pause: bool = False,
-        video_speed_pct: int | None = None,
         direction: str = "en_to_es",
     ) -> None:
         src_tag = "ES" if direction == "es_to_en" else "EN"
@@ -230,8 +229,6 @@ class FloatingSubtitleOverlay(QWidget):
         mode_tag = f"LIVE {src_tag}→{tgt_tag}"
         if auto_pause:
             mode_tag += " · SYNC PAUSED"
-        if video_speed_pct is not None:
-            mode_tag += f" · Video {video_speed_pct}%"
         self.badge_label.setText(f"⠿  ● {mode_tag} — Drag anywhere")
         self.en_label.setText(f"{src_tag}: {event.source_text}")
         self.es_label.setText(f"{tgt_tag}: {event.translated_text}")

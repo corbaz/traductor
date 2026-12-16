@@ -76,7 +76,6 @@ class YoutubeSpeedBridgeServer:
 
         self._lock = threading.Lock()
         self._caption_cond = threading.Condition(self._lock)
-        self._target_rate = 1.0
         self._controlling = False
         self._session_state = "idle"
         self._direction = "en_to_es"
@@ -113,11 +112,6 @@ class YoutubeSpeedBridgeServer:
     @property
     def port(self) -> int:
         return self._actual_port
-
-    @property
-    def target_rate(self) -> float:
-        with self._lock:
-            return self._target_rate
 
     @property
     def is_connected(self) -> bool:
@@ -193,7 +187,6 @@ class YoutubeSpeedBridgeServer:
                             "pid": os.getpid(),
                             "connected": bridge.is_connected,
                             "controlling": bridge.is_controlling,
-                            "target_rate": bridge.target_rate,
                             "reported_rate": bridge.last_reported_rate,
                         },
                     )
@@ -251,7 +244,7 @@ class YoutubeSpeedBridgeServer:
         return True
 
     def stop(self) -> None:
-        self.reset_rate()
+        self.release_control()
         srv = self._server
         self._server = None
         if srv is not None:
@@ -264,15 +257,13 @@ class YoutubeSpeedBridgeServer:
             self._thread.join(timeout=1.0)
         self._thread = None
 
-    def set_target_rate(self, rate: float, controlling: bool = True) -> None:
-        clamped = round(max(0.85, min(1.00, float(rate))), 3)
+    def set_controlling(self, controlling: bool) -> None:
+        """Tells the browser tab whether its video is being dubbed. Its speed is the viewer's own."""
         with self._lock:
-            self._target_rate = clamped
             self._controlling = bool(controlling)
 
-    def reset_rate(self) -> None:
+    def release_control(self) -> None:
         with self._lock:
-            self._target_rate = 1.0
             self._controlling = False
             self._subtitle_orig = ""
             self._subtitle_trans = ""
@@ -519,7 +510,6 @@ class YoutubeSpeedBridgeServer:
                 return {
                     "app_version": APP_VERSION,
                     "session_state": self._session_state,
-                    "target_rate": 1.0,
                     "controlling": False,
                     "direction": self._direction,
                     "voice_id": self._voice_id,
@@ -603,7 +593,6 @@ class YoutubeSpeedBridgeServer:
             reply = {
                 "app_version": APP_VERSION,
                 "session_state": self._session_state,
-                "target_rate": self._target_rate,
                 "controlling": self._controlling,
                 "direction": self._direction,
                 "voice_id": self._voice_id,

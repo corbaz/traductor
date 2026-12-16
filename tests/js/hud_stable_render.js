@@ -429,6 +429,16 @@ function isDisplayed(hud) {
   const env = makeEnv();
   env.state.reply = scriptedReply(0);
   env.video.paused = false;
+  // The viewer watches at their own speed; the script must leave it alone.
+  let ownSpeed = 1.5;
+  let speedWrites = 0;
+  Object.defineProperty(env.video, "playbackRate", {
+    get: () => ownSpeed,
+    set: (value) => {
+      speedWrites += 1;
+      ownSpeed = value;
+    }
+  });
   env.load();
 
   const hud0 = env.hud();
@@ -459,6 +469,13 @@ function isDisplayed(hud) {
       idleShape = shape;
     }
   }
+  env.state.reply = idleReply();
+  env.tick();
+  check(
+    "viewer_playback_speed_is_never_changed",
+    speedWrites === 0 && ownSpeed === 1.5,
+    `playbackRate written ${speedWrites} time(s), now ${ownSpeed}`
+  );
 
   const hudEnd = env.hud();
   const buttonsEnd = hudEnd ? buttons(env) : [];

@@ -9,13 +9,13 @@ function refreshPopup() {
       badge.textContent = "APP CLOSED";
       badge.className = "badge";
       metric.textContent = "100%";
-      detail.textContent = "Start the Traductor desktop app to enable automatic speed coordination.";
+      detail.textContent = "Start the Traductor desktop app to dub this video.";
       if (versionEl) versionEl.textContent = "App version: offline";
       return;
     }
 
     const st = resp.state;
-    const pct = Math.round((st.controlling ? st.targetRate : st.playbackRate || 1.0) * 100);
+    const pct = Math.round((st.playbackRate || 1.0) * 100);
     metric.textContent = `${pct}%`;
     if (versionEl) {
       versionEl.textContent = st.appVersion ? `App version: ${st.appVersion}` : "App version: active";
@@ -25,8 +25,8 @@ function refreshPopup() {
       badge.textContent = "DUBBING LIVE";
       badge.className = "badge ok";
       detail.textContent = st.title
-        ? `Syncing "${st.title.slice(0, 42)}" with natural Spanish speech.`
-        : "Actively pacing YouTube video for unhurried Spanish voice.";
+        ? `Dubbing "${st.title.slice(0, 42)}" at the video's own speed.`
+        : "Dubbing this video at its own speed.";
     } else {
       badge.textContent = "READY";
       badge.className = "badge standby";

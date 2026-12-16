@@ -14,7 +14,6 @@ from traductor.adapters.youtube.transcript_fetcher import (
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.youtube_prebuffer_orchestrator import (
     YoutubePreBufferOrchestrator,
-    compute_fitted_length_scale,
 )
 from traductor.domain.models import (
     CaptureSink,
@@ -62,24 +61,6 @@ today's software architecture tutorial.
     assert merged[0].english_text == "Welcome everyone to today's software architecture tutorial."
     assert merged[0].start_sec == 1.0
     assert merged[1].english_text == "We will build a double buffer engine!"
-
-
-def test_compute_fitted_length_scale_tightens_long_spanish_audio_to_fit_slot() -> None:
-    # 4.0s synthesized audio needing to fit into a 3.0s slot -> tightens below base 0.95
-    scale = compute_fitted_length_scale(
-        base_scale=0.95,
-        synthesized_duration_sec=4.0,
-        slot_duration_sec=3.0,
-    )
-    assert 0.68 <= scale < 0.80
-
-    # 2.0s audio in a 3.5s slot -> keeps natural base_scale
-    natural = compute_fitted_length_scale(
-        base_scale=0.95,
-        synthesized_duration_sec=2.0,
-        slot_duration_sec=3.5,
-    )
-    assert natural == 0.95
 
 
 def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookaheads(

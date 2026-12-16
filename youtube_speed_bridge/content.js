@@ -24,7 +24,7 @@
     }
   }
 
-  let wasControlledByTraductor = false;
+  let dubbingThisTab = false;
   let inFlight = false;
   let inFlightSince = 0;
   let consecutiveErrors = 0;
@@ -974,15 +974,6 @@
     }
   }
 
-  function restoreNormalSpeed(video) {
-    if (wasControlledByTraductor && video) {
-      if (Math.abs(video.playbackRate - 1.0) > 0.005) {
-        video.playbackRate = 1.0;
-      }
-      wasControlledByTraductor = false;
-    }
-  }
-
   function bindVideoEvents(video) {
     if (!video || video === boundVideo) {
       return;
@@ -1011,7 +1002,7 @@
         if (
           document.visibilityState === "visible" &&
           latestState.session_state === "active" &&
-          !wasControlledByTraductor
+          !dubbingThisTab
         ) {
           localHoldAt = 0;
           localHoldUntil = Date.now() + 15000;
@@ -1062,7 +1053,7 @@
     // Never flicker on a single slow tick — only after 6 consecutive failures (~2s offline)!
     if (consecutiveErrors >= 6) {
       appOffline = true;
-      restoreNormalSpeed(video);
+      dubbingThisTab = false;
       releaseFreeze(video);
       renderHud(true, false, "");
       renderSubtitlesBox(false);
@@ -1087,7 +1078,7 @@
     }
     const video = findMainVideo();
     if (!isYouTubeVideoPage() || !video) {
-      restoreNormalSpeed(video);
+      dubbingThisTab = false;
       releaseFreeze(video);
       renderHud(false, false, "");
       return;
@@ -1097,7 +1088,7 @@
     // Dormant paused background tabs skip polling to avoid multi-tab interference,
     // WITHOUT destroying the pill DOM so switching back shows it instantaneously!
     if (!isVisible && video.paused && !urgent) {
-      restoreNormalSpeed(video);
+      dubbingThisTab = false;
       return;
     }
 
@@ -1243,16 +1234,13 @@
           }
         }
 
+        // The video's speed is the viewer's: it is reported to the app, never changed from here.
         if (data.controlling || latestState.session_state === "active") {
-          const target = Math.max(0.85, Math.min(1.0, Number(data.target_rate || 1.0)));
-          wasControlledByTraductor = true;
-          if (data.controlling && Math.abs(video.playbackRate - target) > 0.005) {
-            video.playbackRate = target;
-          }
+          dubbingThisTab = true;
           renderHud(true, true, data.busy_message || "");
           renderSubtitlesBox(true);
         } else {
-          restoreNormalSpeed(video);
+          dubbingThisTab = false;
           renderHud(true, false, data.busy_message || "");
           renderSubtitlesBox(false);
         }
@@ -1291,7 +1279,7 @@
     const video = findMainVideo();
     if (document.visibilityState === "hidden") {
       closeVoiceMenu();
-      if (wasControlledByTraductor && video && !video.paused) {
+      if (dubbingThisTab && video && !video.paused) {
         video.pause();
         sendSync("pause", true);
       }

@@ -50,7 +50,7 @@ def test_speed_bridge_publishes_dual_subtitles_and_clears_on_reset() -> None:
         assert r1["subtitle_orig"] == "Hello everyone."
         assert r1["subtitle_trans"] == "Hola a todos."
 
-        bridge.reset_rate()
+        bridge.release_control()
         r2 = _post_json(
             sync_url,
             {

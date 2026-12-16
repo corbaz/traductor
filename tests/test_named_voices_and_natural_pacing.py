@@ -1,14 +1,9 @@
 import numpy as np
 
-from traductor.adapters.youtube.transcript_fetcher import SubtitleSegment
 from traductor.application.model_manager import (
     SPANISH_VOICE_PROFILES,
     LocalModelManager,
     resolve_spanish_voice_profile,
-)
-from traductor.application.youtube_prebuffer_orchestrator import (
-    compute_fitted_length_scale,
-    compute_natural_slot_budget,
 )
 
 
@@ -33,35 +28,6 @@ def test_spanish_voice_catalog_has_human_named_male_and_female_profiles() -> Non
     assert all(p.voice_id != "es_MX-ald-medium" for p in SPANISH_VOICE_PROFILES)
     legacy = resolve_spanish_voice_profile("es_MX-ald-medium")
     assert legacy.onnx_model_id != "es_MX-ald-medium"
-
-
-def test_natural_pacing_borrows_neighbor_slack_and_respects_gentle_speed_floor() -> None:
-    segments = [
-        # Segment 0: tight 4.0s slot (120 chars), followed by Segment 1 which is short (20 chars in 6.0s!)
-        SubtitleSegment(
-            index=0,
-            start_sec=0.0,
-            end_sec=4.0,
-            english_text="This first sentence has quite a lot of technical words packed together.",
-        ),
-        SubtitleSegment(
-            index=1,
-            start_sec=4.0,
-            end_sec=10.0,
-            english_text="Short pause here.",
-        ),
-    ]
-    # Because Segment 1 has plenty of slack (6.0s for 17 chars!), Segment 0 borrows extra breathing room
-    budget = compute_natural_slot_budget(segments, seg_idx=0)
-    assert budget > 4.30
-
-    # Gentle neural floor must never crush speech below 0.66 (no auctioneer rushing!)
-    scale = compute_fitted_length_scale(
-        base_scale=1.00,
-        synthesized_duration_sec=8.0,
-        slot_duration_sec=3.5,
-    )
-    assert scale >= 0.66
 
 
 def test_pedro_and_natalia_synthesize_distinct_spanish_voices_locally() -> None:

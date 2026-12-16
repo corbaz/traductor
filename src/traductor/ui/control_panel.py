@@ -439,12 +439,10 @@ class ControlPanelWindow(QWidget):
     def set_speed_bridge_status(
         self,
         connected: bool,
-        current_rate: float = 1.0,
         controlling: bool = False,
     ) -> None:
-        pct = int(round(current_rate * 100))
         if connected and controlling:
-            self.header_bridge_pill.setText(f"● Video: {pct}%")
+            self.header_bridge_pill.setText("● Dubbing")
             self.header_bridge_pill.setObjectName("HeaderPillActive")
             self.setup_bridge_btn.setText("Bridge Status")
         elif connected:

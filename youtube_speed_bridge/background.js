@@ -21,14 +21,13 @@ let lastState = {
   appReachable: false,
   appVersion: "",
   controlling: false,
-  targetRate: 1.0,
   playbackRate: 1.0,
   title: "",
   url: "",
   updatedAt: 0
 };
 
-function updateToolbarBadge(reachable, controlling, rate) {
+function updateToolbarBadge(reachable, controlling) {
   if (!chrome.action) {
     return;
   }
@@ -38,8 +37,7 @@ function updateToolbarBadge(reachable, controlling, rate) {
     return;
   }
   if (controlling) {
-    const pct = `${Math.round((rate || 1.0) * 100)}%`;
-    chrome.action.setBadgeText({ text: pct });
+    chrome.action.setBadgeText({ text: "DUB" });
     chrome.action.setBadgeBackgroundColor({ color: "#10B981" });
     return;
   }
@@ -103,7 +101,7 @@ async function injectIntoOpenYouTubeTabs() {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  updateToolbarBadge(false, false, 1.0);
+  updateToolbarBadge(false, false);
   injectIntoOpenYouTubeTabs();
 });
 
@@ -138,13 +136,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .then((h) => {
           lastState.appReachable = true;
           lastState.appVersion = String(h.version || "");
-          lastState.targetRate = Number(h.target_rate || 1.0);
-          updateToolbarBadge(true, lastState.controlling, lastState.targetRate);
+          updateToolbarBadge(true, lastState.controlling);
           sendResponse({ ok: true, injectedTabs: count, state: lastState });
         })
         .catch(() => {
           lastState.appReachable = false;
-          updateToolbarBadge(false, false, 1.0);
+          updateToolbarBadge(false, false);
           sendResponse({ ok: true, injectedTabs: count, state: lastState });
         });
     });
@@ -188,20 +185,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     .then((data) => {
       clearTimeout(timer);
       const controlling = Boolean(data.controlling);
-      const targetRate = Number(data.target_rate || 1.0);
       const appVer = String(data.app_version || "");
       if (controlling || tabActive || payload.visible) {
         lastState = {
           appReachable: true,
           appVersion: appVer || lastState.appVersion,
           controlling,
-          targetRate,
           playbackRate: Number(payload.playbackRate || 1.0),
           title: String(payload.title || ""),
           url: String(payload.url || ""),
           updatedAt: Date.now()
         };
-        updateToolbarBadge(true, controlling, targetRate);
+        updateToolbarBadge(true, controlling);
       }
       sendResponse({ ok: true, data });
 
@@ -219,7 +214,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       clearTimeout(timer);
       lastState.appReachable = false;
       lastState.controlling = false;
-      updateToolbarBadge(false, false, 1.0);
+      updateToolbarBadge(false, false);
       sendResponse({ ok: false });
     });
 

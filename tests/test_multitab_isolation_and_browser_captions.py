@@ -40,7 +40,7 @@ def test_background_youtube_tab_never_steals_play_command_or_triggers_video_ping
 
     try:
         sync_url = f"http://127.0.0.1:{bridge.port}/sync"
-        bridge.set_target_rate(0.92, controlling=True)
+        bridge.set_controlling(True)
 
         # Visible active Tab 2 is watching Anthropic video (BBB22222222)
         r_active = _post_json(

@@ -1,14 +1,13 @@
-"""Closed-loop zero-drift double-buffered YouTube .SRT dubbing orchestrator."""
+"""YouTube dubbing orchestrator: sentences spoken ahead of time, at an even pace, on the video clock."""
 
 from __future__ import annotations
 
 import atexit
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import threading
 import time
 
-from traductor.adapters.audio.dsp import time_stretch_pitch_preserving
 from traductor.adapters.ml.glossary import extract_video_context
 from traductor.adapters.youtube.audio_track_transcriber import (
     YouTubeAudioTrackSession,
@@ -24,6 +23,14 @@ from traductor.adapters.youtube.transcript_fetcher import (
     extract_youtube_video_id,
 )
 from traductor.application.audio_route_guard import AudioRouteGuard
+from traductor.application.dub_timeline import (
+    DEFAULT_CONFIG as TIMELINE,
+    SentenceLoad,
+    SourceSpeechRate,
+    TempoPlan,
+    config_for_voice,
+    plan_tempo,
+)
 from traductor.domain.models import (
     CaptureSink,
     HeadsetProfile,
@@ -42,22 +49,14 @@ from traductor.domain.ports import (
     VadPort,
 )
 
-# Gentle build-time WSOLA cap for natural cadence, plus live drift-recovery cap
-_MAX_WSOLA_TEMPO = 1.14
-_LIVE_CATCHUP_WSOLA_CAP = 1.22
-_MIN_PIPER_LENGTH_SCALE = 0.66
-
-# Coupled dynamic YouTube video speed bounds (imperceptible 86%..100% comfort zone)
-_MIN_COUPLED_VIDEO_RATE = 0.86
-_MIN_COUPLED_VOICE_SCALE_FACTOR = 0.84
-_MAX_COUPLED_WSOLA_TEMPO = 1.09
-
-
-@dataclass(frozen=True)
-class CoupledDubbingPlan:
-    video_playback_rate: float
-    voice_length_scale: float
-    wsola_tempo: float
+# A sentence the video has left this far behind is not spoken any more (only after a jump).
+_STALE_SENTENCE_SEC = 4.0
+# How long a chunk that is not ready yet is waited for before the video is paused.
+_CHUNK_GRACE_SEC = 0.35
+# How far ahead of a sentence its pace is planned.
+_PACE_LOOKAHEAD_SEC = 30.0
+# A sentence is spoken a second time only when its real length moves its tempo by more than this.
+_RESPEAK_TEMPO_DELTA = 0.05
 
 
 @dataclass(frozen=True)
@@ -69,131 +68,19 @@ class BufferedDubChunk:
     sample_rate: int
     mt_ms: float
     tts_ms: float
-    target_video_rate: float = 1.0
+    tempo: float = 1.0
 
     @property
     def duration_sec(self) -> float:
         return (self.pcm.shape[0] / float(self.sample_rate)) if self.sample_rate > 0 else 0.0
 
 
-def compute_fitted_length_scale(
-    base_scale: float,
-    synthesized_duration_sec: float,
-    slot_duration_sec: float,
-) -> float:
-    """Compute neural Piper length_scale so Spanish speech fits cleanly inside its video slot."""
-    if slot_duration_sec <= 0.35 or synthesized_duration_sec <= slot_duration_sec * 1.01:
-        return base_scale
-    ratio = (slot_duration_sec * 0.99) / max(0.1, synthesized_duration_sec)
-    fitted = base_scale * ratio
-    return round(max(_MIN_PIPER_LENGTH_SCALE, min(base_scale, fitted)), 3)
-
-
-def compute_natural_slot_budget(
-    segments: list[SubtitleSegment],
-    seg_idx: int,
-    max_borrow_sec: float = 0.55,
-) -> float:
-    """Compute natural speech slot budget, borrowing up to ~0.55s of slack from roomy neighbors."""
-    seg = segments[seg_idx]
-    if seg_idx + 1 >= len(segments):
-        return max(1.2, seg.end_sec - seg.start_sec + 1.0)
-
-    nxt = segments[seg_idx + 1]
-    base_slot = max(0.8, nxt.start_sec - seg.start_sec - 0.01)
-
-    if seg_idx + 2 < len(segments):
-        nxt_window = max(0.8, segments[seg_idx + 2].start_sec - nxt.start_sec)
-    else:
-        nxt_window = max(1.0, nxt.end_sec - nxt.start_sec + 0.6)
-
-    # Estimate Spanish spoken duration of next cue (~1.18x EN chars at ~15.5 chars/sec).
-    # Only borrow when the next cue has > 1.1s of genuine breathing pause, always leaving
-    # >= 0.80s of unborrowed cushion so dense consecutive sentences never accumulate drift.
-    nxt_est_spanish_sec = max(0.85, (len(nxt.english_text) * 1.18) / 15.5)
-    nxt_slack = nxt_window - nxt_est_spanish_sec
-    borrowed = min(max_borrow_sec, (nxt_slack - 0.80) * 0.50) if nxt_slack > 1.10 else 0.0
-    return round(base_slot + borrowed, 3)
-
-
-def compute_coupled_dubbing_plan(
-    natural_spanish_sec: float,
-    video_slot_sec: float,
-    base_voice_scale: float = 1.0,
-    can_adjust_video_speed: bool = True,
-    min_video_rate: float = _MIN_COUPLED_VIDEO_RATE,
-) -> CoupledDubbingPlan:
-    """Coordinate subtle YouTube video slowdown (0.86x..1.00x) with natural Spanish speech."""
-    if video_slot_sec <= 0.35 or natural_spanish_sec <= video_slot_sec * 0.99:
-        return CoupledDubbingPlan(
-            video_playback_rate=1.0,
-            voice_length_scale=base_voice_scale,
-            wsola_tempo=1.0,
-        )
-
-    if not can_adjust_video_speed:
-        fitted = compute_fitted_length_scale(base_voice_scale, natural_spanish_sec, video_slot_sec)
-        est_after = natural_spanish_sec * (fitted / max(0.1, base_voice_scale))
-        wsola = (
-            round(min(_MAX_WSOLA_TEMPO, est_after / max(0.3, video_slot_sec * 0.98)), 3)
-            if est_after > video_slot_sec * 1.01
-            else 1.0
-        )
-        return CoupledDubbingPlan(
-            video_playback_rate=1.0,
-            voice_length_scale=fitted,
-            wsola_tempo=wsola,
-        )
-
-    # First absorb Spanish syllable expansion by gently slowing YouTube inside [0.86, 1.00]
-    ideal_video_rate = video_slot_sec / max(0.2, natural_spanish_sec * 1.01)
-    if ideal_video_rate >= min_video_rate:
-        v_rate = round(min(1.0, max(min_video_rate, ideal_video_rate)), 3)
-        return CoupledDubbingPlan(
-            video_playback_rate=v_rate,
-            voice_length_scale=base_voice_scale,
-            wsola_tempo=1.0,
-        )
-
-    # Video reaches imperceptible floor (e.g. 0.86); share tiny residual gently with voice
-    v_rate = round(min_video_rate, 3)
-    wall_slot_sec = video_slot_sec / v_rate
-    min_voice_scale = round(
-        max(_MIN_PIPER_LENGTH_SCALE, base_voice_scale * _MIN_COUPLED_VOICE_SCALE_FACTOR),
-        3,
-    )
-    ratio = (wall_slot_sec * 0.99) / max(0.1, natural_spanish_sec)
-    voice_scale = round(max(min_voice_scale, min(base_voice_scale, base_voice_scale * ratio)), 3)
-    est_after_piper = natural_spanish_sec * (voice_scale / max(0.1, base_voice_scale))
-    wsola = (
-        round(min(_MAX_COUPLED_WSOLA_TEMPO, est_after_piper / max(0.3, wall_slot_sec * 0.99)), 3)
-        if est_after_piper > wall_slot_sec * 1.005
-        else 1.0
-    )
-    return CoupledDubbingPlan(
-        video_playback_rate=v_rate,
-        voice_length_scale=voice_scale,
-        wsola_tempo=wsola,
-    )
-
-
-def _estimate_initial_scale(
-    spanish_text: str,
-    slot_sec: float,
-    base_scale: float,
-) -> float:
-    """Predict a single-pass natural Piper length_scale without unnecessary pre-acceleration."""
-    if slot_sec <= 0.5 or not spanish_text:
-        return base_scale
-    est_natural_dur = len(spanish_text) / 16.0
-    if est_natural_dur <= slot_sec * 1.00:
-        return base_scale
-    ratio = (slot_sec * 0.99) / est_natural_dur
-    return round(max(_MIN_PIPER_LENGTH_SCALE, min(base_scale, base_scale * ratio)), 3)
-
-
 class YoutubePreBufferOrchestrator:
-    """Pauses YouTube once, pre-buffers 25s of time-fitted Spanish audio, and plays with 0 drift."""
+    """Speaks a video's sentences in the target language ahead of the video clock.
+
+    The video always plays at its own speed. Each sentence is synthesized once, at the tempo
+    ``dub_timeline`` plans for it, and starts at its source start or right after the previous one.
+    """
 
     def __init__(
         self,
@@ -269,6 +156,17 @@ class YoutubePreBufferOrchestrator:
         self._audio_frontier_sec = 0.0
         self._audio_seek_request_sec: float | None = None
         self._raw_cues_accum: list[RawSubtitleCue] = []
+        # Length of the video whose sentences are read from its audio as it plays; None when
+        # every sentence is known from the start (captions).
+        self._sentences_video_sec: float | None = None
+
+        # Even pace: where the last planned sentence ends on the video clock, and at what pace.
+        self._pace_lock = threading.Lock()
+        self._pace_key: tuple[int, int, int] | None = None
+        self._pace_free_sec: float | None = None
+        self._pace_shared: float | None = None
+        self._source_speech = SourceSpeechRate()
+        self._target_speech = SourceSpeechRate()
 
         atexit.register(self._safe_atexit)
 
@@ -473,7 +371,7 @@ class YoutubePreBufferOrchestrator:
             raise RuntimeError("No YouTube URL available for audio-track transcription.")
 
         if self._on_info:
-            self._on_info("Captions unavailable — downloading lightweight audio track...")
+            self._on_info("Downloading the video's audio track to read its sentences...")
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
                 busy_message="Downloading audio...",
@@ -487,7 +385,7 @@ class YoutubePreBufferOrchestrator:
             raise RuntimeError("Stopped while downloading audio track.")
 
         if self._on_info:
-            self._on_info("Transcribing opening sentences with local AI...")
+            self._on_info("Reading the opening sentences...")
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
                 busy_message="Transcribing 0:00...",
@@ -786,48 +684,13 @@ class YoutubePreBufferOrchestrator:
                 src_name = "Spanish" if self._source_lang == "es" else "English"
                 self._on_info(f"Paused at 0:00 — loading {src_name} captions for '{label}'...")
 
-            caption_err: Exception | None = None
-            raw_cues: list[RawSubtitleCue] = []
-            try:
-                raw_cues = self._fetch_cues_browser_first(
-                    query,
-                    source_lang=self._source_lang,
-                    expected_duration_sec=expected_dur,
-                )
-            except Exception as exc:
-                caption_err = exc
-
-            used_audio_track = False
-            pending_audio_terms: list[str] = []
-            pending_asr_launch: tuple[
-                YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float
-            ] | None = None
-            if (
-                not raw_cues
-                and self._audio_transcriber is not None
-                and self._asr_provider is not None
-                and extract_youtube_video_id(query) is not None
-            ):
-                try:
-                    audio_sess, asr_engine, audio_cues, frontier_sec = self._load_initial_audio_track(
-                        query=query,
-                        source_lang=self._source_lang,
-                        start_pos=start_pos,
-                        hold_at_zero=bridge_connected,
-                    )
-                    if audio_cues:
-                        raw_cues = audio_cues
-                        used_audio_track = True
-                        pending_audio_terms = list(audio_sess.protected_terms)
-                        pending_asr_launch = (audio_sess, asr_engine, audio_cues, frontier_sec)
-                except Exception as audio_exc:
-                    if caption_err is None:
-                        caption_err = audio_exc
-
-            if not raw_cues:
-                if caption_err is not None:
-                    raise caption_err
-                raise RuntimeError("No readable subtitle lines found in this video.")
+            raw_cues, pending_audio_terms, pending_asr_launch = self._load_sentences(
+                query,
+                start_pos=start_pos,
+                hold_at_zero=bridge_connected,
+                expected_duration_sec=expected_dur,
+            )
+            used_audio_track = pending_asr_launch is not None
 
             segments = (
                 self._cues_to_segments(raw_cues)
@@ -853,6 +716,7 @@ class YoutubePreBufferOrchestrator:
             with self._buffer_cond:
                 self._active_tts = tts
                 self._voice_generation += 1
+                self._forget_voice_pace()
 
             first_idx = 0
             for idx, seg in enumerate(segments):
@@ -946,7 +810,7 @@ class YoutubePreBufferOrchestrator:
             else:
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_transport_listener(None)
-                    self._speed_bridge.reset_rate()
+                    self._speed_bridge.release_control()
                 if paused_at_startup:
                     self._resume_video_reliably()
                 self._route_guard.restore_previous_output()
@@ -975,7 +839,7 @@ class YoutubePreBufferOrchestrator:
         if self._speed_bridge is not None:
             self._speed_bridge.set_transport_listener(None)
             if not preserve_freeze:
-                self._speed_bridge.reset_rate()
+                self._speed_bridge.release_control()
         self._playback.stop()
         with self._buffer_cond:
             self._buffer_cond.notify_all()
@@ -998,6 +862,64 @@ class YoutubePreBufferOrchestrator:
         if self._on_info:
             self._on_info("Stopped YouTube Pre-Buffer dubbing and restored headset audio.")
 
+    def _load_sentences(
+        self,
+        query: str,
+        start_pos: float,
+        hold_at_zero: bool,
+        expected_duration_sec: float | None = None,
+        required: bool = True,
+    ) -> tuple[
+        list[RawSubtitleCue],
+        list[str],
+        tuple[YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float] | None,
+    ]:
+        """The video's text with its timing: ``(cues, glossary terms, rolling transcription to start)``.
+
+        Full sentences read from the video's own audio track are preferred: they carry real
+        sentence boundaries, which caption cues (short rolling fragments) do not. Caption cues are
+        the fallback when the audio track cannot be had; the third value is ``None`` then.
+        """
+        audio_error: Exception | None = None
+        self._sentences_video_sec = None
+        if (
+            self._audio_transcriber is not None
+            and self._asr_provider is not None
+            and extract_youtube_video_id(query) is not None
+        ):
+            try:
+                audio_sess, asr_engine, audio_cues, frontier_sec = self._load_initial_audio_track(
+                    query=query,
+                    source_lang=self._source_lang,
+                    start_pos=start_pos,
+                    hold_at_zero=hold_at_zero,
+                )
+                if audio_cues:
+                    self._sentences_video_sec = float(audio_sess.duration_sec)
+                    self._audio_frontier_sec = float(frontier_sec)
+                    return (
+                        audio_cues,
+                        list(audio_sess.protected_terms),
+                        (audio_sess, asr_engine, audio_cues, frontier_sec),
+                    )
+            except Exception as exc:
+                audio_error = exc
+
+        extra = {} if expected_duration_sec is None else {"expected_duration_sec": expected_duration_sec}
+        try:
+            cues = self._fetch_cues_browser_first(query, source_lang=self._source_lang, **extra)
+        except Exception:
+            if required or audio_error is not None:
+                raise
+            cues = []
+        if cues:
+            return cues, [], None
+        if audio_error is not None:
+            raise audio_error
+        if required:
+            raise RuntimeError("No readable subtitle lines found in this video.")
+        return [], [], None
+
     @staticmethod
     def _raw_cue_slot_for_segment(segments: list[SubtitleSegment], seg_idx: int) -> float:
         seg = segments[seg_idx]
@@ -1015,7 +937,6 @@ class YoutubePreBufferOrchestrator:
         video_gen: int,
     ) -> BufferedDubChunk:
         seg = segments[seg_idx]
-        bridge_active = self._speed_bridge is not None and self._speed_bridge.is_connected
 
         t0 = time.perf_counter()
         cache_key = (video_gen, seg_idx)
@@ -1034,83 +955,118 @@ class YoutubePreBufferOrchestrator:
             self._translated_texts[cache_key] = spanish
         t1 = time.perf_counter()
 
-        if bridge_active:
-            # Synthesize at natural conversational voice scale first and slow video (~86%-100%)
-            # so speech stays unhurried and aligned 1:1 with YouTube's subtitle cue!
-            raw_slot_sec = self._raw_cue_slot_for_segment(segments, seg_idx)
-            pcm, rate = tts.synthesize_spanish(spanish, length_scale=base_length_scale)
-            natural_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
-
-            effective_slot_sec = raw_slot_sec
-            if natural_dur > (raw_slot_sec / _MIN_COUPLED_VIDEO_RATE):
-                # Only borrow neighbor pause slack if even 86% video speed needs extra room
-                effective_slot_sec = max(
-                    raw_slot_sec,
-                    compute_natural_slot_budget(segments, seg_idx),
-                )
-
-            plan = compute_coupled_dubbing_plan(
-                natural_spanish_sec=natural_dur,
-                video_slot_sec=effective_slot_sec,
-                base_voice_scale=base_length_scale,
-                can_adjust_video_speed=True,
-            )
-
-            synth_dur = natural_dur
-            if plan.voice_length_scale < base_length_scale - 0.025:
-                pcm, rate = tts.synthesize_spanish(spanish, length_scale=plan.voice_length_scale)
-                synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
-
-            wall_slot_sec = effective_slot_sec / max(0.80, plan.video_playback_rate)
-            if rate > 0 and synth_dur > wall_slot_sec * 1.015:
-                tempo = min(_MAX_COUPLED_WSOLA_TEMPO, synth_dur / max(0.3, wall_slot_sec * 0.99))
-                if tempo > 1.02:
-                    pcm = time_stretch_pitch_preserving(pcm, sample_rate=rate, rate=tempo)
-
-            t2 = time.perf_counter()
-            return BufferedDubChunk(
-                segment=seg,
-                slot_sec=effective_slot_sec,
-                spanish_text=spanish,
-                pcm=pcm,
-                sample_rate=rate,
-                mt_ms=round((t1 - t0) * 1000.0, 1),
-                tts_ms=round((t2 - t1) * 1000.0, 1),
-                target_video_rate=plan.video_playback_rate,
-            )
-
-        slot_sec = compute_natural_slot_budget(segments, seg_idx)
-
-        # 1. Estimate optimal neural Piper length_scale directly to avoid redundant TTS passes
-        initial_scale = _estimate_initial_scale(spanish, slot_sec, base_length_scale)
-        pcm, rate = tts.synthesize_spanish(spanish, length_scale=initial_scale)
+        plan, free_sec = self._plan_sentence(segments, seg_idx, spanish, video_gen)
+        pcm, rate = tts.synthesize_spanish(spanish, length_scale=base_length_scale / plan.tempo)
         synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
-
-        # 2. If still longer than slot and Piper still has neural headroom, tighten once
-        if synth_dur > slot_sec * 1.01 and initial_scale > _MIN_PIPER_LENGTH_SCALE + 0.04:
-            fitted_scale = compute_fitted_length_scale(initial_scale, synth_dur, slot_sec)
-            if fitted_scale < initial_scale - 0.03:
-                pcm, rate = tts.synthesize_spanish(spanish, length_scale=fitted_scale)
-                synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
-
-        # 3. If syllable count still slightly exceeds slot, apply pitch-preserving WSOLA
-        if rate > 0 and synth_dur > slot_sec * 1.01:
-            tempo_needed = min(_MAX_WSOLA_TEMPO, synth_dur / max(0.3, slot_sec * 0.98))
-            if tempo_needed > 1.02:
-                pcm = time_stretch_pitch_preserving(pcm, sample_rate=rate, rate=tempo_needed)
-
+        # The plan was made from estimated lengths. Now that this sentence's real length is known
+        # (and with it, how fast this voice speaks), it is spoken again only if that changes its
+        # tempo audibly.
+        natural_sec = synth_dur * plan.tempo
+        with self._pace_lock:
+            self._target_speech.observe(spanish, natural_sec)
+            self._source_speech.observe(seg.english_text, natural_sec)
+        actual, _ = self._plan_sentence(
+            segments, seg_idx, spanish, video_gen, natural_sec=natural_sec
+        )
+        if rate > 0 and abs(actual.tempo - plan.tempo) > _RESPEAK_TEMPO_DELTA:
+            plan = actual
+            pcm, rate = tts.synthesize_spanish(spanish, length_scale=base_length_scale / plan.tempo)
+            synth_dur = (pcm.shape[0] / float(rate)) if rate > 0 else 0.0
+        else:
+            plan = TempoPlan(actual.shared, plan.tempo)
+        self._note_placed(seg, seg_idx, video_gen, plan, free_sec, synth_dur)
         t2 = time.perf_counter()
 
         return BufferedDubChunk(
             segment=seg,
-            slot_sec=slot_sec,
+            slot_sec=self._raw_cue_slot_for_segment(segments, seg_idx),
             spanish_text=spanish,
             pcm=pcm,
             sample_rate=rate,
             mt_ms=round((t1 - t0) * 1000.0, 1),
             tts_ms=round((t2 - t1) * 1000.0, 1),
-            target_video_rate=1.0,
+            tempo=plan.tempo,
         )
+
+    def _playback_rate(self) -> float:
+        """The video's own speed as the browser reports it; 1.0 without the browser bridge."""
+        if self._speed_bridge is not None and self._speed_bridge.is_connected:
+            return max(0.25, min(4.0, float(self._speed_bridge.last_reported_rate)))
+        return 1.0
+
+    def _plan_sentence(
+        self,
+        segments: list[SubtitleSegment],
+        seg_idx: int,
+        target_text: str,
+        video_gen: int,
+        natural_sec: float | None = None,
+    ) -> tuple[TempoPlan, float | None]:
+        """The pace for one sentence, from the sentences after it; and where the one before it ends.
+
+        ``natural_sec`` is the sentence's measured length at tempo 1.0, once it has been spoken;
+        before that it is estimated from its text.
+        """
+        seg = segments[seg_idx]
+        with self._pace_lock:
+            key = self._pace_key
+            same_video = key is not None and key[0] == video_gen
+            follows = key == (video_gen, self._voice_generation, seg_idx - 1)
+            free_sec = self._pace_free_sec if follows else None
+            previous = self._pace_shared if same_video else None
+            own_natural = (
+                self._target_speech.estimate(target_text) if natural_sec is None else natural_sec
+            )
+            upcoming = [SentenceLoad(seg.start_sec, seg.end_sec, own_natural)]
+            for later in segments[seg_idx + 1 :]:
+                known = self._translated_texts.get((video_gen, later.index))
+                natural = (
+                    self._target_speech.estimate(known)
+                    if known
+                    else self._source_speech.estimate(later.english_text)
+                )
+                upcoming.append(SentenceLoad(later.start_sec, later.end_sec, natural))
+                if later.start_sec > seg.start_sec + _PACE_LOOKAHEAD_SEC:
+                    break
+            config = config_for_voice(self._target_speech.seconds_per_char)
+            if self._more_sentences_may_follow():
+                # The pause after the last known sentence is not there to finish late in.
+                config = replace(config, tail_sec=0.0)
+        return plan_tempo(free_sec, upcoming, previous, self._playback_rate(), config), free_sec
+
+    def _forget_voice_pace(self) -> None:
+        """A different voice or language speaks at its own pace: it is learned again."""
+        with self._pace_lock:
+            self._source_speech = SourceSpeechRate()
+            self._target_speech = SourceSpeechRate()
+            self._pace_key = None
+            self._pace_free_sec = None
+            self._pace_shared = None
+
+    def _more_sentences_may_follow(self) -> bool:
+        """Whether the video's audio is still being read past the last known sentence."""
+        video_sec = self._sentences_video_sec
+        if video_sec is None:
+            return False
+        return video_sec <= 0.0 or self._audio_frontier_sec < video_sec - 0.5
+
+    def _note_placed(
+        self,
+        seg: SubtitleSegment,
+        seg_idx: int,
+        video_gen: int,
+        plan: TempoPlan,
+        free_sec: float | None,
+        synth_dur: float,
+    ) -> None:
+        """Records where this sentence ends on the video clock, for the one that follows it."""
+        start = seg.start_sec
+        if free_sec is not None:
+            start = max(start, free_sec + TIMELINE.min_gap_sec)
+        with self._pace_lock:
+            self._pace_free_sec = start + synth_dur * self._playback_rate()
+            self._pace_shared = plan.shared
+            self._pace_key = (video_gen, self._voice_generation, seg_idx)
 
     def _lookahead_producer_loop(
         self,
@@ -1233,6 +1189,7 @@ class YoutubePreBufferOrchestrator:
                 self._active_tts = new_tts
                 self._active_base_scale = eff_scale
                 self._voice_generation += 1
+                self._forget_voice_pace()
                 self._buffered = {}
                 self._target_seg_idx = start_idx
                 self._current_video_sec = cur_vid_pos
@@ -1306,7 +1263,7 @@ class YoutubePreBufferOrchestrator:
 
         # 2. Pause & HOLD at 0:00 while pre-buffering the newly selected video
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
-            self._speed_bridge.set_target_rate(1.0, controlling=True)
+            self._speed_bridge.set_controlling(True)
             self._speed_bridge.queue_seek_and_pause(0.0)
             settle_deadline = time.monotonic() + 0.40
             while time.monotonic() < settle_deadline and not self._stop_event.is_set():
@@ -1319,43 +1276,12 @@ class YoutubePreBufferOrchestrator:
 
         try:
             self._apply_video_glossary(mt, [])
-            switch_caption_err: Exception | None = None
-            raw_cues: list[RawSubtitleCue] = []
-            try:
-                raw_cues = self._fetch_cues_browser_first(
-                    new_url,
-                    source_lang=self._source_lang,
-                )
-            except Exception as exc:
-                switch_caption_err = exc
-
-            used_audio_track = False
-            pending_asr_launch: tuple[
-                YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float
-            ] | None = None
-            if (
-                not raw_cues
-                and self._audio_transcriber is not None
-                and self._asr_provider is not None
-            ):
-                try:
-                    audio_sess, asr_engine, audio_cues, frontier_sec = self._load_initial_audio_track(
-                        query=new_url,
-                        source_lang=self._source_lang,
-                        start_pos=0.0,
-                        hold_at_zero=True,
-                    )
-                    if audio_cues:
-                        raw_cues = audio_cues
-                        used_audio_track = True
-                        self._apply_video_glossary(mt, list(audio_sess.protected_terms))
-                        pending_asr_launch = (audio_sess, asr_engine, audio_cues, frontier_sec)
-                except Exception as audio_exc:
-                    if switch_caption_err is None:
-                        switch_caption_err = audio_exc
-
-            if not raw_cues and switch_caption_err is not None:
-                raise switch_caption_err
+            raw_cues, audio_terms, pending_asr_launch = self._load_sentences(
+                new_url, start_pos=0.0, hold_at_zero=True, required=False
+            )
+            used_audio_track = pending_asr_launch is not None
+            if used_audio_track:
+                self._apply_video_glossary(mt, audio_terms)
 
             if not used_audio_track:
                 clk_title = ""
@@ -1438,7 +1364,7 @@ class YoutubePreBufferOrchestrator:
         anchor_pos = initial_pos_sec
         anchor_wall = time.monotonic()
         last_pos = initial_pos_sec
-        active_video_rate = 1.0
+        last_cue_end_sec = float("-inf")
         # Stores (seg_idx, remaining_pcm, sample_rate, paused_video_sec, next_start) when paused mid-cue
         paused_resume_state: tuple[int, FloatAudio, int, float, float] | None = None
 
@@ -1459,7 +1385,6 @@ class YoutubePreBufferOrchestrator:
             new_video_url = self._detect_new_video_url()
             if new_video_url is not None:
                 paused_resume_state = None
-                active_video_rate = 1.0
                 if self._switch_to_new_video(new_video_url, mt):
                     anchor_pos = 0.0
                     anchor_wall = time.monotonic()
@@ -1468,7 +1393,7 @@ class YoutubePreBufferOrchestrator:
 
             if self._target_seg_idx >= len(self._segments):
                 if self._speed_bridge is not None:
-                    self._speed_bridge.set_target_rate(1.0, controlling=False)
+                    self._speed_bridge.set_controlling(False)
                 audio_sess = self._audio_session
                 if audio_sess is not None and (
                     audio_sess.duration_sec <= 0.0
@@ -1603,26 +1528,28 @@ class YoutubePreBufferOrchestrator:
 
             # Wait with high precision until video reaches this segment's start timestamp
             if video_sec < seg.start_sec - 0.03:
-                # During long silent video gaps (> 1.0s), let video glide smoothly at 1.00x normal speed
-                if (
-                    seg.start_sec - video_sec > 1.0
-                    and self._speed_bridge is not None
-                    and self._speed_bridge.is_connected
-                    and active_video_rate < 0.999
-                ):
-                    active_video_rate = 1.0
-                    self._speed_bridge.set_target_rate(1.0, controlling=True)
                 sleep_for = min(0.035, max(0.008, seg.start_sec - video_sec - 0.02))
                 time.sleep(sleep_for)
                 continue
 
-            # If video jumped completely past this segment, advance cleanly
+            # A breath, on the video clock, between two sentences that follow each other.
+            breath_left = last_cue_end_sec + TIMELINE.min_gap_sec - video_sec
+            if 0.0 < breath_left <= TIMELINE.min_gap_sec:
+                time.sleep(min(0.02, breath_left))
+                continue
+
+            # A sentence that starts late is still spoken, right after the previous one. Only one
+            # the video has left far behind (a jump) is passed over.
             next_start = (
                 self._segments[seg_idx + 1].start_sec
                 if seg_idx + 1 < len(self._segments)
                 else seg.end_sec + 1.5
             )
-            if video_sec >= next_start - 0.15 and seg_idx + 1 < len(self._segments):
+            if (
+                video_sec >= next_start
+                and video_sec >= seg.start_sec + _STALE_SENTENCE_SEC
+                and seg_idx + 1 < len(self._segments)
+            ):
                 with self._buffer_cond:
                     self._target_seg_idx += 1
                 continue
@@ -1631,54 +1558,10 @@ class YoutubePreBufferOrchestrator:
             if chunk is None or self._stop_event.is_set():
                 break
 
-            # Apply coupled dynamic YouTube playbackRate (0.86x..1.00x) right as sentence starts!
-            bridge_live = self._speed_bridge is not None and self._speed_bridge.is_connected
-            if bridge_live and self._speed_bridge is not None:
-                if chunk.target_video_rate <= active_video_rate:
-                    desired_rate = chunk.target_video_rate
-                else:
-                    desired_rate = round(min(chunk.target_video_rate, active_video_rate + 0.05), 3)
-                self._speed_bridge.set_target_rate(desired_rate, controlling=True)
-                active_video_rate = desired_rate
-            else:
-                active_video_rate = 1.0
-
-            # Refresh exact live clock right before firing audio to compute closed-loop budget!
-            # Only spend borrowed neighbor slack when entering this cue on time (<= +80ms drift);
-            # if a prior cue handed off late, snap back to next_start to reel drift to zero.
+            # The live clock right before the audio starts: an interrupted cue resumes from here.
             video_now, _, anchor_pos, anchor_wall = self._read_video_sec(anchor_pos, anchor_wall)
             last_pos = video_now
-            entering_on_time = video_now <= seg.start_sec + (0.32 if bridge_live else 0.08)
-            effective_deadline = (
-                max(next_start - 0.02, seg.start_sec + chunk.slot_sec)
-                if entering_on_time
-                else (next_start - 0.02)
-            )
-            video_span_remaining = max(0.35, effective_deadline - max(video_now, seg.start_sec))
-            remaining_budget = max(0.45, video_span_remaining / max(0.80, active_video_rate))
-
             pcm_to_play = chunk.pcm
-            cur_dur = chunk.duration_sec
-
-            # Closed-Loop Drift Reel-In: if live clock is behind, apply subtle WSOLA catch-up.
-            # When the YouTube Speed Bridge is active and on time, tolerate 5% polling jitter
-            # without touching the voice so speech remains 100% natural!
-            wsola_trigger_margin = 1.05 if (bridge_live and entering_on_time) else 1.02
-            if chunk.sample_rate > 0 and cur_dur > remaining_budget * wsola_trigger_margin:
-                if bridge_live and entering_on_time:
-                    tempo_cap = _MAX_COUPLED_WSOLA_TEMPO
-                elif entering_on_time:
-                    tempo_cap = _MAX_WSOLA_TEMPO
-                else:
-                    tempo_cap = _LIVE_CATCHUP_WSOLA_CAP
-                live_tempo = min(tempo_cap, cur_dur / remaining_budget)
-                if live_tempo > 1.02:
-                    pcm_to_play = time_stretch_pitch_preserving(
-                        pcm_to_play,
-                        sample_rate=chunk.sample_rate,
-                        rate=live_tempo,
-                    )
-                    cur_dur = pcm_to_play.shape[0] / float(chunk.sample_rate)
 
             if self._on_translation and not self._stop_event.is_set():
                 self._on_translation(
@@ -1697,6 +1580,7 @@ class YoutubePreBufferOrchestrator:
                 self._playback_abort_event.clear()
                 self._transport_abort_reason = ""
                 play_probe_wall = time.monotonic()
+                play_started_wall = play_probe_wall
                 play_start_sec = video_now
 
                 def _should_abort_cue() -> bool:
@@ -1712,10 +1596,10 @@ class YoutubePreBufferOrchestrator:
                                 self._transport_abort_reason = "pause"
                                 self._playback_abort_event.set()
                                 return True
-                            if (
-                                clk.position_sec < play_start_sec - 0.8
-                                or clk.position_sec > next_start + 1.5
-                            ):
+                            # The video moves with the audio; a position it could not have
+                            # reached by playing (up to 2.5x) is a jump.
+                            reachable = play_start_sec + (now - play_started_wall) * 2.5 + 1.5
+                            if clk.position_sec < play_start_sec - 0.8 or clk.position_sec > reachable:
                                 self._transport_abort_reason = "seek"
                                 self._playback_abort_event.set()
                                 return True
@@ -1732,6 +1616,7 @@ class YoutubePreBufferOrchestrator:
                     anchor_pos, anchor_wall
                 )
                 last_pos = post_sec
+                last_cue_end_sec = post_sec
                 if self._stop_event.is_set():
                     break
 
@@ -1774,6 +1659,15 @@ class YoutubePreBufferOrchestrator:
 
     def _wait_or_rebuffer_chunk(self, seg_idx: int) -> BufferedDubChunk | None:
         with self._buffer_cond:
+            # A chunk about to be ready is waited for without touching the video.
+            grace_deadline = time.monotonic() + _CHUNK_GRACE_SEC
+            self._buffer_cond.notify_all()
+            while (
+                seg_idx not in self._buffered
+                and not self._stop_event.is_set()
+                and time.monotonic() < grace_deadline
+            ):
+                self._buffer_cond.wait(timeout=0.05)
             if seg_idx in self._buffered:
                 return self._buffered[seg_idx]
 

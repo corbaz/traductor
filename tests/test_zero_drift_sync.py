@@ -194,9 +194,10 @@ def test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segment
     assert finished_all.wait(timeout=8.0)
     orch.stop()
 
-    # Without closed-loop fitting, 10 * (5.8 - 4.0)s would drift +18.0 seconds!
-    # At 10x accelerated wall-clock speed, Windows 15.6ms timer quantum == 0.16s simulated time;
-    # drift must remain strictly bounded (< 1.15s simulated == < 115ms real) and non-accumulating!
+    # Speech 45% longer than its place, ten sentences in a row: left alone it would end 18 s late.
+    # Every sentence is still spoken, none starts more than the planner's hard limit late (2.0 s,
+    # plus the 15.6 ms Windows timer quantum, which is 0.16 s at this 10x simulated speed), and
+    # the delay does not keep growing.
     assert len(drift_samples) == 10
-    assert max(abs(d) for d in drift_samples) < 1.15
-    assert abs(drift_samples[-1]) < 0.85
+    assert max(abs(d) for d in drift_samples) < 2.0 + 0.45
+    assert drift_samples[-1] <= max(drift_samples[:6]) + 0.45

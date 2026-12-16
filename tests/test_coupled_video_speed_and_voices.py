@@ -12,54 +12,17 @@ from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.youtube_prebuffer_orchestrator import (
     YoutubePreBufferOrchestrator,
-    compute_coupled_dubbing_plan,
 )
 from traductor.domain.models import CaptureSink, HeadsetProfile
 from traductor.domain.ports import FloatAudio
 
 
-def test_coupled_dubbing_plan_slows_video_around_90_percent_and_keeps_voice_natural() -> None:
-    # 1) 4.45s natural Spanish inside a 4.00s English cue -> slows video to ~0.89 (89%)
-    # and keeps the Spanish voice 100% natural (tempo == 1.0, length_scale == 1.0)!
-    plan = compute_coupled_dubbing_plan(
-        natural_spanish_sec=4.45,
-        video_slot_sec=4.00,
-        base_voice_scale=1.00,
-        can_adjust_video_speed=True,
-    )
-    assert 0.87 <= plan.video_playback_rate <= 0.92
-    assert plan.voice_length_scale == 1.00
-    assert plan.wsola_tempo == 1.00
-
-    # 2) Short Spanish phrase (3.1s in 4.0s slot) -> keeps video at 100% (1.00) & voice natural!
-    roomy = compute_coupled_dubbing_plan(
-        natural_spanish_sec=3.10,
-        video_slot_sec=4.00,
-        base_voice_scale=1.00,
-        can_adjust_video_speed=True,
-    )
-    assert roomy.video_playback_rate == 1.00
-    assert roomy.voice_length_scale == 1.00
-
-    # 3) Extra-wordy phrase (5.2s in 4.0s slot) -> video never drops below 0.86 (no noticeable slow-mo!),
-    # and voice only nudges gently (~0.90 scale / <= 1.08x tempo) instead of 1.30x rushing!
-    dense = compute_coupled_dubbing_plan(
-        natural_spanish_sec=5.20,
-        video_slot_sec=4.00,
-        base_voice_scale=1.00,
-        can_adjust_video_speed=True,
-    )
-    assert dense.video_playback_rate >= 0.86
-    assert dense.voice_length_scale >= 0.84
-    assert dense.wsola_tempo <= 1.10
-
-
-def test_local_youtube_speed_bridge_server_syncs_telemetry_and_commands_playback_rate() -> None:
+def test_bridge_syncs_the_video_clock_and_never_commands_a_playback_speed() -> None:
     bridge = YoutubeSpeedBridgeServer(host="127.0.0.1", port=0)
     bridge.start()
     try:
         assert bridge.is_connected is False
-        bridge.set_target_rate(0.90)
+        bridge.set_controlling(True)
 
         payload = json.dumps(
             {
@@ -68,7 +31,7 @@ def test_local_youtube_speed_bridge_server_syncs_telemetry_and_commands_playback
                 "currentTime": 12.5,
                 "duration": 600.0,
                 "paused": False,
-                "playbackRate": 1.0,
+                "playbackRate": 1.5,
             }
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -80,7 +43,10 @@ def test_local_youtube_speed_bridge_server_syncs_telemetry_and_commands_playback
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             reply = json.loads(resp.read().decode("utf-8"))
 
-        assert reply["target_rate"] == 0.90
+        assert reply["controlling"] is True
+        assert "target_rate" not in reply
+        # The viewer's own speed is read, never set.
+        assert bridge.last_reported_rate == 1.5
         assert bridge.is_connected is True
         snap = bridge.get_live_clock()
         assert snap is not None
@@ -88,15 +54,18 @@ def test_local_youtube_speed_bridge_server_syncs_telemetry_and_commands_playback
         assert 12.5 <= snap.position_sec <= 13.0
         assert snap.is_playing is True
 
-        bridge.reset_rate()
+        bridge.release_control()
         with urllib.request.urlopen(req, timeout=2.0) as resp2:
             reply2 = json.loads(resp2.read().decode("utf-8"))
-        assert reply2["target_rate"] == 1.0
+        assert reply2["controlling"] is False
+        assert "target_rate" not in reply2
+        with urllib.request.urlopen(f"http://127.0.0.1:{bridge.port}/health", timeout=2.0) as health:
+            assert "target_rate" not in json.loads(health.read().decode("utf-8"))
     finally:
         bridge.stop()
 
 
-def test_orchestrator_coordinates_90_percent_video_speed_without_accelerating_voice(
+def test_orchestrator_never_slows_the_video_and_speaks_each_sentence_once_at_its_planned_tempo(
     tmp_path: Path,
 ) -> None:
     from tests.test_session_orchestrator import FakeRouter
@@ -141,9 +110,8 @@ def test_orchestrator_coordinates_90_percent_video_speed_without_accelerating_vo
                 )
                 with urllib.request.urlopen(req, timeout=1.0) as r:
                     cmd = json.loads(r.read().decode("utf-8"))
-                sim_rate = float(cmd["target_rate"])
-                if sim_rate < 0.99:
-                    observed_rates.append(sim_rate)
+                if "target_rate" in cmd:
+                    observed_rates.append(float(cmd["target_rate"]))
                 if cmd.get("action") == "pause":
                     sim_playing = False
                 elif cmd.get("action") == "play":
@@ -223,12 +191,11 @@ def test_orchestrator_coordinates_90_percent_video_speed_without_accelerating_vo
         stop_browser.set()
         browser_thread.join(timeout=1.0)
 
-        # Video was slowed smoothly into ~0.87..0.92 (~90%) AND voice played at FULL 4.44s natural duration!
-        assert observed_rates, "Expected bridge to command ~0.90x playbackRate"
-        assert all(0.86 <= r <= 0.94 for r in observed_rates)
-        assert abs(played_durations[0] - 4.44) < 0.06
-        # On stop(), target_rate resets to 1.0!
-        assert bridge.target_rate == 1.0
+        # The video is never slowed down, and the sentence is spoken once, inside the tempo range
+        # the planner works in (eased to 0.90 at most, 1.25 at the top of the comfortable range).
+        assert observed_rates == []
+        assert 4.44 / 1.25 - 0.06 <= played_durations[0] <= 4.44 / 0.90 + 0.06
+        assert bridge.is_controlling is False
     finally:
         bridge.stop()
 

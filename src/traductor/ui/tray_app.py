@@ -423,17 +423,9 @@ class TraductorTrayApp:
         threading.Thread(target=_worker, name="traductor-doctor-preload", daemon=True).start()
 
     def _refresh_bridge_telemetry(self) -> None:
-        connected = self._speed_bridge.is_connected
-        controlling = self._speed_bridge.is_controlling
-        rate = (
-            self._speed_bridge.target_rate
-            if controlling
-            else self._speed_bridge.last_reported_rate
-        )
         self._window.set_speed_bridge_status(
-            connected=connected,
-            current_rate=rate,
-            controlling=controlling,
+            connected=self._speed_bridge.is_connected,
+            controlling=self._speed_bridge.is_controlling,
         )
         self._refresh_doctor_panel()
 
@@ -501,7 +493,7 @@ class TraductorTrayApp:
             return
         if self._orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
             self._speed_bridge.set_transport_listener(None)
-            self._speed_bridge.reset_rate()
+            self._speed_bridge.release_control()
             self._orchestrator.stop()
             return
 
@@ -625,7 +617,7 @@ class TraductorTrayApp:
                 )
             except Exception as exc:
                 self._speed_bridge.set_transport_listener(None)
-                self._speed_bridge.reset_rate()
+                self._speed_bridge.release_control()
                 self._route_guard.restore_previous_output()
                 self._bridge.error_message.emit(str(exc))
                 self._bridge.status_changed.emit(SessionStatus.ERROR)
@@ -849,15 +841,9 @@ class TraductorTrayApp:
         self._window.update_translation_preview(event, self._config.direction)
         self._speed_bridge.set_subtitle(event.source_text, event.translated_text)
         if self._config.show_floating_subtitles:
-            speed_pct = (
-                int(round(self._speed_bridge.target_rate * 100))
-                if (self._speed_bridge.is_connected and self._speed_bridge.is_controlling)
-                else None
-            )
             self._subtitle_overlay.update_subtitles(
                 event,
                 auto_pause=self._config.auto_pause_media,
-                video_speed_pct=speed_pct,
                 direction=self._config.direction,
             )
             if not self._subtitle_overlay.isVisible():
