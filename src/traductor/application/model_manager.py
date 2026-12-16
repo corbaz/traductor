@@ -10,12 +10,13 @@ from huggingface_hub import snapshot_download
 from piper_tts.download_voices import download_voice
 from platformdirs import user_cache_dir
 
+from traductor.adapters.ml.edge_tts_voice import EdgeNeuralSynthesizer
 from traductor.adapters.ml.nllb_mt import NllbCTranslate2Translator
 from traductor.adapters.ml.piper_tts import PiperSpanishSynthesizer
 from traductor.adapters.ml.silero_vad import SileroOnnxVad
 from traductor.adapters.ml.whisper_asr import FasterWhisperRecognizer
 from traductor.domain.models import SpanishVoiceProfile
-from traductor.domain.ports import TextTranslatorPort
+from traductor.domain.ports import SpeechSynthesizerPort, TextTranslatorPort
 
 NLLB_CT2_REPO_ID = "JustFrederik/nllb-200-distilled-600M-ct2-int8"
 
@@ -118,8 +119,53 @@ ENGLISH_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
         language="en",
     ),
 )
+
+
+def _online(
+    service_voice: str,
+    persona_name: str,
+    gender: str,
+    accent: str,
+    fallback_voice_id: str,
+    language: str = "es",
+) -> SpanishVoiceProfile:
+    return SpanishVoiceProfile(
+        voice_id=f"edge:{service_voice}",
+        persona_name=persona_name,
+        gender=gender,  # type: ignore[arg-type]
+        accent=accent,
+        onnx_model_id="",
+        natural_length_scale=1.0,
+        language=language,  # type: ignore[arg-type]
+        online_voice=service_voice,
+        fallback_voice_id=fallback_voice_id,
+    )
+
+
+# Online neural voices (Microsoft, through edge-tts). Each names the local voice of its language
+# and gender that speaks whenever the service cannot.
+ONLINE_SPANISH_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
+    _online("es-MX-DaliaNeural", "Dalia", "Female", "Mexico", "es_MX-claude-high"),
+    _online("es-MX-JorgeNeural", "Jorge", "Male", "Mexico", "es_ES-davefx-medium"),
+    _online("es-US-PalomaNeural", "Paloma", "Female", "US Latino", "es_MX-claude-high"),
+    _online("es-US-AlonsoNeural", "Alonso", "Male", "US Latino", "es_ES-davefx-medium"),
+    _online("es-AR-ElenaNeural", "Elena", "Female", "Argentina", "es_AR-daniela-high"),
+    _online("es-AR-TomasNeural", "Tomás", "Male", "Argentina", "es_ES-davefx-medium"),
+    _online("es-ES-ElviraNeural", "Elvira", "Female", "Spain", "es_ES-sharvard-medium:1"),
+    _online("es-ES-AlvaroNeural", "Álvaro", "Male", "Spain", "es_ES-sharvard-medium:0"),
+)
+ONLINE_ENGLISH_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
+    _online("en-US-AvaNeural", "Ava", "Female", "US", "en_US-lessac-high", language="en"),
+    _online("en-US-AndrewNeural", "Andrew", "Male", "US", "en_US-ryan-high", language="en"),
+    _online("en-US-JennyNeural", "Jenny", "Female", "US", "en_US-lessac-high", language="en"),
+    _online("en-US-GuyNeural", "Guy", "Male", "US", "en_US-ryan-high", language="en"),
+)
+# Local voices first: an id that only names a model file keeps resolving to a local voice.
 ALL_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
-    SPANISH_VOICE_PROFILES + ENGLISH_VOICE_PROFILES
+    SPANISH_VOICE_PROFILES
+    + ENGLISH_VOICE_PROFILES
+    + ONLINE_SPANISH_VOICE_PROFILES
+    + ONLINE_ENGLISH_VOICE_PROFILES
 )
 AVAILABLE_SPANISH_VOICES: tuple[str, ...] = tuple(p.voice_id for p in SPANISH_VOICE_PROFILES)
 AVAILABLE_ENGLISH_VOICES: tuple[str, ...] = tuple(p.voice_id for p in ENGLISH_VOICE_PROFILES)
@@ -127,10 +173,16 @@ _DEPRECATED_SPANISH_VOICES: frozenset[str] = frozenset({"es_MX-ald-medium", "es_
 
 
 def get_voices_for_language(language: str) -> tuple[SpanishVoiceProfile, ...]:
-    """Return curated human-named voice profiles for 'es' (Spanish) or 'en' (English)."""
+    """The voices offered for 'es' (Spanish) or 'en' (English): online ones first, then local."""
     if str(language).lower().startswith("en"):
-        return ENGLISH_VOICE_PROFILES
-    return SPANISH_VOICE_PROFILES
+        return ONLINE_ENGLISH_VOICE_PROFILES + ENGLISH_VOICE_PROFILES
+    return ONLINE_SPANISH_VOICE_PROFILES + SPANISH_VOICE_PROFILES
+
+
+def voice_menu_label(profile: SpanishVoiceProfile) -> str:
+    """What the voice menu shows: the name, and where the voice comes from."""
+    origin = profile.accent if profile.online_voice else "offline"
+    return f"{profile.persona_name} · {origin}"
 
 
 def resolve_voice_profile(
@@ -145,7 +197,7 @@ def resolve_voice_profile(
         if profile.voice_id == cleaned:
             return profile
     for profile in ALL_VOICE_PROFILES:
-        if profile.onnx_model_id == cleaned:
+        if cleaned and profile.onnx_model_id == cleaned:
             return profile
     if ":" in cleaned:
         model_part, spk_part = cleaned.split(":", 1)
@@ -186,6 +238,12 @@ def pick_voice_for_gender(
             return cur
 
     candidates = get_voices_for_language(lang_norm)
+    if current_voice_id:
+        # Stay with the kind of voice in use: online with online, local with local.
+        online = bool(resolve_voice_profile(current_voice_id, target_lang=lang_norm).online_voice)
+        candidates = tuple(vp for vp in candidates if bool(vp.online_voice) == online) + candidates
+    else:
+        candidates = tuple(vp for vp in candidates if not vp.online_voice) + candidates
     for vp in candidates:
         if vp.gender == want_gender:
             return vp
@@ -208,9 +266,9 @@ class LocalModelManager:
         self._asr: FasterWhisperRecognizer | None = None
         self._mt: TextTranslatorPort | None = None
         self._loaded_voice_key: str | None = None
-        self._tts: PiperSpanishSynthesizer | None = None
-        # Keep up to 4 loaded TTS voices warm in RAM so Male <-> Female switches take 0 ms!
-        self._tts_cache: dict[str, PiperSpanishSynthesizer] = {}
+        self._tts: SpeechSynthesizerPort | None = None
+        # Keep a few loaded voices warm in RAM so Male <-> Female switches take 0 ms.
+        self._tts_cache: dict[str, SpeechSynthesizerPort] = {}
 
     @property
     def cache_root(self) -> Path:
@@ -224,7 +282,7 @@ class LocalModelManager:
         whisper_model: str = "small.en",
         spanish_voice: str = "es_ES-davefx-medium",
         on_progress: Callable[[str], None] | None = None,
-    ) -> tuple[FasterWhisperRecognizer, TextTranslatorPort, PiperSpanishSynthesizer]:
+    ) -> tuple[FasterWhisperRecognizer, TextTranslatorPort, SpeechSynthesizerPort]:
         with self._lock:
             asr = self._ensure_asr_unlocked(whisper_model, on_progress)
             mt = self._ensure_mt_unlocked(on_progress)
@@ -247,9 +305,20 @@ class LocalModelManager:
         with self._lock:
             return self._ensure_mt_unlocked(None)
 
-    def get_tts(self, voice_id: str = "es_ES-davefx-medium") -> PiperSpanishSynthesizer:
+    def get_tts(self, voice_id: str = "es_ES-davefx-medium") -> SpeechSynthesizerPort:
         with self._lock:
             return self._ensure_tts_unlocked(voice_id, None)
+
+    def voice_engine_state(self, voice_id: str) -> tuple[str, str]:
+        """Who speaks for this voice: ``("local", "")``, ``("online", "")`` or ``("fallback", why)``."""
+        profile = resolve_voice_profile(voice_id)
+        if not profile.online_voice:
+            return "local", ""
+        with self._lock:
+            loaded = self._tts_cache.get(profile.voice_id)
+        if isinstance(loaded, EdgeNeuralSynthesizer):
+            return loaded.engine_state()
+        return "online", ""
 
     def inspect_cache_health(self) -> tuple[bool, str]:
         """Inspect local disk cache for the Doctor diagnostics panel."""
@@ -308,13 +377,25 @@ class LocalModelManager:
         self,
         voice_id: str,
         on_progress: Callable[[str], None] | None,
-    ) -> PiperSpanishSynthesizer:
+    ) -> SpeechSynthesizerPort:
         profile = resolve_voice_profile(voice_id)
         cached = self._tts_cache.get(profile.voice_id)
         if cached is not None:
             self._tts = cached
             self._loaded_voice_key = profile.voice_id
             return cached
+
+        if profile.online_voice:
+            # The local voice is loaded first, so it is ready before the network is ever needed.
+            fallback_profile = resolve_voice_profile(profile.fallback_voice_id, target_lang=profile.language)
+            fallback = self._ensure_tts_unlocked(fallback_profile.voice_id, on_progress)
+            online = EdgeNeuralSynthesizer(
+                voice_name=profile.online_voice,
+                fallback=fallback,
+                fallback_length_scale=fallback_profile.natural_length_scale,
+            )
+            self._remember_voice(profile.voice_id, online)
+            return online
 
         onnx_path = self._piper_dir / f"{profile.onnx_model_id}.onnx"
         json_path = self._piper_dir / f"{profile.onnx_model_id}.onnx.json"
@@ -335,10 +416,13 @@ class LocalModelManager:
             voice_onnx_path=onnx_path,
             speaker_id=profile.speaker_id,
         )
-        if len(self._tts_cache) >= 4:
+        self._remember_voice(profile.voice_id, synth)
+        return synth
+
+    def _remember_voice(self, voice_id: str, synth: SpeechSynthesizerPort) -> None:
+        if len(self._tts_cache) >= 6:
             oldest_key = next(iter(self._tts_cache))
             del self._tts_cache[oldest_key]
-        self._tts_cache[profile.voice_id] = synth
+        self._tts_cache[voice_id] = synth
         self._tts = synth
-        self._loaded_voice_key = profile.voice_id
-        return synth
+        self._loaded_voice_key = voice_id

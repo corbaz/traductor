@@ -802,7 +802,7 @@
 
     patchProp(ui.menuHeader, "textContent", `${langTag} • ${gender}`);
 
-    const sig = list.map((v) => `${v.id || ""}\u0001${v.name || v.id || ""}`).join("\u0002");
+    const sig = list.map((v) => `${v.id || ""}\u0001${v.label || v.name || v.id || ""}`).join("\u0002");
     if (sig !== menuItemsSig) {
       menuItemsSig = sig;
       for (const old of menuItems) {
@@ -815,7 +815,8 @@
         btn.setAttribute("type", "button");
         btn.setAttribute("data-voice-id", String(v.id || ""));
         btn.setAttribute("data-voice-name", name);
-        const label = makeEl("span", "", name);
+        // The label also says where the voice comes from ("Dalia · Mexico", "Claudia · offline").
+        const label = makeEl("span", "", String(v.label || name));
         const mark = makeEl("span", "");
         btn.appendChild(label);
         btn.appendChild(mark);

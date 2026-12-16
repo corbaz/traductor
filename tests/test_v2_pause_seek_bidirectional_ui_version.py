@@ -48,7 +48,8 @@ def test_version_string_follows_yyyy_mmdd_hhss_and_is_exposed_by_bridge_and_hook
 def test_bidirectional_es_to_en_translation_and_english_voice_profiles() -> None:
     en_voices = get_voices_for_language("en")
     assert len(en_voices) >= 4
-    assert en_voices == ENGLISH_VOICE_PROFILES
+    # Every local English voice is still offered (the online ones are listed before them).
+    assert tuple(v for v in en_voices if not v.online_voice) == ENGLISH_VOICE_PROFILES
     assert any(v.persona_name == "Ryan" and v.gender == "Male" for v in en_voices)
     assert any(v.persona_name == "Amy" and v.gender == "Female" for v in en_voices)
 

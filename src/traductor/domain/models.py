@@ -22,6 +22,10 @@ class SpanishVoiceProfile:
     speaker_id: int | None = None
     natural_length_scale: float = 1.0
     language: VoiceLanguage = "es"
+    # Online voices only: the service's voice name, and the local voice that speaks when the
+    # service cannot. Both are empty for a local voice.
+    online_voice: str = ""
+    fallback_voice_id: str = ""
 
     @property
     def display_label(self) -> str:

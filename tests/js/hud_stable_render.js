@@ -265,5 +265,48 @@ function isDisplayed(hud) {
   }
 })();
 
+(function scenarioVoiceMenuLabels() {
+  const env = makeEnv();
+  env.state.reply = Object.assign(idleReply(), {
+    voice_gender: "Female",
+    voice_id: "edge:es-MX-DaliaNeural",
+    voice_name: "Dalia",
+    voices: [
+      { id: "edge:es-MX-DaliaNeural", name: "Dalia", gender: "Female", label: "Dalia · Mexico" },
+      { id: "es_MX-claude-high", name: "Claudia", gender: "Female", label: "Claudia · offline" },
+      { id: "v-daniela", name: "Daniela", gender: "Female" },
+      { id: "v-david", name: "David", gender: "Male", label: "David · offline" }
+    ]
+  });
+  env.load();
+  env.tick();
+  const voiceBtn = buttons(env).find((b) => b.getAttribute("data-action") === "toggle_voices");
+  if (!voiceBtn) {
+    check("s23_voice_button_exists", false, "no voice button");
+    return;
+  }
+  voiceBtn.click();
+  const items = [];
+  env.walk(env.player, (n) => {
+    if (n.getAttribute && n.getAttribute("data-voice-id") !== null) items.push(n);
+  });
+  const texts = items.map((n) => {
+    let text = "";
+    env.walk(n, (c) => {
+      if (c !== n && c.textContent && !text) text = c.textContent;
+    });
+    return text;
+  });
+  check("s23_menu_lists_the_voices_of_the_current_gender", items.length === 3, `items=${items.length}`);
+  check("s23_menu_shows_where_each_voice_comes_from",
+    texts[0] === "Dalia · Mexico" && texts[1] === "Claudia · offline", JSON.stringify(texts));
+  check("s23_menu_falls_back_to_the_name_without_a_label", texts[2] === "Daniela", JSON.stringify(texts));
+  const before = env.sent.length;
+  if (items[1]) items[1].click();
+  const picked = env.sent.slice(before).find((m) => m.payload && m.payload.event === "voice_select");
+  check("s23_picking_a_voice_sends_its_id", picked && picked.payload.voice_select === "es_MX-claude-high",
+    picked ? JSON.stringify(picked.payload.voice_select) : "nothing sent");
+})();
+
 console.log(JSON.stringify(checks));
 process.exit(checks.every((c) => c.ok) ? 0 : 1);

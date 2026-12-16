@@ -40,6 +40,7 @@ from traductor.application.model_manager import (
     LocalModelManager,
     get_voices_for_language,
     pick_voice_for_gender,
+    voice_menu_label,
     resolve_voice_profile,
 )
 from traductor.application.native_track_policy import next_mode
@@ -52,6 +53,7 @@ from traductor.domain.models import (
     CaptureSink,
     HeadsetProfile,
     SessionStatus,
+    SpanishVoiceProfile,
     TranslationDirection,
     TranslationEvent,
 )
@@ -107,6 +109,17 @@ def run_with_youtube_caption_fallback(
 
 def _direction_tag(direction: TranslationDirection) -> str:
     return "ES → EN" if direction == "es_to_en" else "EN → ES"
+
+
+def voice_engine_text(profile: SpanishVoiceProfile, engine: str, reason: str) -> str:
+    """What the Doctor says about who is speaking: the online voice, or the local one."""
+    if not profile.online_voice:
+        return f"Voice: {profile.persona_name} (offline, on this computer)"
+    backup = resolve_voice_profile(profile.fallback_voice_id, target_lang=profile.language).persona_name
+    if engine == "fallback":
+        why = f": {reason}" if reason else ""
+        return f"Voice: {backup} (offline backup; {profile.persona_name} is not reachable{why})"
+    return f"Voice: {profile.persona_name} (online, Microsoft; offline backup: {backup})"
 
 
 def tray_toggle_text(
@@ -345,6 +358,7 @@ class TraductorTrayApp:
                 "id": vp.voice_id,
                 "name": vp.persona_name,
                 "gender": vp.gender,
+                "label": voice_menu_label(vp),
             }
             for vp in get_voices_for_language(active_lang)
         ]
@@ -385,6 +399,13 @@ class TraductorTrayApp:
         headset = self._window.selected_headset()
         sink = self._selected_sink
         models_ok, models_msg = self._model_manager.inspect_cache_health()
+        voice_id = self._active_voice_id()
+        voice_lang = "en" if self._config.direction == "es_to_en" else "es"
+        engine, engine_reason = self._model_manager.voice_engine_state(voice_id)
+        voice_msg = voice_engine_text(
+            resolve_voice_profile(voice_id, target_lang=voice_lang), engine, engine_reason
+        )
+        models_msg = f"{models_msg} · {voice_msg}"
 
         headset_ok = headset is not None
         headset_msg = headset.display_name if headset else "Not found — plug in & click Refresh"

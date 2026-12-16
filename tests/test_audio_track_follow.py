@@ -71,3 +71,15 @@ def test_manifest_loads_the_audio_track_script_in_the_page_world() -> None:
     manifest = json.loads((ROOT / "youtube_speed_bridge" / "manifest.json").read_text(encoding="utf-8"))
     main_world = [entry for entry in manifest["content_scripts"] if entry.get("world") == "MAIN"]
     assert any("audio_tracks.js" in entry["js"] for entry in main_world)
+
+
+def test_every_script_the_manifest_names_ships_with_the_extension() -> None:
+    # A manifest naming a missing script makes Chrome refuse the whole extension.
+    folder = ROOT / "youtube_speed_bridge"
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    named = [script for entry in manifest["content_scripts"] for script in entry["js"]]
+    named.append(manifest["background"]["service_worker"])
+    named.append(manifest["action"]["default_popup"])
+
+    assert named
+    assert [name for name in named if not (folder / name).is_file()] == []
