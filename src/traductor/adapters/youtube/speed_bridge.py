@@ -15,7 +15,10 @@ import time
 import urllib.request
 
 from traductor._version import APP_VERSION
-from traductor.adapters.youtube.transcript_fetcher import extract_youtube_video_id
+from traductor.adapters.youtube.transcript_fetcher import (
+    RawSubtitleCue,
+    extract_youtube_video_id,
+)
 from traductor.domain.models import MediaClockSnapshot
 
 DEFAULT_BRIDGE_PORT = 18765
@@ -70,12 +73,19 @@ class YoutubeSpeedBridgeServer:
         self._gender_switch_listener: Callable[[str], None] | None = None
 
         self._lock = threading.Lock()
+        self._caption_cond = threading.Condition(self._lock)
         self._target_rate = 1.0
         self._controlling = False
         self._voice_gender = "Male"
         self._busy_message = ""
         self._pending_action = "none"
         self._pending_seek_sec: float | None = None
+
+        self._active_tab_id: int | None = None
+        self._active_tab_priority: int = 0
+        self._active_tab_wall: float = 0.0
+        self._browser_captions: dict[tuple[str, str], list[RawSubtitleCue]] = {}
+        self._caption_request: tuple[str, str] | None = None
 
         self._last_tick_wall = 0.0
         self._last_url = ""
@@ -180,6 +190,16 @@ class YoutubeSpeedBridgeServer:
                     self._send_json(200, {"ok": True, "shutting_down": True})
                     if bridge._on_shutdown_requested is not None:
                         threading.Timer(0.05, bridge._on_shutdown_requested).start()
+                    return
+                if self.path.startswith("/captions"):
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        body = self.rfile.read(max(0, min(length, 4 * 1024 * 1024)))
+                        data = json.loads(body.decode("utf-8")) if body else {}
+                        count = bridge._handle_captions_upload(data)
+                        self._send_json(200, {"ok": True, "count": count})
+                    except Exception as exc:
+                        self._send_json(400, {"error": str(exc)})
                     return
                 if not self.path.startswith("/sync"):
                     self._send_json(404, {"error": "not_found"})
@@ -301,6 +321,73 @@ class YoutubeSpeedBridgeServer:
                 source_url=self._last_url or None,
             )
 
+    def get_cached_browser_captions(
+        self,
+        video_id: str,
+        lang: str = "en",
+    ) -> list[RawSubtitleCue] | None:
+        norm_lang = "es" if str(lang).lower().startswith("es") else "en"
+        with self._lock:
+            cached = self._browser_captions.get((video_id, norm_lang))
+            return list(cached) if cached else None
+
+    def request_browser_captions(
+        self,
+        video_id: str,
+        lang: str = "en",
+        timeout_sec: float = 2.6,
+    ) -> list[RawSubtitleCue] | None:
+        """Ask the active logged-in YouTube tab to push authenticated captions via POST /captions."""
+        norm_lang = "es" if str(lang).lower().startswith("es") else "en"
+        key = (video_id, norm_lang)
+        with self._caption_cond:
+            cached = self._browser_captions.get(key)
+            if cached:
+                return list(cached)
+            if (time.monotonic() - self._last_tick_wall) > _CONNECTION_TTL_SEC:
+                return None
+            self._caption_request = key
+            deadline = time.monotonic() + max(0.2, float(timeout_sec))
+            while key not in self._browser_captions:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._caption_cond.wait(timeout=min(0.15, remaining))
+            if self._caption_request == key:
+                self._caption_request = None
+            cached = self._browser_captions.get(key)
+            return list(cached) if cached else None
+
+    def _handle_captions_upload(self, data: dict[str, object]) -> int:
+        video_id = str(data.get("video_id") or "").strip()
+        raw_lang = str(data.get("lang") or "en").strip().lower()
+        norm_lang = "es" if raw_lang.startswith("es") else "en"
+        raw_cues = data.get("cues")
+        if not video_id or not isinstance(raw_cues, list):
+            return 0
+        parsed: list[RawSubtitleCue] = []
+        for item in raw_cues:
+            if not isinstance(item, dict):
+                continue
+            text = " ".join(str(item.get("text") or "").split()).strip()
+            if not text:
+                continue
+            start_sec = max(0.0, float(item.get("start_sec") or 0.0))
+            end_sec = max(start_sec + 0.2, float(item.get("end_sec") or (start_sec + 2.0)))
+            parsed.append(RawSubtitleCue(start_sec=start_sec, end_sec=end_sec, text=text))
+
+        key = (video_id, norm_lang)
+        with self._caption_cond:
+            if parsed:
+                if len(self._browser_captions) >= 32:
+                    oldest_key = next(iter(self._browser_captions))
+                    self._browser_captions.pop(oldest_key, None)
+                self._browser_captions[key] = parsed
+            if self._caption_request == key:
+                self._caption_request = None
+            self._caption_cond.notify_all()
+        return len(parsed)
+
     def _handle_sync_tick(self, data: dict[str, object]) -> dict[str, object]:
         now = time.monotonic()
         listener: Callable[[bool, float, str], None] | None = None
@@ -311,7 +398,55 @@ class YoutubeSpeedBridgeServer:
         raw_gender_req = str(data.get("gender_switch") or "").strip()
         if raw_gender_req:
             requested_gender = "Female" if raw_gender_req.lower().startswith("f") else "Male"
+
+        raw_tab_id = data.get("tab_id")
+        try:
+            tab_id = int(raw_tab_id) if raw_tab_id is not None else 0  # type: ignore[arg-type]
+        except Exception:
+            tab_id = 0
+        visible = bool(data.get("visible", True))
+        tab_active = bool(data.get("tab_active", visible))
+        new_paused = bool(data.get("paused", False))
+        is_foreground = visible or tab_active
+        if requested_gender is not None or (
+            is_foreground and event_name in ("play", "seeking", "seeked", "video_changed")
+        ):
+            incoming_priority = 4
+        elif is_foreground and not new_paused:
+            incoming_priority = 3
+        elif is_foreground:
+            incoming_priority = 2
+        elif not new_paused:
+            incoming_priority = 1
+        else:
+            incoming_priority = 0
+
         with self._lock:
+            is_owner = (
+                tab_id <= 0
+                or self._active_tab_id is None
+                or (now - self._active_tab_wall) > 1.6
+                or tab_id == self._active_tab_id
+                or incoming_priority > self._active_tab_priority
+                or (incoming_priority >= 3 and incoming_priority == self._active_tab_priority)
+            )
+            if not is_owner:
+                return {
+                    "app_version": APP_VERSION,
+                    "target_rate": 1.0,
+                    "controlling": False,
+                    "voice_gender": self._voice_gender,
+                    "busy_message": "",
+                    "action": "none",
+                    "seek_to": None,
+                    "need_captions": None,
+                }
+
+            if tab_id > 0:
+                self._active_tab_id = tab_id
+                self._active_tab_priority = incoming_priority
+                self._active_tab_wall = now
+
             if requested_gender is not None:
                 gender_listener = self._gender_switch_listener
             prev_paused = self._last_paused
@@ -330,7 +465,6 @@ class YoutubeSpeedBridgeServer:
             new_pos = max(0.0, float(data.get("currentTime") or 0.0))  # type: ignore[arg-type]
             self._last_pos_sec = new_pos
             self._last_dur_sec = max(0.0, float(data.get("duration") or 0.0))  # type: ignore[arg-type]
-            new_paused = bool(data.get("paused", False))
             self._last_paused = new_paused
             reported_rate = float(data.get("playbackRate") or 1.0)  # type: ignore[arg-type]
             self._last_reported_rate = max(0.25, min(4.0, reported_rate))
@@ -363,6 +497,12 @@ class YoutubeSpeedBridgeServer:
             self._pending_action = "none"
             seek_to = self._pending_seek_sec
             self._pending_seek_sec = None
+            need_cap: dict[str, str] | None = None
+            if self._caption_request is not None:
+                req_vid, req_lang = self._caption_request
+                if new_vid is None or req_vid == new_vid:
+                    need_cap = {"video_id": req_vid, "lang": req_lang}
+
             reply = {
                 "app_version": APP_VERSION,
                 "target_rate": self._target_rate,
@@ -371,6 +511,7 @@ class YoutubeSpeedBridgeServer:
                 "busy_message": self._busy_message,
                 "action": action,
                 "seek_to": seek_to,
+                "need_captions": need_cap,
             }
 
         if requested_gender is not None and gender_listener is not None:

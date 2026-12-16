@@ -241,6 +241,7 @@ class YoutubePreBufferOrchestrator:
         self._target_seg_idx = 0
         self._active_media_title = ""
         self._active_video_id: str | None = None
+        self._failed_video_until: dict[str, float] = {}
         self._video_generation = 0
         self._voice_generation = 0
         self._switching = False
@@ -331,6 +332,46 @@ class YoutubePreBufferOrchestrator:
                 sample_rate=sample_rate,
             )
             return samples.shape[0] / float(sample_rate) if sample_rate > 0 else 0.0
+
+    def _fetch_cues_browser_first(
+        self,
+        query: str,
+        source_lang: str,
+        expected_duration_sec: float | None = None,
+    ) -> list[RawSubtitleCue]:
+        """Prefer logged-in browser captions via Speed Bridge (zero HTTP 429!), else fallback."""
+        vid = extract_youtube_video_id(query)
+        if (
+            vid
+            and self._speed_bridge is not None
+            and self._speed_bridge.is_connected
+            and hasattr(self._speed_bridge, "request_browser_captions")
+        ):
+            browser_cues = self._speed_bridge.request_browser_captions(
+                vid,
+                lang=source_lang,
+                timeout_sec=2.6,
+            )
+            if browser_cues:
+                return browser_cues
+
+        if hasattr(self._fetcher, "fetch_cues"):
+            if expected_duration_sec is not None:
+                return self._fetcher.fetch_cues(  # type: ignore[attr-defined]
+                    query,
+                    source_lang=source_lang,
+                    expected_duration_sec=expected_duration_sec,
+                )
+            return self._fetcher.fetch_cues(  # type: ignore[attr-defined]
+                query,
+                source_lang=source_lang,
+            )
+        if expected_duration_sec is not None:
+            return self._fetcher.fetch_english_cues(  # type: ignore[attr-defined]
+                query,
+                expected_duration_sec=expected_duration_sec,
+            )
+        return self._fetcher.fetch_english_cues(query)  # type: ignore[attr-defined]
 
     def _find_segment_index_for_time(self, video_sec: float) -> int:
         for i, s in enumerate(self._segments):
@@ -466,17 +507,11 @@ class YoutubePreBufferOrchestrator:
                 src_name = "Spanish" if self._source_lang == "es" else "English"
                 self._on_info(f"Paused '{label}' — loading {src_name} captions...")
 
-            if hasattr(self._fetcher, "fetch_cues"):
-                raw_cues = self._fetcher.fetch_cues(  # type: ignore[attr-defined]
-                    query,
-                    source_lang=self._source_lang,
-                    expected_duration_sec=expected_dur,
-                )
-            else:
-                raw_cues = self._fetcher.fetch_english_cues(  # type: ignore[attr-defined]
-                    query,
-                    expected_duration_sec=expected_dur,
-                )
+            raw_cues = self._fetch_cues_browser_first(
+                query,
+                source_lang=self._source_lang,
+                expected_duration_sec=expected_dur,
+            )
             segments = coalesce_subtitle_cues(raw_cues)
             if not segments:
                 raise RuntimeError("No readable subtitle lines found in this video.")
@@ -808,6 +843,8 @@ class YoutubePreBufferOrchestrator:
             return None
         live_vid = extract_youtube_video_id(clk.source_url)
         if live_vid and live_vid != self._active_video_id:
+            if time.monotonic() < self._failed_video_until.get(live_vid, 0.0):
+                return None
             return clk.source_url.strip()
         return None
 
@@ -928,13 +965,10 @@ class YoutubePreBufferOrchestrator:
             self._pause_video()
 
         try:
-            if hasattr(self._fetcher, "fetch_cues"):
-                raw_cues = self._fetcher.fetch_cues(  # type: ignore[attr-defined]
-                    new_url,
-                    source_lang=self._source_lang,
-                )
-            else:
-                raw_cues = self._fetcher.fetch_english_cues(new_url)  # type: ignore[attr-defined]
+            raw_cues = self._fetch_cues_browser_first(
+                new_url,
+                source_lang=self._source_lang,
+            )
             new_segments = coalesce_subtitle_cues(raw_cues)
             if not new_segments or self._stop_event.is_set():
                 if self._on_info:
@@ -947,9 +981,10 @@ class YoutubePreBufferOrchestrator:
                 self._current_video_sec = 0.0
 
             horizon_end = self._initial_buffer_sec
-            init_indices = [
-                seg.index for seg in new_segments if seg.start_sec <= horizon_end
-            ] or [0]
+            init_indices = (
+                [seg.index for seg in new_segments if seg.start_sec <= horizon_end][:3]
+                or [0]
+            )
             for step_n, seg_idx in enumerate(init_indices, start=1):
                 if self._stop_event.is_set():
                     return False
@@ -975,6 +1010,7 @@ class YoutubePreBufferOrchestrator:
                 self._on_info("Synced dubbing active on new YouTube video from 0:00.")
             return True
         except Exception as exc:
+            self._failed_video_until[new_vid] = time.monotonic() + 15.0
             if self._on_error and not self._stop_event.is_set():
                 self._on_error(f"Could not switch to new video: {exc}")
             return False

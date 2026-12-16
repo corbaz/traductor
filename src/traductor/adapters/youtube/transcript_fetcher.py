@@ -7,6 +7,7 @@ import html
 from pathlib import Path
 import re
 import tempfile
+import threading
 from urllib.parse import parse_qs, urlparse
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -258,7 +259,17 @@ def coalesce_subtitle_cues(
 
 
 class YoutubeTranscriptFetcher:
-    """Resolves a YouTube URL or active video title and downloads English timed cues."""
+    """Resolves a YouTube URL or active video title and downloads timed cues with RAM caching."""
+
+    def __init__(self) -> None:
+        self._cache_lock = threading.Lock()
+        self._cue_cache: dict[tuple[str, str], list[RawSubtitleCue]] = {}
+
+    @staticmethod
+    def _ytdlp_lang_list(source_lang: str) -> list[str]:
+        # Single canonical language code — NEVER use 'en.*' / 'es.*' wildcards which download
+        # multiple tracks (en-orig, en-US, en-GB...) and trigger YouTube HTTP 429 rate limits!
+        return ["es"] if str(source_lang).lower().startswith("es") else ["en"]
 
     def resolve_video_id(
         self,
@@ -309,21 +320,33 @@ class YoutubeTranscriptFetcher:
         lang_code = "es" if str(source_lang).lower().startswith("es") else "en"
         video_id = self.resolve_video_id(youtube_url_or_query, expected_duration_sec)
 
+        cache_key = (video_id, lang_code)
+        with self._cache_lock:
+            cached = self._cue_cache.get(cache_key)
+            if cached:
+                return list(cached)
+
         # Primary fast path (~0.6s): youtube-transcript-api
+        cues: list[RawSubtitleCue] = []
         try:
             cues = self._fetch_via_transcript_api(video_id, source_lang=lang_code)
-            if cues:
-                return cues
         except Exception:
-            pass
+            cues = []
 
-        # Fallback path: yt-dlp subtitle download (.srt / .vtt)
-        cues = self._fetch_via_ytdlp(video_id, source_lang=lang_code)
+        # Fallback path: yt-dlp single-track subtitle download (.srt / .vtt)
+        if not cues:
+            cues = self._fetch_via_ytdlp(video_id, source_lang=lang_code)
         if not cues:
             lang_label = "Spanish" if lang_code == "es" else "English"
             raise RuntimeError(
                 f"YouTube video '{video_id}' has no {lang_label} subtitles/captions available."
             )
+
+        with self._cache_lock:
+            if len(self._cue_cache) >= 64:
+                oldest = next(iter(self._cue_cache))
+                self._cue_cache.pop(oldest, None)
+            self._cue_cache[cache_key] = list(cues)
         return cues
 
     def fetch_english_cues(
@@ -372,7 +395,7 @@ class YoutubeTranscriptFetcher:
         import yt_dlp
 
         url = f"https://www.youtube.com/watch?v={video_id}"
-        lang_globs = ["es.*", "es"] if source_lang == "es" else ["en.*", "en"]
+        lang_globs = YoutubeTranscriptFetcher._ytdlp_lang_list(source_lang)
         with tempfile.TemporaryDirectory(prefix="traductor_ytsub_") as tmp_dir:
             out_tmpl = str(Path(tmp_dir) / "%(id)s.%(ext)s")
             opts = {

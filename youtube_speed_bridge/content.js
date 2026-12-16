@@ -228,6 +228,14 @@
       return;
     }
 
+    const isVisible = document.visibilityState === "visible";
+    // Dormant hidden paused background tabs must NEVER spam /sync or interfere with the active tab!
+    if (!isVisible && video.paused && !urgent) {
+      restoreNormalSpeed(video);
+      renderHud(false, false, 1.0, true, "Male", "");
+      return;
+    }
+
     bindVideoEvents(video);
     const currentUrl = location.href;
     const urlChanged = Boolean(lastSeenUrl && currentUrl !== lastSeenUrl);
@@ -244,6 +252,7 @@
     const payload = {
       event: effectiveEvent,
       gender_switch: genderSwitch || "",
+      visible: isVisible,
       url: currentUrl,
       title: document.title || "",
       currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
@@ -314,6 +323,11 @@
     }
   }
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      sendSync("tick", true);
+    }
+  });
   setInterval(() => sendSync("tick", false), 180);
   sendSync("tick", true);
 })();
