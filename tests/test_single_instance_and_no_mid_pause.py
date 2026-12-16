@@ -121,7 +121,8 @@ def test_youtube_prebuffer_never_pauses_video_mid_sentence_even_on_wordy_overflo
             pass
 
     class SimpleMt:
-        def translate_en_to_es(self, english_text: str) -> str:
+        def translate(self, english_text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+            del source_lang, target_lang
             return f"Traducción extensa: {english_text}"
 
     guard = AudioRouteGuard(router=FakeRouter(), config_store=JsonConfigStore(tmp_path))

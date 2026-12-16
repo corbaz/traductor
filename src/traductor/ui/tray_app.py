@@ -161,14 +161,13 @@ class TraductorTrayApp:
                 self._config.whisper_model,
                 source_lang="es" if self._config.direction == "es_to_en" else "en",
             ),
-            mt_provider=lambda: self._model_manager.get_mt(self._config.translation_model),
+            mt_provider=lambda: self._model_manager.get_mt(),
             tts_provider=lambda: self._model_manager.get_tts(self._active_voice_id()),
             media_transport=self._media_transport,
             on_status=self._bridge.status_changed.emit,
             on_translation=self._bridge.translation_ready.emit,
             on_error=self._bridge.error_message.emit,
             on_info=self._bridge.info_message.emit,
-            on_speaker_gender_detected=self._bridge.speaker_gender_detected.emit,
         )
 
         self._yt_fetcher = YoutubeTranscriptFetcher()
@@ -188,7 +187,7 @@ class TraductorTrayApp:
             playback_stream=self._playback_stream,
             media_transport=self._media_transport,
             transcript_fetcher=self._yt_fetcher,
-            mt_provider=lambda: self._model_manager.get_mt(self._config.translation_model),
+            mt_provider=lambda: self._model_manager.get_mt(),
             tts_provider=lambda: self._model_manager.get_tts(self._active_voice_id()),
             speed_bridge=self._speed_bridge,
             audio_transcriber=self._yt_audio_transcriber,
@@ -386,7 +385,7 @@ class TraductorTrayApp:
 
         def _worker() -> None:
             try:
-                self._model_manager.get_mt(self._config.translation_model)
+                self._model_manager.get_mt()
                 self._model_manager.get_tts(voice_id)
                 self._bridge.info_message.emit("All offline models & selected voice verified!")
             except Exception as exc:
@@ -569,7 +568,6 @@ class TraductorTrayApp:
                 self._window_status_message("Loading 100% local AI models (offline Whisper)...")
                 self._model_manager.ensure_all_loaded(
                     whisper_model=self._config.whisper_model,
-                    translation_model=self._config.translation_model,
                     spanish_voice=self._active_voice_id(),
                     on_progress=self._bridge.info_message.emit,
                 )
@@ -577,10 +575,8 @@ class TraductorTrayApp:
                     headset=headset,
                     sink=sink,
                     base_length_scale=effective_scale,
-                    music_mode=False,
                     auto_pause_media=self._config.auto_pause_media,
                     direction=direction,
-                    auto_gender_match=False,
                 )
                 # ONLY NOW — once Whisper is 100% listening & audio muted — release 0:00 freeze & Play!
                 self._speed_bridge.set_transport_listener(_on_whisper_bridge_transport)
@@ -601,7 +597,6 @@ class TraductorTrayApp:
                             sink=sink,
                             base_length_scale=effective_scale,
                             direction=direction,
-                            auto_gender_match=False,
                             voice_gender=voice_profile.gender,
                             suppress_start_error_callback=True,
                             keep_frozen_on_error=True,
@@ -678,17 +673,13 @@ class TraductorTrayApp:
             sink_output_name=sink.sink_output_name if sink else self._config.sink_output_name,
             capture_input_id=sink.capture_input_id if sink else self._config.capture_input_id,
             sink_mode=sink.mode if sink else self._config.sink_mode,
-            whisper_model=self._window.selected_whisper_model(),
-            translation_model=self._window.selected_translation_model(),
             direction=self._window.selected_direction(),
             spanish_voice=self._window.selected_spanish_voice(),
             english_voice=self._window.selected_english_voice(),
-            music_mode=False,
             auto_pause_media=self._window.selected_auto_pause_media(),
             youtube_prebuffer_mode=self._window.selected_youtube_prebuffer_mode(),
             last_youtube_url=self._window.youtube_url_text(),
             show_floating_subtitles=want_subtitles,
-            auto_gender_match=False,
         )
         self._config_store.save_config(self._config)
         self._orchestrator.set_auto_pause_media(self._config.auto_pause_media)
@@ -716,7 +707,6 @@ class TraductorTrayApp:
             )
             if self._orchestrator.status == SessionStatus.ACTIVE:
                 self._subtitle_overlay.show_listening_state(
-                    self._config.music_mode,
                     self._config.auto_pause_media,
                 )
             elif self._orchestrator.status == SessionStatus.PREPARING:
@@ -763,12 +753,6 @@ class TraductorTrayApp:
             self._subtitle_overlay.show_preview_state()
         self._subtitle_overlay.show()
         self._subtitle_overlay.raise_()
-
-    def _on_tray_music_mode_toggled(self, checked: bool) -> None:
-        self._window.set_music_mode_checked(checked)
-        self._sync_selection_from_window()
-        mode_str = "ON (Song Lyrics Mode)" if checked else "OFF (Spoken Video Mode)"
-        self._on_info_ui(f"Music Mode {mode_str}")
 
     def _rebuild_tray_headset_submenu(self) -> None:
         self._headset_menu.clear()
@@ -906,7 +890,6 @@ class TraductorTrayApp:
                     self._config.subtitle_pos_y,
                 )
                 self._subtitle_overlay.show_listening_state(
-                    self._config.music_mode,
                     self._config.auto_pause_media,
                 )
                 self._subtitle_overlay.show()
@@ -940,7 +923,6 @@ class TraductorTrayApp:
             )
             self._subtitle_overlay.update_subtitles(
                 event,
-                music_mode=False,
                 auto_pause=self._config.auto_pause_media,
                 video_speed_pct=speed_pct,
                 direction=self._config.direction,

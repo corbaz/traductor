@@ -116,17 +116,14 @@ class AppConfig:
     capture_input_id: str = ""
     sink_mode: SinkMode = "virtual_cable"
     whisper_model: str = "small.en"
-    translation_model: str = "nllb-600m"
     direction: TranslationDirection = "en_to_es"
     spanish_voice: str = "es_ES-davefx-medium"
     english_voice: str = "en_US-ryan-high"
     speech_length_scale: float = 1.0
-    music_mode: bool = False
     auto_pause_media: bool = False
     youtube_prebuffer_mode: bool = False
     last_youtube_url: str = ""
     show_floating_subtitles: bool = True
-    auto_gender_match: bool = True
     subtitle_pos_x: int | None = None
     subtitle_pos_y: int | None = None
 

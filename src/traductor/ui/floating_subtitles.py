@@ -208,10 +208,9 @@ class FloatingSubtitleOverlay(QWidget):
 
     def show_listening_state(
         self,
-        music_mode: bool = False,
         auto_pause: bool = False,
     ) -> None:
-        mode_tag = "MUSIC MODE" if music_mode else "SPOKEN VIDEO"
+        mode_tag = "SPOKEN VIDEO"
         if auto_pause:
             mode_tag += " · SYNC AUTO-PAUSE"
         self.badge_label.setText(f"⠿  ● LIVE ({mode_tag}) — Listening for audio...")
@@ -222,14 +221,13 @@ class FloatingSubtitleOverlay(QWidget):
     def update_subtitles(
         self,
         event: TranslationEvent,
-        music_mode: bool = False,
         auto_pause: bool = False,
         video_speed_pct: int | None = None,
         direction: str = "en_to_es",
     ) -> None:
         src_tag = "ES" if direction == "es_to_en" else "EN"
         tgt_tag = "EN" if direction == "es_to_en" else "ES"
-        mode_tag = "MUSIC MODE" if music_mode else f"LIVE {src_tag}→{tgt_tag}"
+        mode_tag = f"LIVE {src_tag}→{tgt_tag}"
         if auto_pause:
             mode_tag += " · SYNC PAUSED"
         if video_speed_pct is not None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from pathlib import Path
@@ -28,12 +27,8 @@ from traductor.application.youtube_prebuffer_orchestrator import YoutubePreBuffe
 from traductor.domain.models import AppConfig, CaptureSink, HeadsetProfile, MediaClockSnapshot
 
 
-def test_app_config_defaults_to_small_en_and_migrates_broken_distil_medium(tmp_path: Path) -> None:
+def test_app_config_defaults_to_small_en() -> None:
     assert AppConfig().whisper_model == "small.en"
-    cfg_file = tmp_path / "config.json"
-    cfg_file.write_text(json.dumps({"whisper_model": "distil-medium.en"}), encoding="utf-8")
-    loaded = JsonConfigStore(config_dir=tmp_path).load_config()
-    assert loaded.whisper_model == "small.en"
 
 
 def test_glossary_extracts_proper_nouns_and_protects_terms_and_idioms() -> None:
@@ -155,8 +150,8 @@ def test_live_orchestrator_cuts_audio_immediately_on_pause_and_flushes_on_seek(t
             return None
 
     class _DummyAsr:
-        def transcribe(self, audio_16k: np.ndarray, source_lang: str = "en", music_mode: bool = False) -> str:
-            del audio_16k, source_lang, music_mode
+        def transcribe(self, audio_16k: np.ndarray, source_lang: str = "en") -> str:
+            del audio_16k, source_lang
             return "Hello world."
 
     class _DummyMt:

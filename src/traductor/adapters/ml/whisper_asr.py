@@ -1,9 +1,8 @@
-"""Local INT8 CPU English speech & song-lyric recognizer powered by faster-whisper."""
+"""Local INT8 CPU English speech recognizer powered by faster-whisper."""
 
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 import numpy as np
@@ -12,8 +11,6 @@ from faster_whisper import WhisperModel
 from traductor.adapters.youtube.audio_track_transcriber import build_sentence_cues_from_words
 from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
 from traductor.domain.ports import FloatAudio
-
-_MUSIC_INITIAL_PROMPT = "English song lyrics:"
 
 _HALLUCINATION_PHRASES: frozenset[str] = frozenset(
     {
@@ -26,34 +23,11 @@ _HALLUCINATION_PHRASES: frozenset[str] = frozenset(
         "[music]",
         "(music)",
         "music",
-        "english song lyrics:",
-        "english song lyrics",
     }
 )
 
-_MUSIC_STAGE_TAGS_RE = re.compile(
-    r"(\[(?:music|instrumental|singing|applause|cheering|intro|outro|verse|chorus)\]"
-    r"|\((?:music|instrumental|singing|applause|cheering)\)"
-    r"|\*(?:music|singing|instrumental)\*"
-    r"|[♪♫♬♩]+)",
-    re.IGNORECASE,
-)
-_MULTI_SPACE_RE = re.compile(r"\s+")
-
-
-def clean_music_transcript(text: str) -> str:
-    """Strip musical notation, stage tags, and prompt-echo artifacts from sung transcripts."""
-    without_tags = _MUSIC_STAGE_TAGS_RE.sub(" ", text)
-    compact = _MULTI_SPACE_RE.sub(" ", without_tags).strip(" -–—:;,.!?\"'")
-    if not compact:
-        return ""
-    if compact.lower() in _HALLUCINATION_PHRASES:
-        return ""
-    return compact
-
-
 class FasterWhisperRecognizer:
-    """Transcribes 16 kHz English speech or sung lyrics on CPU using INT8 quantization."""
+    """Transcribes 16 kHz English speech on CPU using INT8 quantization."""
 
     def __init__(
         self,
@@ -81,7 +55,6 @@ class FasterWhisperRecognizer:
         self,
         audio_16k: FloatAudio,
         source_lang: str = "en",
-        music_mode: bool = False,
         initial_prompt: str | None = None,
     ) -> str:
         if audio_16k.size < 3200:
@@ -91,12 +64,12 @@ class FasterWhisperRecognizer:
             return ""
 
         lang_code = "es" if str(source_lang).lower().startswith("es") else "en"
-        effective_prompt = _MUSIC_INITIAL_PROMPT if music_mode else self._safe_prompt(initial_prompt)
+        effective_prompt = self._safe_prompt(initial_prompt)
         segments, _ = self._model.transcribe(
             audio_16k,
             language=lang_code,
             task="transcribe",
-            beam_size=2 if music_mode else 1,
+            beam_size=1,
             best_of=1,
             temperature=0.0,
             initial_prompt=effective_prompt,
@@ -105,18 +78,16 @@ class FasterWhisperRecognizer:
             vad_filter=False,
         )
 
-        max_no_speech = 0.97 if music_mode else 0.72
+        max_no_speech = 0.72
         parts: list[str] = []
         for seg in segments:
             if seg.no_speech_prob > max_no_speech:
                 continue
-            cleaned = (
-                clean_music_transcript(seg.text) if music_mode else seg.text.strip()
-            )
+            cleaned = seg.text.strip()
             if not cleaned:
                 continue
             lowered = cleaned.lower()
-            if lowered in _HALLUCINATION_PHRASES and (music_mode or seg.no_speech_prob > 0.35):
+            if lowered in _HALLUCINATION_PHRASES and seg.no_speech_prob > 0.35:
                 continue
             parts.append(cleaned)
 
@@ -164,6 +135,5 @@ class FasterWhisperRecognizer:
     def transcribe_english(
         self,
         audio_16k: FloatAudio,
-        music_mode: bool = False,
     ) -> str:
-        return self.transcribe(audio_16k, source_lang="en", music_mode=music_mode)
+        return self.transcribe(audio_16k, source_lang="en")

@@ -1,4 +1,4 @@
-"""Streaming 16 kHz speech and song phrase segmenter backed by VAD and acoustic RMS."""
+"""Streaming 16 kHz speech phrase segmenter backed by VAD and acoustic RMS."""
 
 from __future__ import annotations
 
@@ -10,11 +10,10 @@ from traductor.domain.ports import FloatAudio, VadPort
 
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 512  # 32 ms @ 16 kHz
-_MUSIC_ACTIVE_RMS = 0.006
 
 
 class VadPhraseSegmenter:
-    """Segments continuous 16 kHz PCM into natural speech phrases or music-lyric windows."""
+    """Segments continuous 16 kHz PCM into natural speech phrases."""
 
     def __init__(
         self,
@@ -23,13 +22,10 @@ class VadPhraseSegmenter:
         min_speech_seconds: float = 0.45,
         min_silence_seconds: float = 0.50,
         max_speech_seconds: float = 5.8,
-        music_mode: bool = False,
-        music_window_seconds: float = 3.8,
         pre_roll_frames: int = 5,
     ) -> None:
         self._vad = vad
         self._threshold = threshold
-        self._music_mode = music_mode
         self._min_speech_frames = max(1, int(round(min_speech_seconds * SAMPLE_RATE / FRAME_SAMPLES)))
         self._min_silence_frames = max(
             1, int(round(min_silence_seconds * SAMPLE_RATE / FRAME_SAMPLES))
@@ -38,23 +34,12 @@ class VadPhraseSegmenter:
             self._min_speech_frames + 4,
             int(round(max_speech_seconds * SAMPLE_RATE / FRAME_SAMPLES)),
         )
-        self._music_max_frames = max(
-            self._min_speech_frames + 4,
-            int(round(music_window_seconds * SAMPLE_RATE / FRAME_SAMPLES)),
-        )
         self._pre_roll: deque[FloatAudio] = deque(maxlen=max(1, pre_roll_frames))
         self._remainder = np.empty(0, dtype=np.float32)
         self._active_frames: list[FloatAudio] = []
         self._speech_frame_count = 0
         self._trailing_silence_frames = 0
         self._in_speech = False
-
-    @property
-    def music_mode(self) -> bool:
-        return self._music_mode
-
-    def set_music_mode(self, enabled: bool) -> None:
-        self._music_mode = bool(enabled)
 
     def reset(self) -> None:
         self._vad.reset()
@@ -101,15 +86,7 @@ class VadPhraseSegmenter:
         self._in_speech = False
 
     def _is_frame_active(self, frame: FloatAudio) -> bool:
-        prob = self._vad.speech_probability(frame)
-        if not self._music_mode:
-            return prob >= self._threshold
-        # In Music Mode, guitars/drums often push Silero speech_prob near 0.01 even during vocals.
-        # Combine relaxed VAD probability with acoustic RMS activity detection.
-        if prob >= 0.15:
-            return True
-        rms = float(np.sqrt(np.mean(frame * frame)))
-        return rms >= _MUSIC_ACTIVE_RMS
+        return self._vad.speech_probability(frame) >= self._threshold
 
     def _process_frame(self, frame: FloatAudio) -> FloatAudio | None:
         is_active = self._is_frame_active(frame)
@@ -125,7 +102,7 @@ class VadPhraseSegmenter:
                 self._pre_roll.append(frame)
             return None
 
-        # Currently inside a speech or song segment
+        # Currently inside a speech segment
         self._active_frames.append(frame)
         if is_active:
             self._speech_frame_count += 1
@@ -141,14 +118,13 @@ class VadPhraseSegmenter:
             self._clear_phrase_state()
             return None
 
-        active_cap = self._music_max_frames if self._music_mode else self._max_speech_frames
-        if len(self._active_frames) >= active_cap:
+        if len(self._active_frames) >= self._max_speech_frames:
             return self._force_valley_split()
 
         return None
 
     def _force_valley_split(self) -> FloatAudio:
-        """Split continuous fast speech or song lyrics at the lowest-energy frame near window end."""
+        """Split continuous fast speech at the lowest-energy frame near window end."""
         total_frames = len(self._active_frames)
         search_window = min(14, max(2, total_frames // 4))
         start_idx = total_frames - search_window

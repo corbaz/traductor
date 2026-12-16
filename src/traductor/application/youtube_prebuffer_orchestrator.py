@@ -215,7 +215,6 @@ class YoutubePreBufferOrchestrator:
         on_error: Callable[[str], None] | None = None,
         on_info: Callable[[str], None] | None = None,
         on_detected_source: Callable[[str], None] | None = None,
-        on_speaker_gender_detected: Callable[[str], None] | None = None,
     ) -> None:
         self._route_guard = route_guard
         self._playback = playback_stream
@@ -237,7 +236,6 @@ class YoutubePreBufferOrchestrator:
         self._on_error = on_error
         self._on_info = on_info
         self._on_detected_source = on_detected_source
-        self._on_speaker_gender_detected = on_speaker_gender_detected
 
         self._status = SessionStatus.IDLE
         self._lock = threading.Lock()
@@ -261,8 +259,6 @@ class YoutubePreBufferOrchestrator:
         self._active_tts: SpeechSynthesizerPort | None = None
         self._active_base_scale = 1.0
         self._active_sink: CaptureSink | None = None
-        self._auto_gender_match = False
-        self._manual_voice_override = False
         self._source_lang = "en"
         self._target_lang = "es"
 
@@ -641,9 +637,6 @@ class YoutubePreBufferOrchestrator:
                 self._audio_frontier_sec = max(self._audio_frontier_sec, next_frontier)
                 self._buffer_cond.notify_all()
 
-    def set_auto_gender_match(self, enabled: bool) -> None:
-        self._auto_gender_match = bool(enabled)
-
     def restart_from_zero(self) -> None:
         """Rewind active YouTube video cleanly back to 0:00 and restart synced audio from segment 0."""
         if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
@@ -669,8 +662,7 @@ class YoutubePreBufferOrchestrator:
         voice_label: str = "",
     ) -> None:
         """Schedule a clean, race-free voice hot-swap with spinner, cached MT reuse, and auto-resume."""
-        if manual:
-            self._manual_voice_override = True
+        del manual  # kept for callers; manual choice no longer interacts with detection
         if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
             return
 
@@ -694,7 +686,6 @@ class YoutubePreBufferOrchestrator:
         sink: CaptureSink,
         base_length_scale: float = 1.0,
         direction: str = "en_to_es",
-        auto_gender_match: bool = False,
         voice_gender: str = "Male",
         suppress_start_error_callback: bool = False,
         keep_frozen_on_error: bool = False,
@@ -704,8 +695,6 @@ class YoutubePreBufferOrchestrator:
                 return
             self._set_status(SessionStatus.PREPARING)
 
-        self._auto_gender_match = bool(auto_gender_match)
-        self._manual_voice_override = False
         self._active_sink = sink
         self._active_base_scale = float(base_length_scale)
         if self._speed_bridge is not None:
@@ -1034,17 +1023,14 @@ class YoutubePreBufferOrchestrator:
         if cached_translation:
             spanish = cached_translation
         else:
-            if hasattr(mt, "translate"):
-                spanish = (
-                    mt.translate(  # type: ignore[attr-defined]
-                        seg.english_text,
-                        source_lang=self._source_lang,
-                        target_lang=self._target_lang,
-                    )
-                    or seg.english_text
+            spanish = (
+                mt.translate(  # type: ignore[attr-defined]
+                    seg.english_text,
+                    source_lang=self._source_lang,
+                    target_lang=self._target_lang,
                 )
-            else:
-                spanish = mt.translate_en_to_es(seg.english_text) or seg.english_text
+                or seg.english_text
+            )
             self._translated_texts[cache_key] = spanish
         t1 = time.perf_counter()
 

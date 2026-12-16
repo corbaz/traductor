@@ -53,7 +53,7 @@ def test_bidirectional_es_to_en_translation_and_english_voice_profiles() -> None
     assert any(v.persona_name == "Amy" and v.gender == "Female" for v in en_voices)
 
     mgr = LocalModelManager()
-    mt = mgr.get_mt("nllb-600m")
+    mt = mgr.get_mt()
     translated = mt.translate(
         "Hola, hoy vamos a probar el traductor local en tiempo real.",
         source_lang="es",
@@ -197,7 +197,7 @@ def test_youtube_orchestrator_cuts_audio_on_pause_resumes_and_jumps_immediately_
     orch.stop()
 
 
-def test_two_tab_consumer_ui_has_start_and_config_doctor_without_music_mode_and_prints_version() -> None:
+def test_two_tab_consumer_ui_has_start_and_config_doctor_and_prints_version() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
@@ -219,8 +219,6 @@ def test_two_tab_consumer_ui_has_start_and_config_doctor_without_music_mode_and_
     assert hasattr(panel, "doctor_summary_label")
     # Version string printed visibly in UI footer
     assert f"version: {APP_VERSION}" in panel.version_label.text()
-    # Music Mode UI clutter removed
-    assert not hasattr(panel, "music_mode_checkbox")
     # Direction switch flips voices between Spanish and English personas
     assert panel.selected_direction() == "en_to_es"
     panel.set_direction("es_to_en")

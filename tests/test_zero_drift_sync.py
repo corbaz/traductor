@@ -123,7 +123,8 @@ def test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segment
             return cues
 
     class WordyMt:
-        def translate_en_to_es(self, english_text: str) -> str:
+        def translate(self, english_text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+            del source_lang, target_lang
             return f"Oración extensa en español para {english_text}"
 
     class LongSpanishTts:

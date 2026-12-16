@@ -82,7 +82,7 @@ def test_qt_control_panel_and_tray_icons_render_headless() -> None:
     panel.force_close()
 
 
-def test_local_marian_mt_and_piper_tts_end_to_end_cpu() -> None:
+def test_local_nllb_mt_and_piper_tts_end_to_end_cpu() -> None:
     manager = LocalModelManager()
     mt = manager.get_mt()
     tts = manager.get_tts("es_MX-ald-medium")

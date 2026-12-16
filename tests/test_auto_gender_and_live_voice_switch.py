@@ -5,7 +5,6 @@ import time
 
 import numpy as np
 
-from traductor.adapters.audio.dsp import estimate_speaker_gender_from_pcm
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
 from traductor.application.audio_route_guard import AudioRouteGuard
@@ -19,29 +18,6 @@ from traductor.domain.models import (
     SessionStatus,
 )
 from traductor.domain.ports import FloatAudio
-
-
-def _make_harmonic_voice(f0_hz: float, duration_sec: float = 1.2, sr: int = 16000) -> np.ndarray:
-    t = np.linspace(0.0, duration_sec, int(sr * duration_sec), endpoint=False, dtype=np.float32)
-    # Realistic glottal pulse harmonics (fundamental + 2nd + 3rd + 4th harmonic)
-    sig = (
-        0.50 * np.sin(2.0 * np.pi * f0_hz * t)
-        + 0.30 * np.sin(2.0 * np.pi * 2.0 * f0_hz * t)
-        + 0.15 * np.sin(2.0 * np.pi * 3.0 * f0_hz * t)
-        + 0.08 * np.sin(2.0 * np.pi * 4.0 * f0_hz * t)
-    )
-    return (sig * 0.35).astype(np.float32)
-
-
-def test_yin_pitch_estimator_distinguishes_male_female_and_rejects_noise() -> None:
-    male_pcm = _make_harmonic_voice(118.0)
-    female_pcm = _make_harmonic_voice(218.0)
-    rng = np.random.default_rng(42)
-    noise_pcm = (rng.standard_normal(16000) * 0.05).astype(np.float32)
-
-    assert estimate_speaker_gender_from_pcm(male_pcm, sample_rate=16000) == "Male"
-    assert estimate_speaker_gender_from_pcm(female_pcm, sample_rate=16000) == "Female"
-    assert estimate_speaker_gender_from_pcm(noise_pcm, sample_rate=16000) is None
 
 
 def test_pick_voice_for_gender_returns_matching_persona_for_spanish_and_english() -> None:

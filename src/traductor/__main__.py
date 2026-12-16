@@ -54,14 +54,12 @@ def _run_doctor() -> int:
 
 def _run_preload_models(
     whisper_model: str,
-    translation_model: str,
     spanish_voice: str,
 ) -> int:
     manager = LocalModelManager()
     print(f"Cache directory: {manager.cache_root}")
     manager.ensure_all_loaded(
         whisper_model=whisper_model,
-        translation_model=translation_model,
         spanish_voice=spanish_voice,
         on_progress=lambda msg: print(f"[models] {msg}", flush=True),
     )
@@ -95,11 +93,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Local faster-whisper INT8 model name (default: small.en).",
     )
     parser.add_argument(
-        "--translation-model",
-        default="nllb-600m",
-        help="Local EN->ES translator model: nllb-600m or opus-mt (default: nllb-600m).",
-    )
-    parser.add_argument(
         "--spanish-voice",
         default="es_ES-davefx-medium",
         help="Local Piper TTS Spanish voice ID (default: es_ES-davefx-medium).",
@@ -121,7 +114,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.preload_models:
         return _run_preload_models(
             args.whisper_model,
-            args.translation_model,
             args.spanish_voice,
         )
 

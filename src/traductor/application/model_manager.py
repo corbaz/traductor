@@ -10,7 +10,6 @@ from huggingface_hub import snapshot_download
 from piper_tts.download_voices import download_voice
 from platformdirs import user_cache_dir
 
-from traductor.adapters.ml.marian_mt import MarianCTranslate2Translator
 from traductor.adapters.ml.nllb_mt import NllbCTranslate2Translator
 from traductor.adapters.ml.piper_tts import PiperSpanishSynthesizer
 from traductor.adapters.ml.silero_vad import SileroOnnxVad
@@ -18,24 +17,8 @@ from traductor.adapters.ml.whisper_asr import FasterWhisperRecognizer
 from traductor.domain.models import SpanishVoiceProfile
 from traductor.domain.ports import TextTranslatorPort
 
-MARIAN_CT2_REPO_ID = "michaelfeil/ct2fast-opus-mt-en-es"
 NLLB_CT2_REPO_ID = "JustFrederik/nllb-200-distilled-600M-ct2-int8"
 
-AVAILABLE_WHISPER_MODELS: tuple[str, ...] = (
-    "small.en",
-    "small",
-    "base.en",
-    "distil-small.en",
-    "distil-medium.en",
-)
-AVAILABLE_TRANSLATION_MODELS: tuple[str, ...] = (
-    "nllb-600m",
-    "opus-mt",
-)
-TRANSLATION_MODEL_LABELS: dict[str, str] = {
-    "nllb-600m": "NLLB-200 600M (Natural Context)",
-    "opus-mt": "Opus-MT 78M (Ultra-Fast Literal)",
-}
 SPANISH_VOICE_PROFILES: tuple[SpanishVoiceProfile, ...] = (
     SpanishVoiceProfile(
         voice_id="es_ES-davefx-medium",
@@ -215,16 +198,14 @@ class LocalModelManager:
     def __init__(self, cache_root: Path | None = None) -> None:
         self._root = cache_root or (Path(user_cache_dir("traductor", appauthor=False)) / "models")
         self._whisper_dir = self._root / "whisper"
-        self._marian_dir = self._root / "opus-mt-en-es-ct2"
         self._nllb_dir = self._root / "nllb-200-600m-ct2-int8"
         self._piper_dir = self._root / "piper"
-        for folder in (self._whisper_dir, self._marian_dir, self._nllb_dir, self._piper_dir):
+        for folder in (self._whisper_dir, self._nllb_dir, self._piper_dir):
             folder.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
         self._loaded_whisper_key: str | None = None
         self._asr: FasterWhisperRecognizer | None = None
-        self._loaded_mt_key: str | None = None
         self._mt: TextTranslatorPort | None = None
         self._loaded_voice_key: str | None = None
         self._tts: PiperSpanishSynthesizer | None = None
@@ -241,13 +222,12 @@ class LocalModelManager:
     def ensure_all_loaded(
         self,
         whisper_model: str = "small.en",
-        translation_model: str = "nllb-600m",
         spanish_voice: str = "es_ES-davefx-medium",
         on_progress: Callable[[str], None] | None = None,
     ) -> tuple[FasterWhisperRecognizer, TextTranslatorPort, PiperSpanishSynthesizer]:
         with self._lock:
             asr = self._ensure_asr_unlocked(whisper_model, on_progress)
-            mt = self._ensure_mt_unlocked(translation_model, on_progress)
+            mt = self._ensure_mt_unlocked(on_progress)
             tts = self._ensure_tts_unlocked(spanish_voice, on_progress)
             return asr, mt, tts
 
@@ -263,9 +243,9 @@ class LocalModelManager:
         with self._lock:
             return self._ensure_asr_unlocked(effective, None)
 
-    def get_mt(self, translation_model: str = "nllb-600m") -> TextTranslatorPort:
+    def get_mt(self) -> TextTranslatorPort:
         with self._lock:
-            return self._ensure_mt_unlocked(translation_model, None)
+            return self._ensure_mt_unlocked(None)
 
     def get_tts(self, voice_id: str = "es_ES-davefx-medium") -> PiperSpanishSynthesizer:
         with self._lock:
@@ -296,37 +276,12 @@ class LocalModelManager:
 
     def _ensure_mt_unlocked(
         self,
-        translation_model: str,
         on_progress: Callable[[str], None] | None,
     ) -> TextTranslatorPort:
-        normalized = translation_model if translation_model in AVAILABLE_TRANSLATION_MODELS else "nllb-600m"
-        if self._mt is not None and self._loaded_mt_key == normalized:
+        if self._mt is not None:
             return self._mt
 
-        if normalized == "opus-mt":
-            model_bin = self._marian_dir / "model.bin"
-            if not model_bin.exists():
-                if on_progress:
-                    on_progress("Downloading local EN->ES translator (Opus-MT INT8, ~78 MB)...")
-                snapshot_download(
-                    repo_id=MARIAN_CT2_REPO_ID,
-                    local_dir=str(self._marian_dir),
-                    allow_patterns=[
-                        "config.json",
-                        "model.bin",
-                        "shared_vocabulary.txt",
-                        "source.spm",
-                        "target.spm",
-                    ],
-                )
-            elif on_progress:
-                on_progress("Loading local EN->ES translator (Opus-MT INT8)...")
-
-            self._mt = MarianCTranslate2Translator(model_dir=self._marian_dir)
-            self._loaded_mt_key = normalized
-            return self._mt
-
-        # Default: Meta NLLB-200 distilled 600M INT8
+        # Meta NLLB-200 distilled 600M INT8 is the only translator
         nllb_bin = self._nllb_dir / "model.bin"
         if not nllb_bin.exists():
             if on_progress:
@@ -347,7 +302,6 @@ class LocalModelManager:
             on_progress("Loading Meta NLLB-200 600M INT8 translator...")
 
         self._mt = NllbCTranslate2Translator(model_dir=self._nllb_dir)
-        self._loaded_mt_key = normalized
         return self._mt
 
     def _ensure_tts_unlocked(

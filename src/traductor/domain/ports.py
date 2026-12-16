@@ -68,7 +68,6 @@ class SpeechRecognizerPort(Protocol):
     def transcribe_english(
         self,
         audio_16k: FloatAudio,
-        music_mode: bool = False,
     ) -> str: ...
 
 

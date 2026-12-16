@@ -197,7 +197,8 @@ def test_orchestrator_coordinates_90_percent_video_speed_without_accelerating_vo
                 pass
 
         class SimpleMt:
-            def translate_en_to_es(self, english_text: str) -> str:
+            def translate(self, english_text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+                del source_lang, target_lang
                 return f"Traducción natural completa: {english_text}"
 
         guard = AudioRouteGuard(router=FakeRouter(), config_store=JsonConfigStore(tmp_path))

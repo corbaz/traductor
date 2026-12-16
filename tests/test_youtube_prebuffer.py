@@ -148,7 +148,8 @@ def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookah
             ]
 
     class FakeBatchMt:
-        def translate_en_to_es(self, english_text: str) -> str:
+        def translate(self, english_text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+            del source_lang, target_lang
             events_log.append(f"translate:{english_text[:6]}")
             return f"ES({english_text})"
 
@@ -255,7 +256,6 @@ def test_control_panel_exposes_youtube_prebuffer_switch_and_url_input(tmp_path: 
     assert panel.selected_youtube_prebuffer_mode() is True
     assert panel.youtube_url_text() == "https://youtu.be/dQw4w9WgXcQ"
     assert "YOUTUBE DUBBING" in panel.toggle_btn.text()
-    assert panel.whisper_combo.isEnabled() is False
     panel.force_close()
 
 
@@ -306,7 +306,8 @@ def test_youtube_prebuffer_prioritizes_live_active_machine_video_without_manual_
             return [RawSubtitleCue(start_sec=0.5, end_sec=3.0, text="Auto detected active video.")]
 
     class FastMt:
-        def translate_en_to_es(self, english_text: str) -> str:
+        def translate(self, english_text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+            del source_lang, target_lang
             return f"ES:{english_text}"
 
     store = JsonConfigStore(config_dir=tmp_path)

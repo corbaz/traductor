@@ -23,9 +23,6 @@ from PySide6.QtWidgets import (
 
 from traductor._version import APP_VERSION
 from traductor.application.model_manager import (
-    AVAILABLE_TRANSLATION_MODELS,
-    AVAILABLE_WHISPER_MODELS,
-    TRANSLATION_MODEL_LABELS,
     get_voices_for_language,
 )
 from traductor.domain.models import (
@@ -266,12 +263,6 @@ class ControlPanelWindow(QWidget):
         self.sink_hint_label = QLabel(self._hidden_controls)
         self.youtube_url_input = QLineEdit(self._hidden_controls)
         self.paste_yt_btn = QPushButton(self._hidden_controls)
-        self.whisper_combo = QComboBox(self._hidden_controls)
-        for m in AVAILABLE_WHISPER_MODELS:
-            self.whisper_combo.addItem(m, m)
-        self.translator_combo = QComboBox(self._hidden_controls)
-        for t_id in AVAILABLE_TRANSLATION_MODELS:
-            self.translator_combo.addItem(TRANSLATION_MODEL_LABELS.get(t_id, t_id), t_id)
         self.auto_pause_checkbox = QCheckBox(self._hidden_controls)
 
         # Footer Row with Printed Version (`version: yyyy.mmdd.hhmm`) + Quit
@@ -605,14 +596,6 @@ class ControlPanelWindow(QWidget):
             if sinks:
                 self.sink_combo.setCurrentIndex(selected_s_idx)
 
-            w_idx = self.whisper_combo.findData(config.whisper_model)
-            if w_idx >= 0:
-                self.whisper_combo.setCurrentIndex(w_idx)
-
-            t_idx = self.translator_combo.findData(config.translation_model)
-            if t_idx >= 0:
-                self.translator_combo.setCurrentIndex(t_idx)
-
             self._populate_voices_for_direction()
 
             self.auto_pause_checkbox.setChecked(bool(config.auto_pause_media))
@@ -632,12 +615,6 @@ class ControlPanelWindow(QWidget):
     def selected_sink(self) -> CaptureSink | None:
         data = self.sink_combo.currentData()
         return data if isinstance(data, CaptureSink) else None
-
-    def selected_whisper_model(self) -> str:
-        return str(self.whisper_combo.currentData() or "small.en")
-
-    def selected_translation_model(self) -> str:
-        return str(self.translator_combo.currentData() or "nllb-600m")
 
     def selected_active_voice(self) -> str:
         fallback = "en_US-ryan-high" if self._direction == "es_to_en" else "es_ES-davefx-medium"
@@ -828,8 +805,6 @@ class ControlPanelWindow(QWidget):
         self.dir_es_en_btn.setEnabled(controls_enabled)
         self.headset_combo.setEnabled(controls_enabled)
         self.sink_combo.setEnabled(controls_enabled)
-        self.whisper_combo.setEnabled(controls_enabled and not yt_on)
-        self.translator_combo.setEnabled(controls_enabled)
         # Keep voice selector LIVE even while ACTIVE (red STOP button)!
         self.voice_combo.setEnabled(status != SessionStatus.PREPARING)
         self.preview_voice_btn.setEnabled(controls_enabled)

@@ -44,8 +44,8 @@ def test_auto_pause_sync_pauses_before_translation_and_resumes_after_headset_pla
     media = OrderedLogMediaTransport(timeline)
 
     class LoggedAsr:
-        def transcribe_english(self, audio_16k: FloatAudio, music_mode: bool = False) -> str:
-            del audio_16k, music_mode
+        def transcribe_english(self, audio_16k: FloatAudio) -> str:
+            del audio_16k
             timeline.append("asr")
             return "First step of the tutorial."
 
@@ -134,8 +134,8 @@ def test_auto_pause_resumes_immediately_when_asr_returns_empty_noise(tmp_path: P
     media = OrderedLogMediaTransport(timeline)
 
     class EmptyNoiseAsr:
-        def transcribe_english(self, audio_16k: FloatAudio, music_mode: bool = False) -> str:
-            del audio_16k, music_mode
+        def transcribe_english(self, audio_16k: FloatAudio) -> str:
+            del audio_16k
             timeline.append("asr_empty")
             return ""
 

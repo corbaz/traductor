@@ -67,7 +67,7 @@ def test_floating_subtitle_overlay_displays_english_top_and_spanish_bottom() -> 
     assert bool(flags & Qt.WindowType.WindowStaysOnTopHint)
     assert bool(flags & Qt.WindowType.FramelessWindowHint)
 
-    overlay.show_listening_state(music_mode=False)
+    overlay.show_listening_state()
     assert "EN" in overlay.en_label.text()
 
     overlay.update_subtitles(
@@ -79,7 +79,6 @@ def test_floating_subtitle_overlay_displays_english_top_and_spanish_bottom() -> 
             tts_ms=190.0,
             total_ms=475.0,
         ),
-        music_mode=True,
     )
     assert "We are testing the floating subtitle screen." in overlay.en_label.text()
     assert "Estamos probando la pantalla flotante de subtítulos." in overlay.es_label.text()
