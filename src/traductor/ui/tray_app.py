@@ -42,6 +42,7 @@ from traductor.application.model_manager import (
     pick_voice_for_gender,
     resolve_voice_profile,
 )
+from traductor.application.native_track_policy import next_mode
 from traductor.application.session_orchestrator import LiveTranslationOrchestrator
 from traductor.application.youtube_prebuffer_orchestrator import (
     YoutubePreBufferOrchestrator,
@@ -108,8 +109,14 @@ def _direction_tag(direction: TranslationDirection) -> str:
     return "ES → EN" if direction == "es_to_en" else "EN → ES"
 
 
-def tray_toggle_text(direction: TranslationDirection, status: SessionStatus) -> str:
+def tray_toggle_text(
+    direction: TranslationDirection,
+    status: SessionStatus,
+    native_track: bool = False,
+) -> str:
     """Text of the tray start/stop entry: it always names the current direction."""
+    if native_track:
+        return "Stop Using YouTube's Audio Track"
     if status == SessionStatus.ACTIVE:
         return "Stop & Restore Original Audio"
     if status == SessionStatus.PREPARING:
@@ -117,8 +124,15 @@ def tray_toggle_text(direction: TranslationDirection, status: SessionStatus) -> 
     return f"Start Live Translation ({_direction_tag(direction)})"
 
 
-def tray_tooltip(direction: TranslationDirection, status: SessionStatus) -> str:
+def tray_tooltip(
+    direction: TranslationDirection,
+    status: SessionStatus,
+    native_track: bool = False,
+) -> str:
     tag = _direction_tag(direction)
+    if native_track:
+        target = "English" if direction == "es_to_en" else "Spanish"
+        return f"Traductor — playing YouTube's own {target} audio track (nothing to dub)"
     if status == SessionStatus.ACTIVE:
         source, target = ("Spanish", "English") if direction == "es_to_en" else ("English", "Spanish")
         return f"Traductor — LIVE ({tag}: {source} muted → {target} in headset)"
@@ -302,7 +316,7 @@ class TraductorTrayApp:
         self._hotplug_timer.timeout.connect(self._poll_audio_hotplug)
         self._hotplug_timer.start()
 
-        # Fast 450ms telemetry timer for live YouTube Speed Bridge % display (active & idle)
+        # Every 450 ms: the bridge status shown in the window, and following the video's own audio track
         self._telemetry_timer = QTimer(self._app)
         self._telemetry_timer.setInterval(450)
         self._telemetry_timer.timeout.connect(self._refresh_bridge_telemetry)
@@ -335,11 +349,14 @@ class TraductorTrayApp:
             for vp in get_voices_for_language(active_lang)
         ]
         st = self._active_status()
-        session_state = (
-            "active"
-            if st == SessionStatus.ACTIVE
-            else ("preparing" if st == SessionStatus.PREPARING else "idle")
-        )
+        if self._native_track_mode:
+            session_state = "native"
+        else:
+            session_state = (
+                "active"
+                if st == SessionStatus.ACTIVE
+                else ("preparing" if st == SessionStatus.PREPARING else "idle")
+            )
         self._speed_bridge.set_hud_state(
             direction=self._config.direction,
             voice_id=active_profile.voice_id,
@@ -423,6 +440,7 @@ class TraductorTrayApp:
         threading.Thread(target=_worker, name="traductor-doctor-preload", daemon=True).start()
 
     def _refresh_bridge_telemetry(self) -> None:
+        self._follow_native_track()
         self._window.set_speed_bridge_status(
             connected=self._speed_bridge.is_connected,
             controlling=self._speed_bridge.is_controlling,
@@ -487,16 +505,71 @@ class TraductorTrayApp:
             return self._yt_orchestrator.status
         return self._orchestrator.status
 
+    # True while the video's own audio track in the target language is in use instead of a dub.
+    _native_track_mode = False
+
+    @property
+    def native_track_in_use(self) -> bool:
+        return self._native_track_mode
+
     def toggle_translation(self) -> None:
+        if self._native_track_mode:
+            self._leave_native_track()
+            return
+        if self._stop_dubbing():
+            return
+        if self._speed_bridge.native_track_state == "target":
+            # The video brings its own track in the target language: nothing to dub.
+            self._enter_native_track()
+            return
+        self._start_dubbing()
+
+    def _stop_dubbing(self) -> bool:
+        """Stops whichever session is running; False when none was."""
         if self._yt_orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
             self._yt_orchestrator.stop()
-            return
+            return True
         if self._orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
             self._speed_bridge.set_transport_listener(None)
             self._speed_bridge.release_control()
             self._orchestrator.stop()
-            return
+            return True
+        return False
 
+    def _enter_native_track(self) -> None:
+        self._native_track_mode = True
+        self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None, session_state="native")
+        self._refresh_tray_texts()
+        name = self._speed_bridge.native_track_name
+        detail = f": {name}" if isinstance(name, str) and name else ""
+        self._window.update_status(SessionStatus.IDLE, f"Playing YouTube's own audio track{detail}")
+
+    def _leave_native_track(self) -> None:
+        self._native_track_mode = False
+        self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None, session_state="idle")
+        self._refresh_tray_texts()
+        self._window.update_status(SessionStatus.IDLE)
+
+    def _follow_native_track(self) -> None:
+        """Moves between dubbing and the video's own track as the video, or the viewer, changes it."""
+        if self._native_track_mode:
+            mode = "native"
+        elif self._active_status() in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
+            mode = "dub"
+        else:
+            mode = "idle"
+        wanted = next_mode(mode, str(self._speed_bridge.native_track_state))
+        if wanted == mode:
+            return
+        if wanted == "native":
+            self._native_track_mode = True  # the stop below is ours, not a failure
+            self._stop_dubbing()
+            self._enter_native_track()
+        elif wanted == "dub":
+            self._leave_native_track()
+            self._start_dubbing()
+
+    def _start_dubbing(self) -> None:
         headset = self._window.selected_headset()
         sink = self._selected_sink
         if headset is None:
@@ -619,6 +692,9 @@ class TraductorTrayApp:
                 self._speed_bridge.set_transport_listener(None)
                 self._speed_bridge.release_control()
                 self._route_guard.restore_previous_output()
+                if self._native_track_mode:
+                    # Stopped on purpose while it was still preparing: the video's own track took over.
+                    return
                 self._bridge.error_message.emit(str(exc))
                 self._bridge.status_changed.emit(SessionStatus.ERROR)
 
@@ -834,8 +910,9 @@ class TraductorTrayApp:
         self._sync_hud_bridge_state()
 
     def _refresh_tray_texts(self) -> None:
-        self._toggle_action.setText(tray_toggle_text(self._config.direction, self._tray_status))
-        self._tray.setToolTip(tray_tooltip(self._config.direction, self._tray_status))
+        native = self._native_track_mode
+        self._toggle_action.setText(tray_toggle_text(self._config.direction, self._tray_status, native))
+        self._tray.setToolTip(tray_tooltip(self._config.direction, self._tray_status, native))
 
     def _on_translation_ui(self, event: TranslationEvent) -> None:
         self._window.update_translation_preview(event, self._config.direction)
@@ -908,7 +985,10 @@ class TraductorTrayApp:
     def _on_hud_command_ui(self, kind: str, value: str) -> None:
         """Handle sleek on-video YouTube HUD commands (toggle_power, voice_select, direction_switch, restart_video)."""
         if kind == "toggle_power":
-            is_running = self._active_status() in (SessionStatus.ACTIVE, SessionStatus.PREPARING)
+            is_running = self._native_track_mode or self._active_status() in (
+                SessionStatus.ACTIVE,
+                SessionStatus.PREPARING,
+            )
             if value == "start" and not is_running:
                 self.toggle_translation()
             elif value == "stop" and is_running:

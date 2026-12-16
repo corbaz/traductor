@@ -1,4 +1,4 @@
-"""100% local localhost HTTP bridge syncing YouTube HTML5 video speed (0.86x..1.00x) and clock."""
+"""Local 127.0.0.1 HTTP bridge between the app and the YouTube tab: video clock, on-video controls, commands."""
 
 from __future__ import annotations
 
@@ -78,6 +78,9 @@ class YoutubeSpeedBridgeServer:
         self._caption_cond = threading.Condition(self._lock)
         self._controlling = False
         self._session_state = "idle"
+        # What the dubbed tab says about its own audio track in the target language.
+        self._native_track_state = "unknown"
+        self._native_track_name = ""
         self._direction = "en_to_es"
         self._voice_id = "es_ES-davefx-medium"
         self._voice_name = "David"
@@ -122,6 +125,19 @@ class YoutubeSpeedBridgeServer:
     def is_controlling(self) -> bool:
         with self._lock:
             return self._controlling
+
+    @property
+    def native_track_state(self) -> str:
+        """``target``, ``none`` or ``unknown``: see ``application.native_track_policy``."""
+        with self._lock:
+            if (time.monotonic() - self._last_tick_wall) > _CONNECTION_TTL_SEC:
+                return "unknown"
+            return self._native_track_state
+
+    @property
+    def native_track_name(self) -> str:
+        with self._lock:
+            return self._native_track_name
 
     @property
     def last_reported_rate(self) -> float:
@@ -316,7 +332,7 @@ class YoutubeSpeedBridgeServer:
                 self._hold_paused_at = (
                     None if hold_paused_at is None else max(0.0, float(hold_paused_at))  # type: ignore[arg-type]
                 )
-            if session_state in ("idle", "preparing", "active"):
+            if session_state in ("idle", "preparing", "active", "native"):
                 self._session_state = session_state
 
     def set_hud_command_listener(
@@ -553,6 +569,13 @@ class YoutubeSpeedBridgeServer:
             self._last_paused = new_paused
             reported_rate = float(data.get("playbackRate") or 1.0)  # type: ignore[arg-type]
             self._last_reported_rate = max(0.25, min(4.0, reported_rate))
+            track_state = str(data.get("audio_track_state") or "").strip().lower()
+            self._native_track_state = track_state if track_state in ("target", "none") else "unknown"
+            self._native_track_name = (
+                str(data.get("audio_track_name") or "").strip()[:80]
+                if self._native_track_state == "target"
+                else ""
+            )
 
             video_changed = (
                 prev_vid is not None
@@ -678,7 +701,7 @@ class YoutubeSpeedBridgeServer:
     <div class="card">
       <h1>Traductor — Local YouTube Speed Bridge</h1>
       <p style="color:#94A3B8;margin-top:0;">
-        Connects YouTube directly to Traductor on <code>127.0.0.1:{self._actual_port}</code> so video speed glides smoothly (~88%–100%) with natural Spanish speech.
+        Connects YouTube directly to Traductor on <code>127.0.0.1:{self._actual_port}</code> so the dub follows the video's own clock, at whatever speed you watch it.
       </p>
       <div id="radarBox" class="radar">
         <span class="dot"></span>

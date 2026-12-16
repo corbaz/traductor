@@ -224,8 +224,134 @@
     }
   }
 
+  // --- YouTube's own audio track in the target language ---------------------------------
+  // The page-world script (audio_tracks.js) reads and selects tracks; this side decides.
+  const TRACK_QUERY_MS = 400;
+  const TRACK_SETTLE_MS = 2000; // a video's track list is trusted as "no such track" after this
+  const TRACK_LOAD_MS = 6000; // a player that has not loaded the video yet is waited for this long
+  const TRACK_SELECT_MS = 1500; // our own selection is given this long to show up as current
+  let audioReport = null; // last answer of the page-world script
+  let audioQueryAt = 0;
+  let audioVideoId = "";
+  let audioVideoSince = 0;
+  // Our own selection for one video and language; "released" once the viewer changes it by hand.
+  let autoTrack = { key: "", originalId: "", at: 0, released: false };
+
+  function pageVideoId() {
+    try {
+      const u = new URL(location.href);
+      const v = u.searchParams.get("v");
+      if (v) return v;
+      const m = u.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/);
+      return m ? m[1] : "";
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function targetLang() {
+    return latestState.direction === "es_to_en" ? "en" : "es";
+  }
+
+  function queryAudioTracks() {
+    const now = Date.now();
+    if (now - audioQueryAt < TRACK_QUERY_MS) {
+      return;
+    }
+    audioQueryAt = now;
+    window.postMessage({ type: "TRADUCTOR_AUDIO_TRACKS_QUERY" }, "*");
+  }
+
+  // What this video offers for the target language:
+  //   "target"  the track playing is in the target language, or one is there for us to select
+  //   "none"    there is no such track, or the viewer chose another one by hand
+  //   "unknown" the player has not said yet
+  function audioTrackView() {
+    const videoId = pageVideoId();
+    const lang = targetLang();
+    const now = Date.now();
+    if (videoId !== audioVideoId) {
+      audioVideoId = videoId;
+      audioVideoSince = now;
+    }
+    const age = now - audioVideoSince;
+    const view = { state: "unknown", name: "", pending: null, currentIsTarget: false, key: `${videoId}:${lang}` };
+    if (!videoId) {
+      return view;
+    }
+    const r = audioReport;
+    if (!r || r.videoId !== videoId || !r.ready) {
+      view.state = age >= TRACK_LOAD_MS ? "none" : "unknown";
+      return view;
+    }
+    const target = r.tracks.find((t) => t.lang === lang) || null;
+    if (!target) {
+      view.state = age >= TRACK_SETTLE_MS ? "none" : "unknown";
+      return view;
+    }
+    const current = r.tracks.find((t) => t.id === r.currentId) || null;
+    if (current && current.lang === lang) {
+      view.state = "target";
+      view.name = current.name;
+      view.currentIsTarget = true;
+      return view;
+    }
+    view.name = target.name;
+    if (autoTrack.key !== view.key) {
+      view.state = "target";
+      view.pending = target;
+      return view;
+    }
+    if (!autoTrack.released && now - autoTrack.at < TRACK_SELECT_MS) {
+      view.state = "target"; // our selection is still taking effect
+      return view;
+    }
+    // We selected it and another track is playing: the viewer went back by hand. Followed.
+    autoTrack.released = true;
+    view.state = "none";
+    return view;
+  }
+
+  // Selects the target track once per video when the app says YouTube's own track is in use,
+  // and gives the previous track back when the app is switched off.
+  function followAudioTrack() {
+    const view = audioTrackView();
+    if (latestState.session_state === "native") {
+      if (view.pending) {
+        autoTrack = {
+          key: view.key,
+          originalId: audioReport ? String(audioReport.currentId || "") : "",
+          at: Date.now(),
+          released: false
+        };
+        window.postMessage({ type: "TRADUCTOR_AUDIO_TRACK_SELECT", trackId: view.pending.id }, "*");
+      }
+      return;
+    }
+    if (latestState.session_state === "idle" && autoTrack.key) {
+      const ours = autoTrack;
+      autoTrack = { key: "", originalId: "", at: 0, released: false };
+      if (!ours.released && ours.key === view.key && view.currentIsTarget && ours.originalId) {
+        window.postMessage({ type: "TRADUCTOR_AUDIO_TRACK_SELECT", trackId: ours.originalId }, "*");
+      }
+    }
+  }
+
   function onPageMessage(event) {
-    if (dead || event.source !== window || !event.data || event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
+    if (dead || event.source !== window || !event.data) {
+      return;
+    }
+    if (event.data.type === "TRADUCTOR_AUDIO_TRACKS") {
+      const d = event.data;
+      audioReport = {
+        videoId: String(d.videoId || ""),
+        ready: Boolean(d.ready),
+        tracks: Array.isArray(d.tracks) ? d.tracks.filter((t) => t && t.id) : [],
+        currentId: String(d.currentId || "")
+      };
+      return;
+    }
+    if (event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
       return;
     }
     const { videoId, lang, cues } = event.data;
@@ -825,11 +951,15 @@
         return;
       }
       const isRunning =
-        latestState.session_state === "active" || latestState.session_state === "preparing";
+        latestState.session_state === "active" ||
+        latestState.session_state === "preparing" ||
+        latestState.session_state === "native";
       const nextPower = isRunning ? "stop" : "start";
-      optimisticBusyText = isRunning ? "Stopping..." : "Preparing 0:00...";
-      optimisticBusyUntil = Date.now() + 8000;
-      if (!isRunning && video) {
+      // A video that brings its own track in the target language is not dubbed: nothing to prepare.
+      const ownTrack = !isRunning && audioTrackView().state === "target";
+      optimisticBusyText = isRunning ? "Stopping..." : ownTrack ? "YouTube audio..." : "Preparing 0:00...";
+      optimisticBusyUntil = Date.now() + (ownTrack ? 3000 : 8000);
+      if (!isRunning && video && !ownTrack) {
         // STRICT ZERO-LEAK: immediately mute, freeze, and rewind to 0:00 in browser!
         localHoldAt = 0;
         localHoldUntil = Date.now() + 20000;
@@ -928,12 +1058,15 @@
       ? ""
       : hudModel.busyMessage || (Date.now() < optimisticBusyUntil ? optimisticBusyText : "");
     const busy = Boolean(activeBusy);
-    const isRunning = !offline && (hudModel.controlling || latestState.session_state === "active");
+    const native = !offline && latestState.session_state === "native";
+    const isRunning =
+      !offline && (hudModel.controlling || latestState.session_state === "active" || native);
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
     const dirLabel =
       latestState.direction === "es_to_en" ? "ES (orig) → EN" : "EN (orig) → ES";
     const voiceShort = String(latestState.voice_name || "Voice");
     const locked = busy || offline;
+    const noVoice = locked || native; // YouTube's own track has no voice of ours to choose
     const p = ui.parts;
 
     if (busy) {
@@ -948,26 +1081,36 @@
 
     patchProp(p.power, "className", isRunning ? "tr-power running" : "tr-power");
     patchProp(p.power, "textContent", isRunning ? "■ OFF" : "▶ ON");
-    patchProp(p.power, "title", isRunning ? "Stop dubbing & restore audio" : "Start live dubbing");
+    patchProp(
+      p.power,
+      "title",
+      native ? "Go back to the original audio" : isRunning ? "Stop dubbing & restore audio" : "Start live dubbing"
+    );
     patchProp(p.power, "disabled", offline);
 
     patchProp(p.dir, "textContent", dirLabel);
     patchProp(p.dir, "disabled", locked);
     patchProp(p.male, "className", gender === "Male" ? "tr-seg-btn active" : "tr-seg-btn");
-    patchProp(p.male, "disabled", locked);
+    patchProp(p.male, "disabled", noVoice);
     patchProp(p.female, "className", gender === "Female" ? "tr-seg-btn active" : "tr-seg-btn");
-    patchProp(p.female, "disabled", locked);
+    patchProp(p.female, "disabled", noVoice);
     patchProp(p.voice, "textContent", `${voiceShort} ▾`);
-    patchProp(p.voice, "disabled", locked);
+    patchProp(p.voice, "disabled", noVoice);
     patchProp(p.cc, "className", ccEnabled ? "tr-chip cc-on" : "tr-chip");
     patchProp(p.cc, "title", ccEnabled ? "Hide subtitles" : "Show subtitles");
-    patchProp(p.cc, "disabled", locked);
-    patchProp(p.restart, "disabled", locked);
+    patchProp(p.cc, "disabled", noVoice);
+    patchProp(p.restart, "disabled", noVoice);
 
-    const statusText = offline ? "App not running" : activeBusy;
+    const nativeText = native && !busy ? `YouTube audio · ${targetLang().toUpperCase()}` : "";
+    const statusText = offline ? "App not running" : activeBusy || nativeText;
+    const trackName = nativeText ? audioTrackView().name : "";
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
     patchProp(p.statusText, "textContent", statusText);
-    patchProp(p.statusText, "title", statusText);
+    patchProp(
+      p.statusText,
+      "title",
+      nativeText ? `Playing YouTube's own audio track${trackName ? `: ${trackName}` : ""}` : statusText
+    );
 
     if (voiceMenuOpen) {
       renderVoiceDropdown();
@@ -1106,6 +1249,8 @@
       enforceFreeze(video, 0);
     }
 
+    queryAudioTracks();
+    const trackView = audioTrackView();
     const extra = extraFields || {};
     const effectiveEvent = extra.power_action
       ? "toggle_power"
@@ -1138,7 +1283,9 @@
         currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
         duration: Number.isFinite(video.duration) ? video.duration : 0,
         paused: Boolean(video.paused),
-        playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1.0
+        playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1.0,
+        audio_track_state: trackView.state,
+        audio_track_name: trackView.name
       },
       extra
     );
@@ -1215,6 +1362,7 @@
             (localHoldUntil > 0 &&
               (data.action === "play" ||
                 data.session_state === "idle" ||
+                data.session_state === "native" ||
                 (data.session_state === "active" && !data.busy_message)))
           ) {
             releaseFreeze(video);
@@ -1233,6 +1381,8 @@
             }
           }
         }
+
+        followAudioTrack();
 
         // The video's speed is the viewer's: it is reported to the app, never changed from here.
         if (data.controlling || latestState.session_state === "active") {

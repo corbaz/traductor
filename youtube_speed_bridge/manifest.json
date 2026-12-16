@@ -36,7 +36,8 @@
         "https://m.youtube.com/*"
       ],
       "js": [
-        "caption_sniffer.js"
+        "caption_sniffer.js",
+        "audio_tracks.js"
       ],
       "world": "MAIN",
       "run_at": "document_start"
@@ -52,5 +53,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "2026.1216.1530"
+  "version_name": "2026.1216.1531"
 }
