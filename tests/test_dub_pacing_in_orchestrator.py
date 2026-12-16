@@ -394,3 +394,26 @@ def test_a_voice_change_while_a_sentence_is_prepared_leaves_nothing_of_the_old_v
     assert orch._source_speech.seconds_per_char == fresh
     assert orch._pace_key is None
     assert orch._pace_free_sec is None
+
+
+def test_stopping_while_a_sentence_is_awaited_does_not_pause_the_video(tmp_path: Path) -> None:
+    class _CountingVideo(_PausedVideo):
+        pauses = 0
+
+        def pause_media(self) -> bool:
+            self.pauses += 1
+            return True
+
+    video = _CountingVideo()
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=_Playback(),
+        media_transport=video,
+        transcript_fetcher=_CaptionFetcher([]),
+        mt_provider=_SameLengthMt,
+        tts_provider=lambda: None,  # type: ignore[arg-type,return-value]
+    )
+    orch._stop_event.set()
+
+    assert orch._wait_or_rebuffer_chunk(0) is None
+    assert video.pauses == 0
