@@ -66,6 +66,10 @@ class LiveTranslationOrchestrator:
         self._status = SessionStatus.IDLE
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._paused_event = threading.Event()
+        self._paused_cond = threading.Condition()
+        self._paused_remainder: tuple[FloatAudio, int] | None = None
+        self._flush_generation = 0
 
         self._phrase_queue: queue.Queue[FloatAudio | None] = queue.Queue(maxsize=12)
         self._playback_queue: queue.Queue[tuple[FloatAudio, int] | None] = queue.Queue(maxsize=12)
@@ -99,6 +103,79 @@ class LiveTranslationOrchestrator:
     @property
     def auto_pause_media(self) -> bool:
         return self._auto_pause_media
+
+    @property
+    def is_paused(self) -> bool:
+        return self._paused_event.is_set()
+
+    def set_paused(self, paused: bool) -> None:
+        """Immediately pause or resume headset playback, inference, and capture."""
+        want_paused = bool(paused)
+        should_stop_playback = False
+        with self._paused_cond:
+            if want_paused == self._paused_event.is_set():
+                return
+            if want_paused:
+                self._paused_event.set()
+                self._capture_gated = True
+                should_stop_playback = True
+            else:
+                self._paused_event.clear()
+                self._capture_gated = False
+            self._paused_cond.notify_all()
+        if should_stop_playback:
+            with self._segmenter_lock:
+                if self._segmenter is not None:
+                    self._segmenter.reset()
+            try:
+                self._playback.stop()
+            except Exception:
+                pass
+
+    def flush_pending(self) -> None:
+        """Abort current clip and discard queued phrases/audio on timeline seek or video change."""
+        with self._paused_cond:
+            self._flush_generation += 1
+            self._paused_remainder = None
+            self._paused_cond.notify_all()
+        with self._segmenter_lock:
+            if self._segmenter is not None:
+                self._segmenter.reset()
+        self._drain_queues()
+        try:
+            self._playback.stop()
+        except Exception:
+            pass
+
+    def _wait_while_paused(self) -> None:
+        with self._paused_cond:
+            while self._paused_event.is_set() and not self._stop_event.is_set():
+                self._paused_cond.wait(timeout=0.15)
+
+    def _play_interruptible(
+        self,
+        output_device_id: str,
+        samples: FloatAudio,
+        sample_rate: int,
+        should_abort: Callable[[], bool],
+    ) -> float:
+        try:
+            played = self._playback.play_pcm(  # type: ignore[call-arg]
+                output_device_id=output_device_id,
+                samples=samples,
+                sample_rate=sample_rate,
+                should_abort=should_abort,
+            )
+            if isinstance(played, (int, float)):
+                return float(played)
+            return (samples.shape[0] / float(sample_rate)) if sample_rate > 0 else 0.0
+        except TypeError:
+            self._playback.play_pcm(
+                output_device_id=output_device_id,
+                samples=samples,
+                sample_rate=sample_rate,
+            )
+            return (samples.shape[0] / float(sample_rate)) if sample_rate > 0 else 0.0
 
     def set_music_mode(self, enabled: bool) -> None:
         """Toggle Music / Song Lyrics Mode live without interrupting an active session."""
@@ -174,6 +251,11 @@ class LiveTranslationOrchestrator:
 
             self._drain_queues()
             self._stop_event.clear()
+            with self._paused_cond:
+                self._paused_event.clear()
+                self._paused_remainder = None
+                self._flush_generation += 1
+                self._paused_cond.notify_all()
             self._segmenter = segmenter
 
             # Switch OS default audio to silent sink so English original is muted to user's ears
@@ -220,6 +302,11 @@ class LiveTranslationOrchestrator:
 
         self._stop_event.set()
         self._capture_gated = False
+        with self._paused_cond:
+            self._paused_event.clear()
+            self._paused_remainder = None
+            self._flush_generation += 1
+            self._paused_cond.notify_all()
         self._capture.stop()
         self._playback.stop()
 
@@ -243,7 +330,12 @@ class LiveTranslationOrchestrator:
             self._on_info("Stopped translation and restored normal headset audio.")
 
     def _handle_captured_frames(self, samples_16k: FloatAudio) -> None:
-        if self._stop_event.is_set() or self._segmenter is None or self._capture_gated:
+        if (
+            self._stop_event.is_set()
+            or self._paused_event.is_set()
+            or self._segmenter is None
+            or self._capture_gated
+        ):
             return
         with self._segmenter_lock:
             if self._capture_gated:
@@ -274,12 +366,18 @@ class LiveTranslationOrchestrator:
         headset_output_id: str,
     ) -> None:
         while not self._stop_event.is_set():
+            self._wait_while_paused()
+            if self._stop_event.is_set():
+                break
+            flush_gen = self._flush_generation
             try:
                 phrase = self._phrase_queue.get(timeout=0.25)
             except queue.Empty:
                 continue
             if phrase is None or self._stop_event.is_set():
                 break
+            if self._paused_event.is_set() or self._flush_generation != flush_gen:
+                continue
 
             sync_pause_mode = self._auto_pause_media and self._media_transport is not None
             paused_by_us = False
@@ -345,7 +443,14 @@ class LiveTranslationOrchestrator:
                 )
                 t3 = time.perf_counter()
 
-                if self._on_translation and not self._stop_event.is_set():
+                if (
+                    self._stop_event.is_set()
+                    or self._paused_event.is_set()
+                    or self._flush_generation != flush_gen
+                ):
+                    continue
+
+                if self._on_translation:
                     self._on_translation(
                         TranslationEvent(
                             source_text=source_text,
@@ -359,11 +464,16 @@ class LiveTranslationOrchestrator:
 
                 if pcm.size > 0 and not self._stop_event.is_set():
                     if sync_pause_mode:
-                        # Block until headset finishes speaking the Spanish phrase before resuming
-                        self._playback.play_pcm(
+                        # Block until headset finishes speaking the Spanish phrase (aborting on pause/seek)
+                        self._play_interruptible(
                             output_device_id=headset_output_id,
                             samples=pcm,
                             sample_rate=sample_rate,
+                            should_abort=lambda fg=flush_gen: (
+                                self._stop_event.is_set()
+                                or self._paused_event.is_set()
+                                or self._flush_generation != fg
+                            ),
                         )
                     else:
                         if self._playback_queue.full():
@@ -380,30 +490,61 @@ class LiveTranslationOrchestrator:
                     with self._segmenter_lock:
                         if self._segmenter is not None:
                             self._segmenter.reset()
-                        self._capture_gated = False
+                        if not self._paused_event.is_set():
+                            self._capture_gated = False
                     if (
                         paused_by_us
                         and self._media_transport is not None
                         and not self._stop_event.is_set()
+                        and not self._paused_event.is_set()
                     ):
                         self._media_transport.resume_media()
 
     def _playback_loop(self, headset_output_id: str) -> None:
         while not self._stop_event.is_set():
-            try:
-                item = self._playback_queue.get(timeout=0.25)
-            except queue.Empty:
-                continue
-            if item is None or self._stop_event.is_set():
+            self._wait_while_paused()
+            if self._stop_event.is_set():
                 break
+
+            item: tuple[FloatAudio, int] | None = None
+            with self._paused_cond:
+                if self._paused_remainder is not None:
+                    item = self._paused_remainder
+                    self._paused_remainder = None
+                flush_gen = self._flush_generation
+
+            if item is None:
+                try:
+                    item = self._playback_queue.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                if item is None or self._stop_event.is_set():
+                    break
+                with self._paused_cond:
+                    if self._flush_generation != flush_gen:
+                        continue
+                    if self._paused_event.is_set():
+                        self._paused_remainder = item
+                        continue
 
             pcm, sample_rate = item
             try:
-                self._playback.play_pcm(
+                played_sec = self._play_interruptible(
                     output_device_id=headset_output_id,
                     samples=pcm,
                     sample_rate=sample_rate,
+                    should_abort=lambda fg=flush_gen: (
+                        self._stop_event.is_set()
+                        or self._paused_event.is_set()
+                        or self._flush_generation != fg
+                    ),
                 )
+                if self._paused_event.is_set() and not self._stop_event.is_set():
+                    consumed = int(round(played_sec * sample_rate))
+                    if sample_rate > 0 and consumed < pcm.shape[0] - int(sample_rate * 0.15):
+                        with self._paused_cond:
+                            if self._flush_generation == flush_gen and self._paused_event.is_set():
+                                self._paused_remainder = (pcm[consumed:], sample_rate)
             except Exception as exc:
                 if self._on_error and not self._stop_event.is_set():
                     self._on_error(f"Headset playback error: {exc}")

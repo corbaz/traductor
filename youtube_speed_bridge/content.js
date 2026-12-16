@@ -61,10 +61,10 @@
     subtitle_trans: "",
     voices: [
       { id: "es_ES-davefx-medium", name: "David", gender: "Male" },
-      { id: "es_ES-sharvard-medium#0", name: "Pedro", gender: "Male" },
+      { id: "es_ES-sharvard-medium:0", name: "Pedro", gender: "Male" },
       { id: "es_AR-daniela-high", name: "Daniela HD", gender: "Female" },
       { id: "es_MX-claude-high", name: "Claudia HD", gender: "Female" },
-      { id: "es_ES-sharvard-medium#1", name: "Natalia", gender: "Female" }
+      { id: "es_ES-sharvard-medium:1", name: "Natalia", gender: "Female" }
     ]
   };
 

@@ -27,6 +27,7 @@ from traductor.adapters.audio.streams import (
     UnifiedAudioCaptureStream,
 )
 from traductor.adapters.persistence.config_store import JsonConfigStore
+from traductor.adapters.youtube.audio_track_transcriber import YoutubeAudioTrackTranscriber
 from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
 from traductor.adapters.youtube.transcript_fetcher import (
     YoutubeTranscriptFetcher,
@@ -74,6 +75,8 @@ def _is_youtube_caption_unavailable_error(exc: Exception) -> bool:
             "no youtube url",
             "no readable subtitle",
             "could not locate youtube",
+            "audio track",
+            "ffmpeg",
         )
     )
 
@@ -169,6 +172,7 @@ class TraductorTrayApp:
         )
 
         self._yt_fetcher = YoutubeTranscriptFetcher()
+        self._yt_audio_transcriber = YoutubeAudioTrackTranscriber()
         self._speed_bridge = YoutubeSpeedBridgeServer(
             on_shutdown_requested=self._bridge.shutdown_requested.emit,
         )
@@ -187,6 +191,11 @@ class TraductorTrayApp:
             mt_provider=lambda: self._model_manager.get_mt(self._config.translation_model),
             tts_provider=lambda: self._model_manager.get_tts(self._active_voice_id()),
             speed_bridge=self._speed_bridge,
+            audio_transcriber=self._yt_audio_transcriber,
+            asr_provider=lambda: self._model_manager.get_asr(
+                self._config.whisper_model,
+                source_lang="es" if self._config.direction == "es_to_en" else "en",
+            ),
             initial_buffer_seconds=12.0,
             lookahead_buffer_seconds=45.0,
             on_status=self._bridge.status_changed.emit,
@@ -514,22 +523,41 @@ class TraductorTrayApp:
                 session_state="preparing",
             )
 
-            def _on_whisper_bridge_transport(_playing: bool, _pos: float, event_name: str) -> None:
-                if event_name == "video_changed" and self._orchestrator.status == SessionStatus.ACTIVE:
+            def _on_whisper_bridge_transport(
+                is_playing: bool,
+                _pos: float,
+                event_name: str,
+            ) -> None:
+                if self._orchestrator.status != SessionStatus.ACTIVE:
+                    return
+                if event_name == "video_changed":
+                    self._orchestrator.flush_pending()
+                    self._orchestrator.set_paused(False)
                     self._speed_bridge.set_subtitle("", "")
                     self._speed_bridge.set_hud_state(
                         busy_message="Switching video 0:00...",
                         hold_paused_at=0.0,
                     )
-                    try:
-                        self._playback_stream.stop()
-                    except Exception:
-                        pass
-                    time.sleep(0.25)
-                    if self._orchestrator.status == SessionStatus.ACTIVE:
-                        self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
-                        self._speed_bridge.queue_seek(0.0)
-                        self._speed_bridge.queue_action("play")
+
+                    def _release_after_switch() -> None:
+                        time.sleep(0.25)
+                        if self._orchestrator.status == SessionStatus.ACTIVE:
+                            self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
+                            self._speed_bridge.queue_seek(0.0)
+                            self._speed_bridge.queue_action("play")
+
+                    threading.Thread(
+                        target=_release_after_switch,
+                        name="traductor-whisper-switch",
+                        daemon=True,
+                    ).start()
+                elif event_name in ("seeking", "seeked"):
+                    self._orchestrator.flush_pending()
+                    self._speed_bridge.set_subtitle("", "")
+                elif event_name == "pause" or not is_playing:
+                    self._orchestrator.set_paused(True)
+                elif event_name == "play" or is_playing:
+                    self._orchestrator.set_paused(False)
 
             def _start_live_whisper() -> None:
                 self._route_guard.activate_silent_sink(headset=headset, sink=sink)
@@ -1039,6 +1067,9 @@ class TraductorTrayApp:
             if self._yt_orchestrator.status == SessionStatus.ACTIVE:
                 self._yt_orchestrator.restart_from_zero()
             else:
+                if self._orchestrator.status == SessionStatus.ACTIVE:
+                    self._orchestrator.flush_pending()
+                    self._orchestrator.set_paused(False)
                 self._speed_bridge.set_hud_state(busy_message="")
                 self._speed_bridge.queue_seek(0.0)
 

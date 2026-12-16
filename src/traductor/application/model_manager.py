@@ -22,10 +22,11 @@ MARIAN_CT2_REPO_ID = "michaelfeil/ct2fast-opus-mt-en-es"
 NLLB_CT2_REPO_ID = "JustFrederik/nllb-200-distilled-600M-ct2-int8"
 
 AVAILABLE_WHISPER_MODELS: tuple[str, ...] = (
-    "distil-medium.en",
-    "distil-small.en",
     "small.en",
+    "small",
     "base.en",
+    "distil-small.en",
+    "distil-medium.en",
 )
 AVAILABLE_TRANSLATION_MODELS: tuple[str, ...] = (
     "nllb-600m",
@@ -239,7 +240,7 @@ class LocalModelManager:
 
     def ensure_all_loaded(
         self,
-        whisper_model: str = "distil-medium.en",
+        whisper_model: str = "small.en",
         translation_model: str = "nllb-600m",
         spanish_voice: str = "es_ES-davefx-medium",
         on_progress: Callable[[str], None] | None = None,
@@ -252,7 +253,7 @@ class LocalModelManager:
 
     def get_asr(
         self,
-        whisper_model: str = "distil-medium.en",
+        whisper_model: str = "small.en",
         source_lang: str = "en",
     ) -> FasterWhisperRecognizer:
         effective = whisper_model

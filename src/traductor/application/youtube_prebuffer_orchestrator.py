@@ -9,8 +9,15 @@ import threading
 import time
 
 from traductor.adapters.audio.dsp import time_stretch_pitch_preserving
+from traductor.adapters.ml.glossary import extract_video_context
+from traductor.adapters.youtube.audio_track_transcriber import (
+    YouTubeAudioTrackSession,
+    YoutubeAudioTrackTranscriber,
+    merge_rolling_cues,
+)
 from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
 from traductor.adapters.youtube.transcript_fetcher import (
+    RawSubtitleCue,
     SubtitleSegment,
     YoutubeTranscriptFetcher,
     coalesce_subtitle_cues,
@@ -29,6 +36,7 @@ from traductor.domain.ports import (
     AudioPlaybackStreamPort,
     FloatAudio,
     MediaTransportPort,
+    SpeechRecognizerPort,
     SpeechSynthesizerPort,
     TextTranslatorPort,
     VadPort,
@@ -198,6 +206,8 @@ class YoutubePreBufferOrchestrator:
         speed_bridge: YoutubeSpeedBridgeServer | None = None,
         capture_stream: AudioCaptureStreamPort | None = None,
         vad_factory: Callable[[], VadPort] | None = None,
+        audio_transcriber: YoutubeAudioTrackTranscriber | object | None = None,
+        asr_provider: Callable[[], SpeechRecognizerPort] | None = None,
         initial_buffer_seconds: float = 25.0,
         lookahead_buffer_seconds: float = 45.0,
         on_status: Callable[[SessionStatus], None] | None = None,
@@ -216,6 +226,8 @@ class YoutubePreBufferOrchestrator:
         self._speed_bridge = speed_bridge
         self._capture_stream = capture_stream
         self._vad_factory = vad_factory
+        self._audio_transcriber = audio_transcriber
+        self._asr_provider = asr_provider
 
         self._initial_buffer_sec = max(5.0, float(initial_buffer_seconds))
         self._lookahead_buffer_sec = max(self._initial_buffer_sec, float(lookahead_buffer_seconds))
@@ -256,6 +268,11 @@ class YoutubePreBufferOrchestrator:
 
         self._producer_thread: threading.Thread | None = None
         self._player_thread: threading.Thread | None = None
+        self._asr_thread: threading.Thread | None = None
+        self._audio_session: YouTubeAudioTrackSession | None = None
+        self._audio_frontier_sec = 0.0
+        self._audio_seek_request_sec: float | None = None
+        self._raw_cues_accum: list[RawSubtitleCue] = []
 
         atexit.register(self._safe_atexit)
 
@@ -379,6 +396,251 @@ class YoutubePreBufferOrchestrator:
                 return i
         return len(self._segments)
 
+    @staticmethod
+    def _apply_video_glossary(mt: TextTranslatorPort, protected_terms: list[str]) -> None:
+        if hasattr(mt, "set_extra_glossary"):
+            try:
+                mt.set_extra_glossary(list(protected_terms))  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+    @staticmethod
+    def _cues_to_segments(cues: list[RawSubtitleCue], start_index: int = 0) -> list[SubtitleSegment]:
+        return [
+            SubtitleSegment(
+                index=start_index + offset,
+                start_sec=cue.start_sec,
+                end_sec=cue.end_sec,
+                english_text=cue.text,
+            )
+            for offset, cue in enumerate(cues)
+        ]
+
+    def _refresh_glossary_async(
+        self,
+        query: str,
+        mt: TextTranslatorPort,
+        video_gen: int,
+        base_terms: list[str],
+    ) -> None:
+        transcriber = self._audio_transcriber
+        if transcriber is None or not hasattr(transcriber, "fetch_metadata_only"):
+            return
+        if extract_youtube_video_id(query) is None:
+            return
+
+        def _worker() -> None:
+            try:
+                _, fetched_terms = transcriber.fetch_metadata_only(query)  # type: ignore[attr-defined]
+            except Exception:
+                return
+            if not fetched_terms or self._stop_event.is_set() or video_gen != self._video_generation:
+                return
+            merged: list[str] = list(base_terms)
+            seen = {t.lower() for t in merged}
+            for term in fetched_terms:
+                if term.lower() not in seen:
+                    merged.append(term)
+                    seen.add(term.lower())
+            self._apply_video_glossary(mt, merged)
+
+        threading.Thread(target=_worker, name="traductor-yt-glossary", daemon=True).start()
+
+    @staticmethod
+    def _trim_incomplete_edge_cue(
+        cues: list[RawSubtitleCue],
+        window_start: float,
+        window_end: float,
+        duration_sec: float,
+    ) -> tuple[list[RawSubtitleCue], float]:
+        """Drop a dangling unpunctuated fragment at an intermediate window edge so the next window completes it."""
+        if len(cues) <= 1:
+            return cues, window_end
+        if duration_sec > 0.0 and window_end >= duration_sec - 0.5:
+            return cues, window_end
+        last = cues[-1]
+        if not last.text.rstrip().endswith((".", "!", "?")) and last.end_sec >= window_end - 1.5:
+            next_frontier = max(window_start + 6.0, min(window_end, last.start_sec + 1.5))
+            return cues[:-1], next_frontier
+        return cues, window_end
+
+    def _load_initial_audio_track(
+        self,
+        query: str,
+        source_lang: str,
+        start_pos: float,
+        hold_at_zero: bool,
+    ) -> tuple[YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float]:
+        if self._audio_transcriber is None or self._asr_provider is None:
+            raise RuntimeError("Audio-track transcriber not configured.")
+        if extract_youtube_video_id(query) is None:
+            raise RuntimeError("No YouTube URL available for audio-track transcription.")
+
+        if self._on_info:
+            self._on_info("Captions unavailable — downloading lightweight audio track...")
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_hud_state(
+                busy_message="Downloading audio...",
+                hold_paused_at=0.0 if hold_at_zero else None,
+            )
+        session = self._audio_transcriber.fetch_metadata_and_audio(  # type: ignore[attr-defined]
+            query,
+            source_lang=source_lang,
+        )
+        if self._stop_event.is_set():
+            raise RuntimeError("Stopped while downloading audio track.")
+
+        if self._on_info:
+            self._on_info("Transcribing opening sentences with local AI...")
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_hud_state(
+                busy_message="Transcribing 0:00...",
+                hold_paused_at=0.0 if hold_at_zero else None,
+            )
+        asr = self._asr_provider()
+        init_window = 22.0
+        cues = list(
+            self._audio_transcriber.transcribe_window(  # type: ignore[attr-defined]
+                session,
+                asr,
+                start_sec=start_pos,
+                window_sec=init_window,
+            )
+        )
+        frontier = start_pos + init_window
+        if not cues and (session.duration_sec <= 0.0 or frontier < session.duration_sec - 1.0):
+            second_start = max(0.0, frontier - 2.0)
+            second_window = 28.0
+            cues = list(
+                self._audio_transcriber.transcribe_window(  # type: ignore[attr-defined]
+                    session,
+                    asr,
+                    start_sec=second_start,
+                    window_sec=second_window,
+                )
+            )
+            frontier = second_start + second_window
+        else:
+            cues, frontier = self._trim_incomplete_edge_cue(
+                cues,
+                window_start=start_pos,
+                window_end=frontier,
+                duration_sec=session.duration_sec,
+            )
+        return session, asr, cues, frontier
+
+    def _start_rolling_asr(
+        self,
+        session: YouTubeAudioTrackSession,
+        asr: SpeechRecognizerPort,
+        video_gen: int,
+        initial_cues: list[RawSubtitleCue],
+        frontier_sec: float,
+    ) -> None:
+        with self._buffer_cond:
+            if video_gen != self._video_generation or self._stop_event.is_set():
+                return
+            self._audio_session = session
+            self._raw_cues_accum = list(initial_cues)
+            self._audio_frontier_sec = float(frontier_sec)
+            self._audio_seek_request_sec = None
+        self._asr_thread = threading.Thread(
+            target=self._rolling_asr_loop,
+            args=(session, asr, video_gen),
+            name="traductor-yt-rolling-asr",
+            daemon=True,
+        )
+        self._asr_thread.start()
+
+    def _request_audio_seek_if_needed(self, video_sec: float) -> None:
+        if self._audio_session is None:
+            return
+        if video_sec > self._audio_frontier_sec - 2.0:
+            self._audio_seek_request_sec = max(0.0, float(video_sec) - 1.0)
+
+    def _rolling_asr_loop(
+        self,
+        session: YouTubeAudioTrackSession,
+        asr: SpeechRecognizerPort,
+        video_gen: int,
+    ) -> None:
+        transcriber = self._audio_transcriber
+        if transcriber is None:
+            return
+        window_sec = 28.0
+        overlap_sec = 2.5
+        empty_streak = 0
+        while not self._stop_event.is_set():
+            with self._buffer_cond:
+                if video_gen != self._video_generation or self._audio_session is not session:
+                    return
+                seek_req = self._audio_seek_request_sec
+                if seek_req is not None:
+                    self._audio_seek_request_sec = None
+                    start_sec = max(0.0, seek_req)
+                    self._audio_frontier_sec = max(self._audio_frontier_sec, start_sec)
+                else:
+                    frontier = self._audio_frontier_sec
+                    if session.duration_sec > 0.0 and frontier >= session.duration_sec - 0.35:
+                        self._buffer_cond.wait(timeout=0.35)
+                        continue
+                    target_horizon = max(60.0, self._current_video_sec + 90.0)
+                    if frontier >= target_horizon:
+                        self._buffer_cond.wait(timeout=0.25)
+                        continue
+                    start_sec = max(0.0, frontier - overlap_sec)
+
+            if session.duration_sec > 0.0 and start_sec >= session.duration_sec - 0.25:
+                with self._buffer_cond:
+                    if video_gen == self._video_generation:
+                        self._audio_frontier_sec = session.duration_sec
+                        self._buffer_cond.notify_all()
+                continue
+
+            try:
+                new_cues = list(
+                    transcriber.transcribe_window(  # type: ignore[attr-defined]
+                        session,
+                        asr,
+                        start_sec=start_sec,
+                        window_sec=window_sec,
+                    )
+                )
+            except Exception as exc:
+                if self._on_error and not self._stop_event.is_set():
+                    self._on_error(f"Rolling transcription warning: {exc}")
+                time.sleep(0.4)
+                continue
+
+            with self._buffer_cond:
+                if self._stop_event.is_set() or video_gen != self._video_generation:
+                    return
+                next_frontier = start_sec + window_sec
+                if session.duration_sec > 0.0:
+                    next_frontier = min(session.duration_sec, next_frontier)
+                trimmed_cues, next_frontier = self._trim_incomplete_edge_cue(
+                    new_cues,
+                    window_start=start_sec,
+                    window_end=next_frontier,
+                    duration_sec=session.duration_sec,
+                )
+                if trimmed_cues:
+                    empty_streak = 0
+                    prev_len = len(self._raw_cues_accum)
+                    merged = merge_rolling_cues(self._raw_cues_accum, trimmed_cues)
+                    added = merged[prev_len:]
+                    if added:
+                        self._raw_cues_accum = merged
+                        new_segs = self._cues_to_segments(added, start_index=len(self._segments))
+                        self._segments.extend(new_segs)
+                else:
+                    empty_streak += 1
+                    if session.duration_sec <= 0.0 and empty_streak >= 3:
+                        self._buffer_cond.notify_all()
+                        return
+                self._audio_frontier_sec = max(self._audio_frontier_sec, next_frontier)
+                self._buffer_cond.notify_all()
+
     def set_auto_gender_match(self, enabled: bool) -> None:
         self._auto_gender_match = bool(enabled)
 
@@ -472,6 +734,10 @@ class YoutubePreBufferOrchestrator:
                 self._buffered = {}
                 self._translated_texts = {}
                 self._active_video_id = None
+                self._audio_session = None
+                self._audio_frontier_sec = 0.0
+                self._audio_seek_request_sec = None
+                self._raw_cues_accum = []
 
             # 0. Mute original video audio IMMEDIATELY on PREPARING so English never leaks!
             self._route_guard.activate_silent_sink(headset=headset, sink=sink)
@@ -531,12 +797,54 @@ class YoutubePreBufferOrchestrator:
                 src_name = "Spanish" if self._source_lang == "es" else "English"
                 self._on_info(f"Paused at 0:00 — loading {src_name} captions for '{label}'...")
 
-            raw_cues = self._fetch_cues_browser_first(
-                query,
-                source_lang=self._source_lang,
-                expected_duration_sec=expected_dur,
+            caption_err: Exception | None = None
+            raw_cues: list[RawSubtitleCue] = []
+            try:
+                raw_cues = self._fetch_cues_browser_first(
+                    query,
+                    source_lang=self._source_lang,
+                    expected_duration_sec=expected_dur,
+                )
+            except Exception as exc:
+                caption_err = exc
+
+            used_audio_track = False
+            pending_audio_terms: list[str] = []
+            pending_asr_launch: tuple[
+                YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float
+            ] | None = None
+            if (
+                not raw_cues
+                and self._audio_transcriber is not None
+                and self._asr_provider is not None
+                and extract_youtube_video_id(query) is not None
+            ):
+                try:
+                    audio_sess, asr_engine, audio_cues, frontier_sec = self._load_initial_audio_track(
+                        query=query,
+                        source_lang=self._source_lang,
+                        start_pos=start_pos,
+                        hold_at_zero=bridge_connected,
+                    )
+                    if audio_cues:
+                        raw_cues = audio_cues
+                        used_audio_track = True
+                        pending_audio_terms = list(audio_sess.protected_terms)
+                        pending_asr_launch = (audio_sess, asr_engine, audio_cues, frontier_sec)
+                except Exception as audio_exc:
+                    if caption_err is None:
+                        caption_err = audio_exc
+
+            if not raw_cues:
+                if caption_err is not None:
+                    raise caption_err
+                raise RuntimeError("No readable subtitle lines found in this video.")
+
+            segments = (
+                self._cues_to_segments(raw_cues)
+                if used_audio_track
+                else coalesce_subtitle_cues(raw_cues)
             )
-            segments = coalesce_subtitle_cues(raw_cues)
             if not segments:
                 raise RuntimeError("No readable subtitle lines found in this video.")
 
@@ -544,6 +852,14 @@ class YoutubePreBufferOrchestrator:
                 tgt_name = "English" if self._target_lang == "en" else "Spanish"
                 self._on_info(f"Loading local translator + {tgt_name} voice...")
             mt = self._mt_provider()
+            if used_audio_track:
+                self._apply_video_glossary(mt, pending_audio_terms)
+            else:
+                title_terms: list[str] = []
+                if clock is not None and clock.title:
+                    _, title_terms = extract_video_context(title=clock.title)
+                self._apply_video_glossary(mt, title_terms)
+                self._refresh_glossary_async(query, mt, start_gen, title_terms)
             tts = self._tts_provider()
             with self._buffer_cond:
                 self._active_tts = tts
@@ -598,7 +914,10 @@ class YoutubePreBufferOrchestrator:
                 self._resume_video_reliably()
                 paused_at_startup = False
 
-            # 5. Launch background lookahead producer (stays 45s ahead) and synced player
+            # 5. Launch background rolling ASR (when using direct audio), lookahead producer & player
+            if pending_asr_launch is not None:
+                a_sess, a_asr, a_cues, a_frontier = pending_asr_launch
+                self._start_rolling_asr(a_sess, a_asr, start_gen, a_cues, a_frontier)
             self._producer_thread = threading.Thread(
                 target=self._lookahead_producer_loop,
                 args=(mt,),
@@ -676,9 +995,13 @@ class YoutubePreBufferOrchestrator:
             self._producer_thread.join(timeout=2.0)
         if self._player_thread is not None and self._player_thread.is_alive():
             self._player_thread.join(timeout=2.0)
+        if self._asr_thread is not None and self._asr_thread.is_alive():
+            self._asr_thread.join(timeout=2.0)
 
         self._producer_thread = None
         self._player_thread = None
+        self._asr_thread = None
+        self._audio_session = None
         self._route_guard.restore_previous_output()
 
         with self._lock:
@@ -975,6 +1298,10 @@ class YoutubePreBufferOrchestrator:
             self._target_seg_idx = 0
             self._current_video_sec = 0.0
             self._active_video_id = new_vid
+            self._audio_session = None
+            self._audio_frontier_sec = 0.0
+            self._audio_seek_request_sec = None
+            self._raw_cues_accum = []
             active_tts = self._active_tts
             active_scale = self._active_base_scale
             self._buffer_cond.notify_all()
@@ -1005,11 +1332,61 @@ class YoutubePreBufferOrchestrator:
             self._pause_video()
 
         try:
-            raw_cues = self._fetch_cues_browser_first(
-                new_url,
-                source_lang=self._source_lang,
+            self._apply_video_glossary(mt, [])
+            switch_caption_err: Exception | None = None
+            raw_cues: list[RawSubtitleCue] = []
+            try:
+                raw_cues = self._fetch_cues_browser_first(
+                    new_url,
+                    source_lang=self._source_lang,
+                )
+            except Exception as exc:
+                switch_caption_err = exc
+
+            used_audio_track = False
+            pending_asr_launch: tuple[
+                YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float
+            ] | None = None
+            if (
+                not raw_cues
+                and self._audio_transcriber is not None
+                and self._asr_provider is not None
+            ):
+                try:
+                    audio_sess, asr_engine, audio_cues, frontier_sec = self._load_initial_audio_track(
+                        query=new_url,
+                        source_lang=self._source_lang,
+                        start_pos=0.0,
+                        hold_at_zero=True,
+                    )
+                    if audio_cues:
+                        raw_cues = audio_cues
+                        used_audio_track = True
+                        self._apply_video_glossary(mt, list(audio_sess.protected_terms))
+                        pending_asr_launch = (audio_sess, asr_engine, audio_cues, frontier_sec)
+                except Exception as audio_exc:
+                    if switch_caption_err is None:
+                        switch_caption_err = audio_exc
+
+            if not raw_cues and switch_caption_err is not None:
+                raise switch_caption_err
+
+            if not used_audio_track:
+                clk_title = ""
+                clk_now = self._query_clock(include_url=False)
+                if clk_now is not None and clk_now.title:
+                    clk_title = clk_now.title
+                title_terms: list[str] = []
+                if clk_title:
+                    _, title_terms = extract_video_context(title=clk_title)
+                self._apply_video_glossary(mt, title_terms)
+                self._refresh_glossary_async(new_url, mt, my_gen, title_terms)
+
+            new_segments = (
+                self._cues_to_segments(raw_cues)
+                if used_audio_track
+                else coalesce_subtitle_cues(raw_cues)
             )
-            new_segments = coalesce_subtitle_cues(raw_cues)
             if not new_segments or self._stop_event.is_set():
                 if self._on_info:
                     self._on_info("New video has no captions available.")
@@ -1046,6 +1423,9 @@ class YoutubePreBufferOrchestrator:
                     self._buffered[seg_idx] = chunk
                     self._buffer_cond.notify_all()
 
+            if pending_asr_launch is not None:
+                a_sess, a_asr, a_cues, a_frontier = pending_asr_launch
+                self._start_rolling_asr(a_sess, a_asr, my_gen, a_cues, a_frontier)
             if self._on_info:
                 self._on_info("Synced dubbing active on new YouTube video from 0:00.")
             return True
@@ -1103,6 +1483,43 @@ class YoutubePreBufferOrchestrator:
             if self._target_seg_idx >= len(self._segments):
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_target_rate(1.0, controlling=False)
+                audio_sess = self._audio_session
+                if audio_sess is not None and (
+                    audio_sess.duration_sec <= 0.0
+                    or self._audio_frontier_sec < audio_sess.duration_sec - 0.5
+                ):
+                    video_sec, is_playing, anchor_pos, anchor_wall = self._read_video_sec(
+                        anchor_pos, anchor_wall
+                    )
+                    with self._buffer_cond:
+                        self._current_video_sec = video_sec
+                        self._request_audio_seek_if_needed(video_sec)
+                        self._buffer_cond.notify_all()
+                    if is_playing:
+                        self._pause_video()
+                        if self._speed_bridge is not None:
+                            self._speed_bridge.set_hud_state(busy_message="Transcribing ahead...")
+                        try:
+                            wait_until = time.monotonic() + 18.0
+                            with self._buffer_cond:
+                                while (
+                                    self._target_seg_idx >= len(self._segments)
+                                    and not self._stop_event.is_set()
+                                    and self._pending_voice_switch is None
+                                    and time.monotonic() < wait_until
+                                ):
+                                    if (
+                                        audio_sess.duration_sec > 0.0
+                                        and self._audio_frontier_sec >= audio_sess.duration_sec - 0.35
+                                    ):
+                                        break
+                                    self._buffer_cond.wait(timeout=0.15)
+                        finally:
+                            if self._speed_bridge is not None:
+                                self._speed_bridge.set_hud_state(busy_message="")
+                            if not self._stop_event.is_set():
+                                self._resume_video_reliably()
+                        continue
                 time.sleep(0.15)
                 continue
 
@@ -1172,6 +1589,7 @@ class YoutubePreBufferOrchestrator:
                         with self._buffer_cond:
                             self._target_seg_idx = new_idx
                             self._current_video_sec = post_sec
+                            self._request_audio_seek_if_needed(post_sec)
                             self._buffer_cond.notify_all()
                         continue
                     with self._buffer_cond:
@@ -1185,6 +1603,7 @@ class YoutubePreBufferOrchestrator:
                 with self._buffer_cond:
                     self._target_seg_idx = new_idx
                     self._current_video_sec = video_sec
+                    self._request_audio_seek_if_needed(video_sec)
                     self._buffer_cond.notify_all()
                 last_pos = video_sec
                 continue
@@ -1351,6 +1770,7 @@ class YoutubePreBufferOrchestrator:
                     with self._buffer_cond:
                         self._target_seg_idx = new_idx
                         self._current_video_sec = post_sec
+                        self._request_audio_seek_if_needed(post_sec)
                         self._buffer_cond.notify_all()
                     continue
             else:

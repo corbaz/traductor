@@ -161,12 +161,21 @@ class DirectHeadsetPlaybackStream:
             return self._out_stream
 
         self._close_stream_unlocked()
-        stream = sd.OutputStream(
-            device=dev_idx,
-            samplerate=target_rate,
-            channels=channels,
-            dtype="float32",
-        )
+        try:
+            stream = sd.OutputStream(
+                device=dev_idx,
+                samplerate=target_rate,
+                channels=channels,
+                dtype="float32",
+                latency="low",
+            )
+        except Exception:
+            stream = sd.OutputStream(
+                device=dev_idx,
+                samplerate=target_rate,
+                channels=channels,
+                dtype="float32",
+            )
         stream.start()
         self._out_stream = stream
         self._stream_key = desired_key
@@ -199,7 +208,7 @@ class DirectHeadsetPlaybackStream:
         sample_rate: int,
         should_abort: Callable[[], bool] | None = None,
     ) -> float:
-        if samples.size == 0:
+        if samples.size == 0 or (should_abort is not None and should_abort()):
             return 0.0
         self._abort_event.clear()
         dev_idx = _parse_sd_index(output_device_id)
@@ -216,11 +225,14 @@ class DirectHeadsetPlaybackStream:
         if formatted.shape[0] == 0:
             return 0.0
 
-        # 40ms micro-blocks allow <40ms instant cut on YouTube pause or timeline seek!
-        chunk_frames = max(256, int(target_rate * 0.04))
+        # 25ms micro-blocks + low-latency stream allow <30ms instant cut on pause or seek.
+        chunk_frames = max(256, int(target_rate * 0.025))
         played_frames = 0
         with self._play_lock:
             try:
+                if self._abort_event.is_set() or (should_abort is not None and should_abort()):
+                    self._abort_stream_unlocked()
+                    return 0.0
                 out_stream = self._ensure_warm_stream(dev_idx, target_rate, formatted.shape[1])
                 cursor = 0
                 total = formatted.shape[0]

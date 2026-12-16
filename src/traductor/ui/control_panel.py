@@ -634,7 +634,7 @@ class ControlPanelWindow(QWidget):
         return data if isinstance(data, CaptureSink) else None
 
     def selected_whisper_model(self) -> str:
-        return str(self.whisper_combo.currentData() or "distil-medium.en")
+        return str(self.whisper_combo.currentData() or "small.en")
 
     def selected_translation_model(self) -> str:
         return str(self.translator_combo.currentData() or "nllb-600m")

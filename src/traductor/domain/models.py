@@ -115,7 +115,7 @@ class AppConfig:
     sink_output_name: str = ""
     capture_input_id: str = ""
     sink_mode: SinkMode = "virtual_cable"
-    whisper_model: str = "distil-medium.en"
+    whisper_model: str = "small.en"
     translation_model: str = "nllb-600m"
     direction: TranslationDirection = "en_to_es"
     spanish_voice: str = "es_ES-davefx-medium"

@@ -9,6 +9,12 @@ from pathlib import Path
 import ctranslate2
 import sentencepiece as spm
 
+from traductor.adapters.ml.glossary import (
+    apply_spanish_post_edits,
+    protect_terms_for_translation,
+    restore_protected_terms,
+)
+
 NLLB_SOURCE_LANG = "eng_Latn"
 NLLB_TARGET_LANG = "spa_Latn"
 
@@ -52,12 +58,18 @@ class NllbCTranslate2Translator:
         self._sp = spm.SentencePieceProcessor(
             model_file=str(model_dir / "sentencepiece.bpe.model")
         )
+        self._extra_glossary: list[str] = []
+
+    def set_extra_glossary(self, terms: list[str]) -> None:
+        """Set dynamic video-specific proper nouns (e.g. 'Claude Duet') protected during translation."""
+        self._extra_glossary = list(terms or [])
 
     def translate(
         self,
         text: str,
         source_lang: str = "en",
         target_lang: str = "es",
+        protected_terms: list[str] | None = None,
     ) -> str:
         cleaned = text.strip()
         if not cleaned:
@@ -66,7 +78,15 @@ class NllbCTranslate2Translator:
         src_code = NLLB_TARGET_LANG if str(source_lang).lower().startswith("es") else NLLB_SOURCE_LANG
         tgt_code = NLLB_SOURCE_LANG if str(target_lang).lower().startswith("en") else NLLB_TARGET_LANG
 
-        sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(cleaned) if s.strip()]
+        merged_terms = list(self._extra_glossary) + list(protected_terms or [])
+        protected_text, term_map = protect_terms_for_translation(
+            cleaned,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            extra_terms=merged_terms,
+        )
+
+        sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(protected_text) if s.strip()]
         if not sentences:
             return ""
 
@@ -79,7 +99,7 @@ class NllbCTranslate2Translator:
         results = self._translator.translate_batch(
             tokenized_batch,
             target_prefix=target_prefixes,
-            beam_size=2,
+            beam_size=3,
             max_decoding_length=224,
             repetition_penalty=1.15,
         )
@@ -93,7 +113,15 @@ class NllbCTranslate2Translator:
             if decoded:
                 translated_parts.append(decoded)
 
-        return " ".join(translated_parts).strip()
+        joined = " ".join(translated_parts).strip()
+        restored = restore_protected_terms(joined, term_map)
+        if str(source_lang).lower().startswith("en") and str(target_lang).lower().startswith("es"):
+            restored = apply_spanish_post_edits(
+                restored,
+                source_en=cleaned,
+                protected_terms=merged_terms,
+            )
+        return restored
 
     def translate_en_to_es(self, english_text: str) -> str:
         return self.translate(english_text, source_lang="en", target_lang="es")

@@ -91,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--whisper-model",
-        default="distil-medium.en",
-        help="Local faster-whisper INT8 model name (default: distil-medium.en).",
+        default="small.en",
+        help="Local faster-whisper INT8 model name (default: small.en).",
     )
     parser.add_argument(
         "--translation-model",

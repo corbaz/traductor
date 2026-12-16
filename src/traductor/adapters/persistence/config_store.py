@@ -29,6 +29,8 @@ class JsonConfigStore:
             raw = json.loads(self._config_path.read_text(encoding="utf-8"))
             allowed = AppConfig.__dataclass_fields__.keys()
             filtered = {k: v for k, v in raw.items() if k in allowed}
+            if filtered.get("whisper_model") == "distil-medium.en":
+                filtered["whisper_model"] = "small.en"
             return AppConfig(**filtered)
         except (OSError, json.JSONDecodeError, TypeError):
             return AppConfig()

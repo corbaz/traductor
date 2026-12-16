@@ -32,7 +32,7 @@ class PiperSpanishSynthesizer:
         clamped_scale = max(0.52, min(1.35, float(length_scale)))
         syn_kwargs: dict[str, object] = {
             "length_scale": clamped_scale,
-            "sentence_silence": 0.02,
+            "sentence_silence": 0.18,
             "normalize_audio": True,
         }
         if self._speaker_id is not None:
