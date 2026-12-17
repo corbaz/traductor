@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from collections.abc import Callable
 
 import numpy as np
@@ -12,6 +13,15 @@ import sounddevice as sd
 from traductor.adapters.audio.dsp import format_for_output_device, normalize_to_mono_16k
 from traductor.domain.models import CaptureSink
 from traductor.domain.ports import FloatAudio
+
+
+def _stream_latency_sec(stream: object) -> float:
+    """The length of an output stream's buffer, 0.0 when the stream does not say."""
+    try:
+        latency = float(getattr(stream, "latency", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+    return latency if 0.0 < latency < 5.0 else 0.0
 
 
 def _parse_sd_index(device_id: str) -> int:
@@ -137,6 +147,12 @@ class UnifiedAudioCaptureStream:
                 self._pa_instance = None
 
 
+# How much speech the headset stream holds ahead of what is heard. The device's shortest buffer
+# (22 ms on WASAPI) ran dry whenever a write was held up by other threads (94 to 141 ms measured),
+# and the voice crackled. A pause still cuts at once: the buffer is thrown away, not played out.
+_OUTPUT_BUFFER_SEC = 0.25
+
+
 class DirectHeadsetPlaybackStream:
     """Plays synthesized Spanish PCM strictly to the user's selected headset over a warm stream."""
 
@@ -167,7 +183,7 @@ class DirectHeadsetPlaybackStream:
                 samplerate=target_rate,
                 channels=channels,
                 dtype="float32",
-                latency="low",
+                latency=_OUTPUT_BUFFER_SEC,
             )
         except Exception:
             stream = sd.OutputStream(
@@ -228,6 +244,7 @@ class DirectHeadsetPlaybackStream:
         # 25ms micro-blocks + low-latency stream allow <30ms instant cut on pause or seek.
         chunk_frames = max(256, int(target_rate * 0.025))
         played_frames = 0
+        unheard_frames = 0
         with self._play_lock:
             try:
                 if self._abort_event.is_set() or (should_abort is not None and should_abort()):
@@ -238,17 +255,32 @@ class DirectHeadsetPlaybackStream:
                 total = formatted.shape[0]
                 while cursor < total:
                     if self._abort_event.is_set() or (should_abort is not None and should_abort()):
-                        # Instant PortAudio abort() flushes hardware ring buffer immediately!
+                        # abort() throws the buffer away at once: what was still in it was never
+                        # heard, so it is not counted as played (it is said when the video resumes).
+                        unheard_frames = int(_stream_latency_sec(out_stream) * target_rate)
                         self._abort_stream_unlocked()
                         break
                     end = min(cursor + chunk_frames, total)
                     out_stream.write(np.ascontiguousarray(formatted[cursor:end]))
                     cursor = end
                     played_frames = cursor
+                # Everything is handed over, but its end is still in the buffer: stay until it has
+                # been heard, so a pause in that last moment still cuts it.
+                drain_until = time.monotonic() + (_stream_latency_sec(out_stream) if cursor >= total else 0.0)
+                while self._out_stream is not None:
+                    left = drain_until - time.monotonic()
+                    if left <= 0.0:
+                        break
+                    if self._abort_event.is_set() or (should_abort is not None and should_abort()):
+                        unheard_frames = int(left * target_rate)
+                        self._abort_stream_unlocked()
+                        break
+                    time.sleep(min(0.01, left))
             except Exception:
                 self._abort_stream_unlocked()
                 raise
-        return played_frames / float(target_rate) if target_rate > 0 else 0.0
+        heard_frames = max(0, played_frames - unheard_frames)
+        return heard_frames / float(target_rate) if target_rate > 0 else 0.0
 
     def stop(self) -> None:
         self._abort_event.set()
