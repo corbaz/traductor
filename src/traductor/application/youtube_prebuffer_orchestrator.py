@@ -1512,6 +1512,11 @@ class YoutubePreBufferOrchestrator:
                                 post_sec,
                                 p_next_start,
                             )
+                        else:
+                            # Nothing worth resuming is left: the sentence has been said.
+                            with self._buffer_cond:
+                                self._target_seg_idx = p_idx + 1
+                                self._buffer_cond.notify_all()
                         continue
                     if self._transport_abort_reason == "seek":
                         new_idx = self._find_segment_index_for_time(post_sec)
@@ -1655,6 +1660,11 @@ class YoutubePreBufferOrchestrator:
                             post_sec,
                             next_start,
                         )
+                    else:
+                        # Nothing worth resuming is left: the sentence has been said.
+                        with self._buffer_cond:
+                            self._target_seg_idx = seg_idx + 1
+                            self._buffer_cond.notify_all()
                     continue
 
                 if self._transport_abort_reason == "seek":

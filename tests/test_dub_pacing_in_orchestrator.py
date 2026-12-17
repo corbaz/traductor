@@ -417,3 +417,73 @@ def test_stopping_while_a_sentence_is_awaited_does_not_pause_the_video(tmp_path:
 
     assert orch._wait_or_rebuffer_chunk(0) is None
     assert video.pauses == 0
+
+
+class _PauseAsSentenceEnds(_RealTimePlayback):
+    """The viewer pauses the video just as the first sentence finishes, and plays again shortly after."""
+
+    def __init__(self, video: _VideoAtSpeed, pause_with_left_sec: float) -> None:
+        super().__init__()
+        self._video = video
+        self._left_sec = pause_with_left_sec
+        self._paused_once = False
+
+    def play_pcm(self, output_device_id: str, samples: np.ndarray, sample_rate: int, should_abort=None) -> float:
+        if self._paused_once:
+            return super().play_pcm(output_device_id, samples, sample_rate, should_abort)
+        self._paused_once = True
+        length = samples.shape[0] / float(sample_rate)
+        played = max(0.0, length - self._left_sec)
+        time.sleep(played)
+        self._video.pause_media()
+        self.plays.append((length, played))
+        threading.Timer(0.4, self._video.resume_media).start()
+        return played
+
+
+def _run_with_a_pause_at_the_end_of_the_first_sentence(tmp_path: Path, left_sec: float) -> list[float]:
+    sentences = [_sentence(0.0, 1.5, 20, "first"), _sentence(4.0, 5.0, 10, "second")]
+    video = _VideoAtSpeed(1.0)
+    playback = _PauseAsSentenceEnds(video, left_sec)
+    tts = _RecordingTts()
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=playback,
+        media_transport=video,
+        transcript_fetcher=_CaptionFetcher([]),
+        mt_provider=_SameLengthMt,
+        tts_provider=lambda: tts,
+        audio_transcriber=_SentenceTranscriber(sentences, tmp_path / "fake.m4a"),
+        asr_provider=lambda: object(),  # type: ignore[arg-type,return-value]
+        initial_buffer_seconds=60.0,
+        lookahead_buffer_seconds=60.0,
+    )
+    orch.start(
+        youtube_url=VIDEO_URL,
+        headset=HeadsetProfile("h1", "G432", "out", "Out", "m", "Mic"),
+        sink=CaptureSink("sink", "CABLE", "in", "In", "virtual_cable"),
+        base_length_scale=1.0,
+    )
+    try:
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and len(playback.plays) < 2:
+            time.sleep(0.05)
+        time.sleep(0.2)
+    finally:
+        orch.stop()
+    return [round(length, 2) for length, _played in playback.plays]
+
+
+def test_a_sentence_already_said_is_not_said_again_after_a_pause_at_its_very_end(tmp_path: Path) -> None:
+    # Reported by the user: "cuando hacía un corte volvía a repetir las últimas palabras y seguía
+    # bien después". A pause that fell on the last instant of a sentence left it as the one to speak.
+    first, second = _run_with_a_pause_at_the_end_of_the_first_sentence(tmp_path, left_sec=0.0)[:2]
+
+    # The second thing heard is the second sentence, half as long as the first.
+    assert second < first * 0.7
+
+
+def test_a_sentence_paused_with_only_an_instant_left_is_not_said_again(tmp_path: Path) -> None:
+    first, second = _run_with_a_pause_at_the_end_of_the_first_sentence(tmp_path, left_sec=0.1)[:2]
+
+    assert second < first * 0.7
