@@ -253,6 +253,39 @@
   const NO_AUTO_TRACK = { key: "", videoId: "", originalId: "", at: 0, landed: false, released: false };
   let autoTrack = NO_AUTO_TRACK;
 
+  // The viewer's choice on a video that brings its own track in the target language:
+  // "youtube" plays that track, "ours" dubs the video with our voices. Kept between visits.
+  const AUDIO_SOURCE_KEY = "traductor_audio_source";
+  let audioSource = "youtube";
+  try {
+    if (localStorage.getItem(AUDIO_SOURCE_KEY) === "ours") {
+      audioSource = "ours";
+    }
+  } catch (_e) {}
+  // While our dub runs on such a video it plays over the original track: the one we moved the
+  // video to, and the viewer's own (previousId) to give back when the dub stops.
+  const NO_FORCED_TRACK = { key: "", previousId: "", at: 0, landed: false };
+  let forcedTrack = NO_FORCED_TRACK;
+
+  function chooseAudioSource(source) {
+    const next = source === "ours" ? "ours" : "youtube";
+    if (next === audioSource) {
+      return false;
+    }
+    audioSource = next;
+    try {
+      localStorage.setItem(AUDIO_SOURCE_KEY, next);
+    } catch (_e) {}
+    if (next === "youtube") {
+      // A fresh choice: YouTube's track is selected again, whatever happened to it before.
+      forcedTrack = NO_FORCED_TRACK;
+      autoTrack = Object.assign({}, autoTrack, { key: "", landed: false, released: false });
+    } else {
+      forcedTrack = Object.assign({}, NO_FORCED_TRACK, { previousId: forcedTrack.previousId });
+    }
+    return true;
+  }
+
   function pageVideoId() {
     try {
       const u = new URL(location.href);
@@ -295,6 +328,8 @@
       state: "unknown",
       name: "",
       pending: null,
+      restore: null,
+      available: false,
       currentIsTarget: false,
       videoId,
       key: `${videoId}:${lang}`
@@ -318,7 +353,32 @@
       view.state = now - audioReadySince >= TRACK_SETTLE_MS ? "none" : "unknown";
       return view;
     }
+    view.available = true;
     const current = r.tracks.find((t) => t.id === r.currentId) || null;
+    if (audioSource === "ours") {
+      const onTarget = Boolean(current) && current.lang === lang;
+      if (onTarget && forcedTrack.key === view.key && forcedTrack.landed) {
+        // We had moved the video to its original track and the target one plays again: the
+        // viewer picked it in YouTube's own menu. Followed, never fought.
+        chooseAudioSource("youtube");
+      } else {
+        view.name = target.name;
+        view.state = "none";
+        if (!onTarget) {
+          if (forcedTrack.key === view.key) {
+            forcedTrack.landed = true;
+          }
+        } else if (forcedTrack.key !== view.key || now - forcedTrack.at >= TRACK_SELECT_MS) {
+          view.currentIsTarget = true;
+          view.restore =
+            r.tracks.find((t) => t.original && t.lang !== lang) ||
+            r.tracks.find((t) => t.id === autoTrack.originalId && t.lang !== lang) ||
+            r.tracks.find((t) => t.lang !== lang) ||
+            null;
+        }
+        return view;
+      }
+    }
     if (current && current.lang === lang) {
       if (autoTrack.key === view.key) {
         autoTrack.landed = true;
@@ -349,6 +409,37 @@
   // and gives the previous track back when the app is switched off.
   function followAudioTrack() {
     const view = audioTrackView();
+    const session = latestState.session_state;
+    if (audioSource === "ours" && (session === "active" || session === "preparing")) {
+      // Our dub over a video that is playing its own dubbed track: back to the original one.
+      if (view.restore && latestState.owner) {
+        const sameVideo = forcedTrack.key === view.key || autoTrack.videoId === view.videoId;
+        forcedTrack = {
+          key: view.key,
+          // The viewer's own track, unless it was us who had selected the one playing.
+          previousId:
+            forcedTrack.key === view.key
+              ? forcedTrack.previousId
+              : sameVideo && autoTrack.key
+              ? ""
+              : audioReport
+              ? String(audioReport.currentId || "")
+              : "",
+          at: Date.now(),
+          landed: false
+        };
+        autoTrack = NO_AUTO_TRACK;
+        window.postMessage({ type: "TRADUCTOR_AUDIO_TRACK_SELECT", trackId: view.restore.id }, "*");
+      }
+      return;
+    }
+    if (session === "idle" && forcedTrack.key) {
+      const forced = forcedTrack;
+      forcedTrack = NO_FORCED_TRACK;
+      if (forced.landed && forced.key === view.key && forced.previousId && latestState.owner) {
+        window.postMessage({ type: "TRADUCTOR_AUDIO_TRACK_SELECT", trackId: forced.previousId }, "*");
+      }
+    }
     if (latestState.session_state === "native") {
       // Only the tab the app follows is touched: another tab keeps whatever it is playing.
       if (view.pending && latestState.owner) {
@@ -922,6 +1013,9 @@
         const vname = item.getAttribute("data-voice-name") || "voice";
         closeVoiceMenu();
         if (vid) {
+          if (latestState.session_state === "native") {
+            chooseAudioSource("ours"); // one of our voices was asked for: our dub it is
+          }
           optimisticBusyText = `Switching to ${vname}...`;
           optimisticBusyUntil = Date.now() + 3500;
           paintHud();
@@ -1031,6 +1125,20 @@
     const dirSeg = makeEl("span", "tr-seg");
     dirSeg.appendChild(dirToSpanish);
     dirSeg.appendChild(dirToEnglish);
+    // Only on a video that brings its own track in the target language: which one is heard.
+    const sourceOurs = makeButton("tr-seg-btn", "set_audio", "Dub this video with our voices", "Our dub");
+    sourceOurs.setAttribute("data-audio", "ours");
+    const sourceYoutube = makeButton(
+      "tr-seg-btn active",
+      "set_audio",
+      "Play YouTube's own audio track in this language",
+      "YouTube audio"
+    );
+    sourceYoutube.setAttribute("data-audio", "youtube");
+    const sourceSeg = makeEl("span", "tr-seg");
+    sourceSeg.appendChild(sourceOurs);
+    sourceSeg.appendChild(sourceYoutube);
+    patchStyle(sourceSeg, "display", "none");
     const male = makeButton("tr-seg-btn active", "gender", "Dub with a male voice", "Male voice");
     male.setAttribute("data-gender", "Male");
     const female = makeButton("tr-seg-btn", "gender", "Dub with a female voice", "Female voice");
@@ -1053,6 +1161,7 @@
     hud.appendChild(stop);
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(dirSeg);
+    hud.appendChild(sourceSeg);
     hud.appendChild(seg);
     hud.appendChild(voice);
     hud.appendChild(cc);
@@ -1060,7 +1169,22 @@
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(status);
 
-    ui.parts = { power, stop, dirToSpanish, dirToEnglish, male, female, voice, cc, restart, status, statusText };
+    ui.parts = {
+      power,
+      stop,
+      dirToSpanish,
+      dirToEnglish,
+      sourceSeg,
+      sourceOurs,
+      sourceYoutube,
+      male,
+      female,
+      voice,
+      cc,
+      restart,
+      status,
+      statusText
+    };
 
     for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
       hud.addEventListener(evt, (e) => e.stopPropagation());
@@ -1193,10 +1317,36 @@
       sendSync("direction_switch", true, { direction_switch: nextDir });
       return;
     }
+    if (action === "set_audio") {
+      closeVoiceMenu();
+      const wanted = target.getAttribute("data-audio") === "ours" ? "ours" : "youtube";
+      const inUse = session === "native" ? "youtube" : isRunning ? "ours" : audioSource;
+      chooseAudioSource(wanted);
+      if (wanted === inUse) {
+        paintHud();
+        return;
+      }
+      if (session === "native" || isRunning) {
+        // The app moves between its dub and YouTube's track as soon as it hears of the choice.
+        optimisticBusyText = wanted === "ours" ? "Preparing 0:00..." : "YouTube audio...";
+        optimisticBusyUntil = Date.now() + (wanted === "ours" ? 8000 : 3000);
+        if (wanted === "ours" && video) {
+          localHoldAt = 0;
+          localHoldUntil = Date.now() + 20000;
+          enforceFreeze(video, 0);
+        }
+      }
+      paintHud();
+      sendSync("tick", true);
+      return;
+    }
     if (action === "gender") {
       closeVoiceMenu();
       const chosen = target.getAttribute("data-gender");
       if (chosen === "Male" || chosen === "Female") {
+        if (session === "native") {
+          chooseAudioSource("ours"); // one of our voices was asked for: our dub it is
+        }
         optimisticBusyText = chosen === "Female" ? "Female voice..." : "Male voice...";
         optimisticBusyUntil = Date.now() + 3500;
         paintHud();
@@ -1256,7 +1406,9 @@
     const paused = isRunning && !preparing && !busy && !playing;
     const voiceShort = String(latestState.voice_name || "Voice");
     const locked = busy || offline;
-    const noVoice = locked || native; // YouTube's own track has no voice of ours to choose
+    const noVoice = locked || native; // nothing of ours to show or restart on YouTube's own track
+    const trackView = audioTrackView();
+    const sourceInUse = native ? "youtube" : isRunning || preparing ? "ours" : audioSource;
     const p = ui.parts;
 
     if (busy) {
@@ -1284,12 +1436,18 @@
     patchProp(p.dirToSpanish, "disabled", locked);
     patchProp(p.dirToEnglish, "className", toEnglish ? "tr-seg-btn active" : "tr-seg-btn");
     patchProp(p.dirToEnglish, "disabled", locked);
+    patchStyle(p.sourceSeg, "display", trackView.available ? "inline-flex" : "none");
+    patchProp(p.sourceOurs, "className", sourceInUse === "ours" ? "tr-seg-btn active" : "tr-seg-btn");
+    patchProp(p.sourceOurs, "disabled", locked);
+    patchProp(p.sourceYoutube, "className", sourceInUse === "youtube" ? "tr-seg-btn active" : "tr-seg-btn");
+    patchProp(p.sourceYoutube, "disabled", locked);
+    // The voices stay within reach on YouTube's own track: choosing one chooses our dub.
     patchProp(p.male, "className", gender === "Male" ? "tr-seg-btn active" : "tr-seg-btn");
-    patchProp(p.male, "disabled", noVoice);
+    patchProp(p.male, "disabled", locked);
     patchProp(p.female, "className", gender === "Female" ? "tr-seg-btn active" : "tr-seg-btn");
-    patchProp(p.female, "disabled", noVoice);
+    patchProp(p.female, "disabled", locked);
     patchProp(p.voice, "textContent", `${voiceShort} ▾`);
-    patchProp(p.voice, "disabled", noVoice);
+    patchProp(p.voice, "disabled", locked);
     patchProp(p.cc, "className", ccEnabled ? "tr-chip cc-on" : "tr-chip");
     patchProp(p.cc, "title", ccEnabled ? "Hide subtitles" : "Show subtitles");
     patchProp(p.cc, "disabled", noVoice);
@@ -1297,7 +1455,7 @@
 
     const nativeText = native && !busy ? `YouTube audio · ${targetLang().toUpperCase()}` : "";
     const statusText = offline ? "App not running" : activeBusy || nativeText;
-    const trackName = nativeText ? audioTrackView().name : "";
+    const trackName = nativeText ? trackView.name : "";
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
     patchProp(p.statusText, "textContent", statusText);
     patchProp(

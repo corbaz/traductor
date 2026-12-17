@@ -205,7 +205,7 @@ class ControlPanelWindow(QWidget):
         mc_layout.setSpacing(3)
 
         self.status_label = QLabel(
-            "Ready — use the top-right bar on YouTube (▶ / ⏸ / ■ • EN → ES | ES → EN • Male / Female voice • Voices)"
+            "Ready — use the top-right bar on YouTube (▶ / ⏸ / ■ • EN → ES | ES → EN • Our dub | YouTube audio • Male / Female voice • Voices)"
         )
         self.status_label.setObjectName("StatusLabel")
         self.en_preview_label = QLabel("EN: (controlled directly from your YouTube video)")
