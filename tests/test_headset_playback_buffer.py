@@ -133,3 +133,23 @@ def test_the_end_of_a_sentence_is_waited_for_so_a_late_pause_still_cuts_it() -> 
     played = playback.play_pcm("sd:7", speech, DEVICE_RATE, should_abort=pause_once_all_is_handed_over)
 
     assert 0.2 <= played < 0.5
+
+
+def test_stop_cuts_a_sentence_whose_end_is_still_in_the_buffer() -> None:
+    import threading
+    import time
+
+    playback = DirectHeadsetPlaybackStream()
+    result: dict[str, float] = {}
+    worker = threading.Thread(
+        target=lambda: result.update(played=playback.play_pcm("sd:7", _speech(0.5), DEVICE_RATE))
+    )
+    worker.start()
+    time.sleep(0.05)  # everything is handed over at once here; the end is being waited for
+    started = time.monotonic()
+    playback.stop()
+    worker.join(timeout=2.0)
+
+    assert not worker.is_alive()
+    assert time.monotonic() - started < 0.15
+    assert result["played"] < 0.5
