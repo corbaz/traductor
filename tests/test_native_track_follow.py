@@ -235,3 +235,38 @@ def test_tray_texts_say_that_youtubes_track_is_in_use() -> None:
     assert "YouTube's own Spanish audio track" in tip
     # Unchanged without it.
     assert tray_app.tray_toggle_text("en_to_es", SessionStatus.IDLE) == "Start Live Translation (EN → ES)"
+
+
+def test_bridge_tells_each_tab_whether_it_is_the_one_the_app_follows() -> None:
+    # Only the followed tab may have its audio track changed (the extension reads ``owner``).
+    bridge = YoutubeSpeedBridgeServer(host="127.0.0.1", port=0)
+    bridge.start()
+    try:
+        followed = _sync(bridge)
+        background = _sync(
+            bridge,
+            tab_id=8,
+            tab_active=False,
+            visible=False,
+            paused=True,
+            url="https://www.youtube.com/watch?v=BBB22222222",
+        )
+        assert followed["owner"] is True
+        assert background["owner"] is False
+    finally:
+        bridge.stop()
+
+
+def test_the_track_name_is_forgotten_once_the_tab_stops_reporting(monkeypatch) -> None:
+    from traductor.adapters.youtube import speed_bridge
+
+    bridge = YoutubeSpeedBridgeServer(host="127.0.0.1", port=0)
+    bridge.start()
+    try:
+        _sync(bridge, audio_track_state="target", audio_track_name="Spanish (United States)")
+        assert bridge.native_track_name == "Spanish (United States)"
+        monkeypatch.setattr(speed_bridge, "_CONNECTION_TTL_SEC", -1.0)  # as if the tab had gone quiet
+        assert bridge.native_track_state == "unknown"
+        assert bridge.native_track_name == ""
+    finally:
+        bridge.stop()

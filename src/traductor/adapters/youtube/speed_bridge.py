@@ -137,6 +137,8 @@ class YoutubeSpeedBridgeServer:
     @property
     def native_track_name(self) -> str:
         with self._lock:
+            if (time.monotonic() - self._last_tick_wall) > _CONNECTION_TTL_SEC:
+                return ""
             return self._native_track_name
 
     @property
@@ -527,6 +529,7 @@ class YoutubeSpeedBridgeServer:
                     "app_version": APP_VERSION,
                     "session_state": self._session_state,
                     "controlling": False,
+                    "owner": False,
                     "direction": self._direction,
                     "voice_id": self._voice_id,
                     "voice_name": self._voice_name,
@@ -617,6 +620,7 @@ class YoutubeSpeedBridgeServer:
                 "app_version": APP_VERSION,
                 "session_state": self._session_state,
                 "controlling": self._controlling,
+                "owner": True,
                 "direction": self._direction,
                 "voice_id": self._voice_id,
                 "voice_name": self._voice_name,
