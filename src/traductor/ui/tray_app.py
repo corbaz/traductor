@@ -45,6 +45,7 @@ from traductor.application.model_manager import (
 )
 from traductor.application.session_orchestrator import LiveTranslationOrchestrator
 from traductor.application.youtube_prebuffer_orchestrator import (
+    DubStopped,
     YoutubePreBufferOrchestrator,
 )
 from traductor.domain.models import (
@@ -62,6 +63,8 @@ from traductor.ui.icons import build_app_icon, build_tray_icon
 
 
 def _is_youtube_caption_unavailable_error(exc: Exception) -> bool:
+    if isinstance(exc, DubStopped):
+        return False  # stopped on purpose: there is nothing to fall back from
     msg = str(exc).lower()
     return any(
         token in msg
@@ -351,11 +354,14 @@ class TraductorTrayApp:
             for vp in get_voices_for_language(active_lang)
         ]
         st = self._active_status()
-        session_state = (
-            "active"
-            if st == SessionStatus.ACTIVE
-            else ("preparing" if st == SessionStatus.PREPARING else "idle")
-        )
+        if st == SessionStatus.ACTIVE:
+            session_state = "active"
+        elif st == SessionStatus.PREPARING or self._start_pending is not None or self._launch_alive():
+            # Also between a stop and the start that follows it: the tab must not read a restart
+            # as the app giving up.
+            session_state = "preparing"
+        else:
+            session_state = "idle"
         self._speed_bridge.set_hud_state(
             direction=self._config.direction,
             voice_id=active_profile.voice_id,
@@ -478,8 +484,7 @@ class TraductorTrayApp:
         # If a brand-new Bluetooth/USB headset just connected, auto-select it cleanly!
         newly_connected = detect_newly_connected_profile(prev_profiles, self._profiles)
         if newly_connected is not None:
-            self._config = replace(
-                self._config,
+            self._set_config(
                 selected_profile_id=newly_connected.profile_id,
                 headset_output_id=newly_connected.output_device_id,
                 headset_output_name=newly_connected.output_device_name,
@@ -521,9 +526,25 @@ class TraductorTrayApp:
     _launch_thread: threading.Thread | None = None
     _launch_seq = 0
     _abandoned_seq = 0
+    # The choice a start is waiting for (the dub before it is still stopping), or None.
+    _start_pending: tuple[str, str, str] | None = None
+    # How long a start waits for the one called off before it: tries, 120 ms apart.
+    _START_WAIT_TRIES = 500
+    _config_lock = threading.RLock()
     # True from the start of a dub until it turns out the video's own text cannot be had and the
     # sound is listened to instead.
     _dub_on_youtube = False
+
+    def _set_config(self, **changes: object) -> None:
+        """Change the config; whole, so a change made from the dub's thread is not lost."""
+        with self._config_lock:
+            self._config = replace(self._config, **changes)  # type: ignore[arg-type]
+
+    def _change_config(self, **changes: object) -> None:
+        """Change the config and save it."""
+        with self._config_lock:
+            self._set_config(**changes)
+            self._config_store.save_config(self._config)
 
     def _shown_direction(self) -> str:
         return self._video_direction or self._config.direction
@@ -536,23 +557,38 @@ class TraductorTrayApp:
         self._video_direction = direction
         voices_of = "es_to_en" if direction == "es_to_en" else "en_to_es"
         if voices_of != self._config.direction:
-            self._config = replace(self._config, direction=voices_of)  # type: ignore[arg-type]
-            self._config_store.save_config(self._config)
+            self._change_config(direction=voices_of)
         self._refresh_tray_texts()
         self._sync_hud_bridge_state()
 
+    def _launch_alive(self) -> bool:
+        """A dub is being started and that start has not been called off."""
+        thread = self._launch_thread
+        return (
+            thread is not None
+            and thread.is_alive()
+            and self._abandoned_seq < self._launch_seq
+        )
+
     def _is_dubbing(self) -> bool:
-        return self._active_status() in (SessionStatus.ACTIVE, SessionStatus.PREPARING)
+        return self._launch_alive() or self._active_status() in (
+            SessionStatus.ACTIVE,
+            SessionStatus.PREPARING,
+        )
 
     def toggle_translation(self) -> None:
         """The tray's own start and stop; the tab takes it as the choice for its video."""
+        if self._start_pending is not None:
+            self._drop_pending_start()
+            return
         if self._stop_dubbing():
             return
-        self._start_when_stopped()
+        self._start_when_stopped(None, {})
 
     def _stop_dubbing(self) -> bool:
-        """Stops whichever session is running; False when none was."""
-        self._abandoned_seq = self._launch_seq
+        """Stops whichever session is running or being started; False when none was."""
+        was_launching = self._launch_alive()
+        self._abandoned_seq = self._launch_seq  # the start under way, if any, is called off
         if self._yt_orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
             self._yt_orchestrator.stop()
             return True
@@ -561,21 +597,49 @@ class TraductorTrayApp:
             self._speed_bridge.release_control()
             self._orchestrator.stop()
             return True
-        return False
+        return was_launching
 
-    def _start_when_stopped(self, tries: int = 100, **start: object) -> None:
-        """Start a dub once the start called off before it, if any, has come to its end."""
+    def _drop_pending_start(self) -> None:
+        self._start_pending = None
+        self._sync_hud_bridge_state()
+
+    def _start_when_stopped(
+        self,
+        key: tuple[str, str, str] | None,
+        start: dict[str, object],
+        tries: int | None = None,
+    ) -> None:
+        """Start a dub once the start called off before it, if any, has come to its end.
+
+        Two starts never run at once: the one called off would undo what the new one does. While
+        waiting, the tab is told the dub is on its way. ``key`` is the tab's choice this start
+        answers; the wait ends without a start if the viewer chooses something else meanwhile.
+        """
         thread = self._launch_thread
-        if thread is not None and thread.is_alive() and tries > 0:
-            wish_key = self._wish_key
-
-            def _again() -> None:
-                if self._wish_key == wish_key:  # nothing else was chosen meanwhile
-                    self._start_when_stopped(tries - 1, **start)
-
-            QTimer.singleShot(120, _again)
+        waiting = thread is not None and thread.is_alive()
+        left = self._START_WAIT_TRIES if tries is None else tries
+        if not waiting:
+            self._start_pending = None
+            self._start_dubbing(**start)  # type: ignore[arg-type]
             return
-        self._start_dubbing(**start)  # type: ignore[arg-type]
+        if left <= 0:
+            self._start_pending = None
+            self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None, session_state="idle")
+            self._window.update_status(
+                SessionStatus.IDLE,
+                "The dub before this one is still stopping; choose our voices again in a moment.",
+            )
+            return
+        pending = key or ("", "tray", "")
+        if self._start_pending != pending:
+            self._start_pending = pending
+            self._sync_hud_bridge_state()
+
+        def _again() -> None:
+            if self._start_pending == pending:  # nothing else was chosen meanwhile
+                self._start_when_stopped(key, start, left - 1)
+
+        QTimer.singleShot(120, _again)
 
     def _youtube_track_note(self) -> str | None:
         wish = self._speed_bridge.audio_wish
@@ -599,6 +663,8 @@ class TraductorTrayApp:
         self._wish_key = key
         if wish.by == "app":
             return  # the tab only followed what the app was already doing
+        if self._start_pending is not None and self._start_pending != key:
+            self._drop_pending_start()  # the viewer chose something else meanwhile
         dubbing = self._is_dubbing()
         if wish.audio != "ours":
             if dubbing:
@@ -609,16 +675,22 @@ class TraductorTrayApp:
             return
         if not wish.direction:
             return  # a video our voices cannot dub
-        start = {
+        start: dict[str, object] = {
             "automatic": wish.by != "hand",
             "direction": wish.direction,
             "start_at": wish.start_at,
         }
         if not dubbing:
-            self._start_when_stopped(**start)
+            self._start_when_stopped(key, start)
         elif wish.direction != self._dub_direction:
+            # Another direction: stop, and start again once that stop has been heard. The tab is
+            # told "preparing" all along, so it does not take the stop for the app giving up.
+            self._start_pending = key
             self._stop_dubbing()
-            QTimer.singleShot(120, lambda: self._wish_key == key and self._start_when_stopped(**start))
+            self._sync_hud_bridge_state()
+            QTimer.singleShot(
+                120, lambda: self._start_pending == key and self._start_when_stopped(key, start)
+            )
         # Same direction on another video: the running dub moves on to it by itself.
 
     def _start_refused(self, automatic: bool, title: str, text: str) -> None:
@@ -673,6 +745,9 @@ class TraductorTrayApp:
         effective_scale = voice_profile.natural_length_scale
 
         def _launch_worker() -> None:
+            if _called_off():
+                self._bridge.status_changed.emit(SessionStatus.IDLE)
+                return
             # STRICT ZERO-LEAK: hold the browser frozen & muted where the dub starts, before any work!
             self._speed_bridge.set_hud_state(
                 busy_message="Preparando nuestra voz...",
@@ -760,17 +835,25 @@ class TraductorTrayApp:
                         suppress_start_error_callback=True,
                         keep_frozen_on_error=True,
                         start_at_sec=start_at,
+                        called_off=_called_off,
                     ),
                     stop_youtube=lambda: self._yt_orchestrator.stop(preserve_freeze=True),
                     start_live_whisper=_start_live_whisper,
                     on_info=self._bridge.info_message.emit,
                 )
+                if _called_off():
+                    # Called off too early for the session to hear it: stop what got through.
+                    self._yt_orchestrator.stop()
+                    self._orchestrator.stop()
+                    self._speed_bridge.release_control()
+                    self._bridge.status_changed.emit(SessionStatus.IDLE)
             except Exception as exc:
                 self._speed_bridge.set_transport_listener(None)
                 self._speed_bridge.release_control()
                 self._route_guard.restore_previous_output()
-                if _called_off():
+                if isinstance(exc, DubStopped) or _called_off():
                     # Stopped on purpose while it was still preparing: nothing failed.
+                    self._bridge.status_changed.emit(SessionStatus.IDLE)
                     return
                 self._bridge.error_message.emit(str(exc))
                 self._bridge.status_changed.emit(SessionStatus.ERROR)
@@ -820,8 +903,7 @@ class TraductorTrayApp:
         sink = pick_capture_sink(self._sinks, self._config)
         self._selected_sink = sink
 
-        self._config = replace(
-            self._config,
+        self._change_config(
             selected_profile_id=headset.profile_id if headset else self._config.selected_profile_id,
             headset_output_id=(
                 headset.output_device_id if headset else self._config.headset_output_id
@@ -836,7 +918,6 @@ class TraductorTrayApp:
             capture_input_id=sink.capture_input_id if sink else self._config.capture_input_id,
             sink_mode=sink.mode if sink else self._config.sink_mode,
         )
-        self._config_store.save_config(self._config)
 
         # Keep YouTube on-video HUD pill synced with current direction, voice & filtered voice catalog
         self._sync_hud_bridge_state()
@@ -847,8 +928,7 @@ class TraductorTrayApp:
         self._rebuild_tray_headset_submenu()
 
     def _on_tray_auto_pause_toggled(self, checked: bool) -> None:
-        self._config = replace(self._config, auto_pause_media=bool(checked))
-        self._config_store.save_config(self._config)
+        self._change_config(auto_pause_media=bool(checked))
         self._orchestrator.set_auto_pause_media(self._config.auto_pause_media)
         state_str = "ON (pauses video per phrase)" if checked else "OFF (continuous video)"
         self._on_info_ui(f"Auto-Pause Sync Mode {state_str}")
@@ -858,8 +938,7 @@ class TraductorTrayApp:
 
     def _set_floating_subtitles(self, want_subtitles: bool) -> None:
         prev_subtitles = self._config.show_floating_subtitles
-        self._config = replace(self._config, show_floating_subtitles=want_subtitles)
-        self._config_store.save_config(self._config)
+        self._change_config(show_floating_subtitles=want_subtitles)
         self._subtitles_action.setChecked(want_subtitles)
 
         if not want_subtitles:
@@ -880,8 +959,7 @@ class TraductorTrayApp:
             self._subtitle_overlay.show()
 
     def _on_subtitle_position_changed(self, x: int, y: int) -> None:
-        self._config = replace(self._config, subtitle_pos_x=x, subtitle_pos_y=y)
-        self._config_store.save_config(self._config)
+        self._change_config(subtitle_pos_x=x, subtitle_pos_y=y)
 
     def _on_subtitle_hidden_by_user(self) -> None:
         self._set_floating_subtitles(False)
@@ -1068,11 +1146,7 @@ class TraductorTrayApp:
         return pick_voice_for_gender(want, target_lang=lang, current_voice_id=current.voice_id)
 
     def _use_voice(self, voice_id: str, lang: str) -> None:
-        if lang == "en":
-            self._config = replace(self._config, english_voice=voice_id)
-        else:
-            self._config = replace(self._config, spanish_voice=voice_id)
-        self._config_store.save_config(self._config)
+        self._change_config(**{"english_voice" if lang == "en" else "spanish_voice": voice_id})
 
     def _voice_for_speaker(self, gender: str, video_id: str) -> float | None:
         """Pick the voice after who speaks in the video; its length scale, None to keep the voice.
@@ -1127,8 +1201,10 @@ class TraductorTrayApp:
             self._voice_chosen_video = self._video_on_screen()
             own = dict(self._config.voice_by_gender)
             own[f"{target_lang}:{profile.gender}"] = profile.voice_id
-            self._config = replace(self._config, voice_by_gender=own)
-            self._use_voice(profile.voice_id, target_lang)
+            self._change_config(
+                voice_by_gender=own,
+                **{"english_voice" if target_lang == "en" else "spanish_voice": profile.voice_id},
+            )
             self._sync_hud_bridge_state()
             if self._active_status() == SessionStatus.ACTIVE:
                 self._apply_live_voice_switch(profile.voice_id, manual=True)

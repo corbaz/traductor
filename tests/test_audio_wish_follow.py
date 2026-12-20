@@ -21,7 +21,10 @@ from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube import speed_bridge as speed_bridge_module
 from traductor.adapters.youtube.speed_bridge import AudioWish, YoutubeSpeedBridgeServer
 from traductor.application.audio_route_guard import AudioRouteGuard
-from traductor.application.youtube_prebuffer_orchestrator import YoutubePreBufferOrchestrator
+from traductor.application.youtube_prebuffer_orchestrator import (
+    DubStopped,
+    YoutubePreBufferOrchestrator,
+)
 from traductor.domain.models import CaptureSink, HeadsetProfile, MediaClockSnapshot, SessionStatus
 from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
 from traductor.ui import tray_app
@@ -584,3 +587,255 @@ def test_sound_that_is_listened_to_keeps_our_floating_subtitles() -> None:
     tray._on_translation_ui(MagicMock())
     tray._subtitle_overlay.show.assert_called()
     tray._subtitle_overlay.update_subtitles.assert_called_once()
+
+
+# --- A dub stopped while it is still starting --------------------------------------------------------
+
+
+def _start_in_thread(orch: YoutubePreBufferOrchestrator, **kwargs: object):
+    raised: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            orch.start(
+                youtube_url="https://www.youtube.com/watch?v=FFF66666666",
+                headset=HEADSET,
+                sink=SINK,
+                **kwargs,  # type: ignore[arg-type]
+            )
+        except BaseException as exc:  # noqa: BLE001 - the test looks at what start raised
+            raised.append(exc)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    return thread, raised
+
+
+def test_a_dub_stopped_while_it_looks_for_the_video_leaves_nothing_held(bridge, tmp_path: Path, monkeypatch) -> None:
+    stop, seen = threading.Event(), []
+    tab = _tab(bridge, 20.0, stop, seen)
+    time.sleep(0.12)
+    fetcher, mt, tts = _Fetcher(bridge, CUES), _Mt(), _Tts()
+    orch = _orchestrator(bridge, tmp_path, fetcher, mt, tts)
+    looking, go_on = threading.Event(), threading.Event()
+    real_clock = bridge.get_live_clock
+
+    def _slow_clock():
+        looking.set()
+        go_on.wait(timeout=5.0)
+        return real_clock()
+
+    monkeypatch.setattr(bridge, "get_live_clock", _slow_clock)
+    try:
+        thread, raised = _start_in_thread(orch, start_at_sec=20.0)
+        assert looking.wait(timeout=3.0)
+        orch.stop()  # the viewer chose something else
+        go_on.set()
+        thread.join(timeout=5.0)
+
+        assert not thread.is_alive()
+        assert [type(exc) for exc in raised] == [DubStopped]
+        assert bridge.hold_paused_at is None  # the video is not left frozen
+        assert orch.status == SessionStatus.IDLE
+        assert fetcher.held_at == []  # and nothing more was fetched for it
+    finally:
+        go_on.set()
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
+
+
+def test_a_dub_stopped_while_its_first_sentences_are_prepared_never_becomes_active(bridge, tmp_path: Path) -> None:
+    stop, seen = threading.Event(), []
+    tab = _tab(bridge, 0.0, stop, seen)
+    time.sleep(0.12)
+    speaking, go_on = threading.Event(), threading.Event()
+
+    class _SlowTts(_Tts):
+        def synthesize_spanish(self, text: str, length_scale: float = 1.0) -> tuple[np.ndarray, int]:
+            speaking.set()
+            go_on.wait(timeout=5.0)
+            return super().synthesize_spanish(text, length_scale)
+
+    fetcher, mt, tts = _Fetcher(bridge, CUES[:1]), _Mt(), _SlowTts()
+    orch = _orchestrator(bridge, tmp_path, fetcher, mt, tts)
+    try:
+        thread, raised = _start_in_thread(orch)
+        assert speaking.wait(timeout=8.0)
+        orch.stop()
+        go_on.set()
+        thread.join(timeout=5.0)
+
+        assert [type(exc) for exc in raised] == [DubStopped]
+        assert orch.status == SessionStatus.IDLE  # not ACTIVE with nothing running
+        assert bridge.hold_paused_at is None
+        assert orch._player_thread is None and orch._producer_thread is None
+    finally:
+        go_on.set()
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
+
+
+def test_a_dub_called_off_before_it_began_does_nothing(bridge, tmp_path: Path) -> None:
+    fetcher, mt, tts = _Fetcher(bridge, CUES), _Mt(), _Tts()
+    orch = _orchestrator(bridge, tmp_path, fetcher, mt, tts)
+    with pytest.raises(DubStopped):
+        orch.start(
+            youtube_url="https://www.youtube.com/watch?v=FFF66666666",
+            headset=HEADSET,
+            sink=SINK,
+            called_off=lambda: True,
+        )
+    assert orch.status == SessionStatus.IDLE
+    assert bridge.hold_paused_at is None
+    assert fetcher.held_at == [] and tts.spoken == []
+
+
+def test_a_dub_stopped_on_purpose_is_not_taken_for_missing_captions() -> None:
+    stopped = DubStopped("Stopped while downloading audio track.")
+    assert tray_app._is_youtube_caption_unavailable_error(stopped) is False
+    live: list[str] = []
+
+    def _start() -> None:
+        raise stopped
+
+    with pytest.raises(DubStopped):
+        tray_app.run_with_youtube_caption_fallback(
+            start_youtube=_start,
+            stop_youtube=lambda: None,
+            start_live_whisper=lambda: live.append("live"),
+        )
+    assert live == []
+
+
+def _timers(monkeypatch) -> list:
+    """Timers asked for, kept to be run by the test when it chooses."""
+    asked: list = []
+    monkeypatch.setattr(tray_app.QTimer, "singleShot", lambda _ms, fn: asked.append(fn))
+    return asked
+
+
+def _run(timers: list) -> None:
+    while timers:
+        timers.pop(0)()
+
+
+def _last_session_state(tray) -> str | None:
+    states = [
+        call.kwargs["session_state"]
+        for call in tray._speed_bridge.set_hud_state.call_args_list
+        if call.kwargs.get("session_state") is not None
+    ]
+    return states[-1] if states else None
+
+
+def test_a_dub_never_starts_while_the_one_called_off_before_it_is_still_ending(monkeypatch) -> None:
+    timers = _timers(monkeypatch)
+    tray = _tray(_wish("ours"))
+    tray._START_WAIT_TRIES = 4
+    tray._launch_thread = MagicMock()
+    tray._launch_thread.is_alive.return_value = True
+    tray._abandoned_seq = tray._launch_seq = 1  # that launch was called off
+
+    tray._follow_audio_wish()
+    assert _last_session_state(tray) == "preparing"  # the pill is told the dub is on its way
+    _run(timers)
+
+    tray._start_dubbing.assert_not_called()  # not even once the wait ran out
+    assert _last_session_state(tray) == "idle"
+    assert "still stopping" in tray._window.update_status.call_args.args[1]
+
+
+def test_a_dub_starts_as_soon_as_the_one_called_off_before_it_has_ended(monkeypatch) -> None:
+    timers = _timers(monkeypatch)
+    tray = _tray(_wish("ours"))
+    tray._launch_thread = MagicMock()
+    tray._launch_thread.is_alive.return_value = True
+    tray._abandoned_seq = tray._launch_seq = 1
+
+    tray._follow_audio_wish()
+    tray._launch_thread.is_alive.return_value = False
+    _run(timers)
+
+    tray._start_dubbing.assert_called_once_with(automatic=True, direction="en_to_es", start_at=0.0)
+
+
+def test_a_restart_for_another_direction_outlives_the_tab_mirroring_the_stop(monkeypatch) -> None:
+    timers = _timers(monkeypatch)
+    tray = _tray(_wish("ours", direction="es_to_es"))
+    tray._follow_audio_wish()
+    _dubbing(tray, "es_to_es")
+
+    tray._speed_bridge.audio_wish = _wish("ours", by="hand", direction="es_to_en")
+    tray._follow_audio_wish()
+    tray._yt_orchestrator.status = SessionStatus.IDLE
+    tray._on_status_changed_ui(SessionStatus.IDLE)  # the stopped dub's last word
+    assert _last_session_state(tray) == "preparing"  # the pill never reads the restart as a stop
+
+    tray._speed_bridge.audio_wish = _wish("original", by="app", direction="es_to_en")
+    tray._follow_audio_wish()  # an overdue poll, before the restart's own timer
+    _run(timers)
+
+    assert tray._start_dubbing.call_args.kwargs == {"automatic": False, "direction": "es_to_en", "start_at": 0.0}
+
+
+def test_a_restart_is_dropped_when_the_viewer_chooses_something_else_meanwhile(monkeypatch) -> None:
+    timers = _timers(monkeypatch)
+    tray = _tray(_wish("ours", direction="es_to_es"))
+    tray._follow_audio_wish()
+    _dubbing(tray, "es_to_es")
+    tray._speed_bridge.audio_wish = _wish("ours", by="hand", direction="es_to_en")
+    tray._follow_audio_wish()
+    tray._yt_orchestrator.status = SessionStatus.IDLE
+
+    tray._speed_bridge.audio_wish = _wish("original", by="hand", direction="es_to_en")
+    tray._follow_audio_wish()
+    _run(timers)
+
+    assert tray._start_dubbing.call_count == 1  # only the first one
+    assert _last_session_state(tray) == "idle"
+
+
+def _tray_launching():
+    """A tray whose dub is being started: the start has been asked for and has not returned."""
+    tray = _make_tray()
+    tray._window.selected_headset.return_value = HEADSET
+    began, go_on = threading.Event(), threading.Event()
+    asked: dict = {}
+
+    def _start(**kwargs: object) -> None:
+        asked.update(kwargs)
+        began.set()
+        go_on.wait(timeout=5.0)
+
+    tray._yt_orchestrator.start = _start
+    tray._speed_bridge.audio_wish = _wish("ours")
+    tray._follow_audio_wish()
+    assert began.wait(timeout=3.0)
+    return tray, asked, go_on
+
+
+def test_another_choice_calls_off_a_dub_whose_start_has_only_just_been_asked_for() -> None:
+    tray, asked, go_on = _tray_launching()  # the orchestrator does not say "preparing" yet
+    try:
+        assert asked["called_off"]() is False
+        tray._speed_bridge.audio_wish = _wish("original", by="hand")
+        tray._follow_audio_wish()
+
+        assert asked["called_off"]() is True
+    finally:
+        go_on.set()
+        tray._launch_thread.join(timeout=3.0)
+    tray._yt_orchestrator.stop.assert_called()  # and it is stopped should it have got through
+
+
+def test_the_tray_entry_stops_a_dub_whose_start_has_only_just_been_asked_for() -> None:
+    tray, asked, go_on = _tray_launching()
+    try:
+        tray.toggle_translation()
+        assert asked["called_off"]() is True
+        assert tray._launch_seq == 1  # no second start
+    finally:
+        go_on.set()
+        tray._launch_thread.join(timeout=3.0)

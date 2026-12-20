@@ -71,6 +71,10 @@ def _clock_text(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02d}"
 
 
+class DubStopped(RuntimeError):
+    """A dub was stopped on purpose while it was still starting: nothing failed."""
+
+
 class _SameLanguage:
     """Stands in for the translator when a video is spoken again in its own language."""
 
@@ -432,7 +436,7 @@ class YoutubePreBufferOrchestrator:
             source_lang=source_lang,
         )
         if self._stop_event.is_set():
-            raise RuntimeError("Stopped while downloading audio track.")
+            raise DubStopped("Stopped while downloading audio track.")
 
         if self._on_info:
             self._on_info("Reading the opening sentences...")
@@ -640,15 +644,32 @@ class YoutubePreBufferOrchestrator:
         suppress_start_error_callback: bool = False,
         keep_frozen_on_error: bool = False,
         start_at_sec: float = 0.0,
+        called_off: Callable[[], bool] | None = None,
     ) -> None:
         """Dub the video the browser shows, from ``start_at_sec`` on.
 
         ``direction`` is ``en_to_es``, ``es_to_en`` or ``es_to_es``: the last one speaks a video
         in Spanish again in Spanish with our voice, so nothing is translated.
+
+        A start that is stopped (``stop()``, or ``called_off()`` turning true, which also covers a
+        stop asked for before this start began) raises ``DubStopped`` after undoing what it did:
+        the video is not left held, and the session is idle.
         """
+
+        def _stopped() -> bool:
+            return self._stop_event.is_set() or (called_off is not None and called_off())
+
+        def _leave_if_stopped() -> None:
+            if _stopped():
+                raise DubStopped("Dub stopped while it was starting.")
+
         with self._lock:
             if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
                 return
+            if called_off is not None and called_off():
+                raise DubStopped("Dub called off before it began.")
+            # Cleared here, under the lock: a stop() that comes after this is never lost.
+            self._stop_event.clear()
             self._set_status(SessionStatus.PREPARING)
 
         start_at = max(0.0, float(start_at_sec))
@@ -670,7 +691,6 @@ class YoutubePreBufferOrchestrator:
 
         paused_at_startup = False
         try:
-            self._stop_event.clear()
             self._playback_abort_event.clear()
             self._transport_abort_reason = ""
             with self._buffer_cond:
@@ -697,6 +717,7 @@ class YoutubePreBufferOrchestrator:
             live_machine_query = ""
             bridge_connected = self._speed_bridge is not None and self._speed_bridge.is_connected
 
+            _leave_if_stopped()
             if clock is not None:
                 self._active_media_title = clock.title
                 expected_dur = clock.duration_sec if clock.duration_sec > 0 else None
@@ -740,6 +761,7 @@ class YoutubePreBufferOrchestrator:
                 if settled_clock is not None and 0.0 <= settled_clock.position_sec:
                     start_pos = settled_clock.position_sec
 
+            _leave_if_stopped()
             if self._on_info:
                 label = (
                     (clock.title[:42] + "...")
@@ -758,6 +780,7 @@ class YoutubePreBufferOrchestrator:
                 expected_duration_sec=expected_dur,
             )
             used_audio_track = pending_asr_launch is not None
+            _leave_if_stopped()
 
             segments = (
                 self._cues_to_segments(raw_cues)
@@ -813,8 +836,7 @@ class YoutubePreBufferOrchestrator:
 
             total_init = len(initial_indices)
             for step_n, seg_idx in enumerate(initial_indices, start=1):
-                if self._stop_event.is_set():
-                    return
+                _leave_if_stopped()
                 if self._on_info:
                     self._on_info(
                         f"Pre-buffering from {_clock_text(start_pos)} ({step_n}/{total_init})..."
@@ -831,7 +853,8 @@ class YoutubePreBufferOrchestrator:
                     self._buffered[seg_idx] = chunk
                     self._buffer_cond.notify_all()
 
-            # 3. Release pause-hold, clear spinner, register transport hook, and start cleanly at 0:00!
+            _leave_if_stopped()
+            # 3. Release pause-hold, clear spinner, register transport hook, and start cleanly!
             if self._speed_bridge is not None:
                 self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
                 self._speed_bridge.set_transport_listener(self._on_bridge_transport_event)
@@ -860,6 +883,8 @@ class YoutubePreBufferOrchestrator:
             self._player_thread.start()
 
             with self._lock:
+                # Under the lock stop() takes: either it is seen here, or it finds the dub active.
+                _leave_if_stopped()
                 self._set_status(SessionStatus.ACTIVE)
             if self._on_info:
                 self._on_info(
@@ -867,10 +892,22 @@ class YoutubePreBufferOrchestrator:
                     f"{int(self._lookahead_buffer_sec)}s lookahead)."
                 )
         except Exception as exc:
-            stopped_on_purpose = self._stop_event.is_set()
+            stopped_on_purpose = isinstance(exc, DubStopped) or _stopped()
             self._stop_event.set()
             self._playback_abort_event.set()
-            if keep_frozen_on_error and not stopped_on_purpose:
+            if stopped_on_purpose:
+                # Nothing failed: undo what this start did and leave the video free.
+                if self._speed_bridge is not None:
+                    self._speed_bridge.set_transport_listener(None)
+                    self._speed_bridge.release_control()
+                self._route_guard.restore_previous_output()
+                with self._lock:
+                    if self._status != SessionStatus.IDLE:
+                        self._set_status(SessionStatus.IDLE)
+                if isinstance(exc, DubStopped):
+                    raise
+                raise DubStopped(str(exc) or "Dub stopped while it was starting.") from exc
+            if keep_frozen_on_error:
                 # Caller is seamlessly handing off to offline Whisper: keep the video FROZEN & MUTED!
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_transport_listener(None)
@@ -902,8 +939,7 @@ class YoutubePreBufferOrchestrator:
                 if not preserve_freeze:
                     self._route_guard.restore_previous_output()
                 return
-
-        self._stop_event.set()
+            self._stop_event.set()  # under the lock start() ends on: never lost, never late
         self._playback_abort_event.set()
         if self._capture_stream is not None:
             try:
@@ -976,6 +1012,8 @@ class YoutubePreBufferOrchestrator:
                         list(audio_sess.protected_terms),
                         (audio_sess, asr_engine, audio_cues, frontier_sec),
                     )
+            except DubStopped:
+                raise
             except Exception as exc:
                 audio_error = exc
 
