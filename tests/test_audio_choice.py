@@ -97,6 +97,10 @@ CHECKS = [
     "play_pause_is_youtubes_own_whatever_is_heard",
     "play_pause_plays_again",
     "status_names_youtubes_track",
+    "our_dub_plays_once_it_is_ready",
+    "a_video_the_app_had_paused_plays_on_when_our_dub_is_left",
+    "a_video_the_viewer_paused_stays_paused_when_our_dub_is_left",
+    "a_pause_of_the_viewers_after_the_apps_stays_when_our_dub_is_left",
 ]
 
 

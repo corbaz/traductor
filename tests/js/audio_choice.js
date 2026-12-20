@@ -476,4 +476,64 @@ const spanishCaptions = () => [caption("es", true)];
     status ? status.textContent : "no status");
 })();
 
+// Leaving our dub: a video the app had paused (to read ahead) plays on; one the viewer paused stays.
+function dubbing(at) {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at });
+  s.run(3000);
+  s.audioButton("ours").click();
+  s.session("preparing", { hold_paused_at: at, busy_message: "Preparando..." });
+  s.run(600);
+  s.session("active", { action: "play" });
+  s.run(200);
+  s.session("active");
+  s.run(1000);
+  return s;
+}
+
+(function leavingOurDubWhileTheAppHasTheVideoPaused() {
+  const s = dubbing(75);
+  check("our_dub_plays_once_it_is_ready", !s.env.video.paused && !s.env.video.muted,
+    `paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+  s.session("active", { action: "pause", busy_message: "Leyendo lo que sigue..." });
+  s.run(200);
+  s.session("active", { busy_message: "Leyendo lo que sigue..." });
+  s.run(600);
+  const pausedByApp = s.env.video.paused;
+  s.audioButton("youtube").click();
+  s.session("idle");
+  s.run(800);
+  check("a_video_the_app_had_paused_plays_on_when_our_dub_is_left",
+    pausedByApp && !s.env.video.paused && !s.env.video.muted,
+    `app paused=${pausedByApp} paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+})();
+
+(function leavingOurDubWhileTheViewerHasTheVideoPaused() {
+  const s = dubbing(75);
+  s.node("data-action", "play_pause").click(); // the viewer's own pause
+  s.run(600);
+  s.audioButton("youtube").click();
+  s.session("idle");
+  s.run(800);
+  check("a_video_the_viewer_paused_stays_paused_when_our_dub_is_left", s.env.video.paused && !s.env.video.muted,
+    `paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+})();
+
+(function leavingOurDubAfterTheViewerPlayedOverTheAppsPause() {
+  const s = dubbing(75);
+  s.session("active", { action: "pause" });
+  s.run(200);
+  s.session("active");
+  s.run(400);
+  const play = s.node("data-action", "play_pause");
+  play.click(); // the viewer plays on over the app's pause...
+  s.run(600);
+  play.click(); // ...and then pauses: this pause is theirs
+  s.run(600);
+  s.audioButton("youtube").click();
+  s.session("idle");
+  s.run(800);
+  check("a_pause_of_the_viewers_after_the_apps_stays_when_our_dub_is_left", s.env.video.paused,
+    `paused=${s.env.video.paused}`);
+})();
+
 process.stdout.write(JSON.stringify(checks));

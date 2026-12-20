@@ -50,6 +50,7 @@
   let serverHolding = false;
   let mutedByHold = false;
   let pausedByHold = false;
+  let pausedByApp = false; // the app paused the video (it is reading ahead), not the viewer
 
   // The viewer's subtitles switch: YouTube's own subtitles, on (the default) or off. Kept between
   // visits, and the same switch as YouTube's CC button.
@@ -227,10 +228,14 @@
       video.muted = false;
       mutedByHold = false;
     }
-    if (pausedByHold) {
+    if (pausedByHold || pausedByApp) {
+      const leavingOurDub = choice.audio !== "ours";
       pausedByHold = false;
-      // Our dub is not coming after all: the video goes on as the viewer had it.
-      if (video && video.paused && choice.audio !== "ours") {
+      if (leavingOurDub) {
+        pausedByApp = false;
+      }
+      // Our dub is not coming, or is left: a video that we paused goes on as the viewer had it.
+      if (video && video.paused && leavingOurDub) {
         const playing = video.play();
         if (playing && typeof playing.catch === "function") {
           playing.catch(() => {});
@@ -1728,8 +1733,12 @@
                 video.currentTime = desired;
               }
             }
+            if (!video.paused || data.action === "play") {
+              pausedByApp = false; // playing, or about to: a pause from here on is the viewer's
+            }
             if (data.action === "pause" && !video.paused) {
               video.pause();
+              pausedByApp = true;
             } else if (data.action === "play" && video.paused) {
               video.play().catch(() => {});
             }
