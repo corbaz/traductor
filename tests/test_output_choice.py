@@ -301,3 +301,52 @@ def test_an_app_with_nothing_running_does_not_leave_the_default_output_on_the_si
     tray._yt_orchestrator.status = SessionStatus.ACTIVE
     tray._sync_selection_from_window()  # never while something runs
     tray._route_guard.leave_silent_sink_if_stranded.assert_not_called()
+
+
+# --- The video's own sound goes where the chosen output is ----------------------------------------
+
+
+def test_an_output_chosen_on_the_pill_is_given_the_systems_sound_too() -> None:
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+
+    tray._on_hud_command_ui("output_select", TV.profile_id)
+
+    tray._route_guard.give_system_sound_to.assert_called_once_with(TV)
+
+
+def test_an_output_chosen_in_the_window_or_the_tray_is_given_the_systems_sound_too() -> None:
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+
+    tray._on_output_chosen_by_hand()  # what the window calls when its list is changed by hand
+
+    assert tray._config.selected_profile_id == TV.profile_id
+    tray._route_guard.give_system_sound_to.assert_called_once_with(TV)
+
+
+def test_outputs_that_only_refresh_do_not_move_the_systems_sound() -> None:
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+
+    tray._sync_selection_from_window()  # at start and when a device is plugged in: nobody chose
+
+    tray._route_guard.give_system_sound_to.assert_not_called()
+
+
+def test_a_system_that_refuses_the_change_does_not_stop_the_choice() -> None:
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+    tray._route_guard.give_system_sound_to.side_effect = OSError("no audio service")
+
+    tray._on_hud_command_ui("output_select", TV.profile_id)
+
+    assert tray._config.selected_profile_id == TV.profile_id  # our voice still moves
+
+
+def test_the_window_tells_the_app_of_an_output_chosen_by_hand() -> None:
+    from traductor.ui import tray_app
+    import inspect
+
+    wiring = inspect.getsource(tray_app)
+    assert "on_selection_changed=self._on_output_chosen_by_hand" in wiring

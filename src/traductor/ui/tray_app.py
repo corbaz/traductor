@@ -259,7 +259,7 @@ class TraductorTrayApp:
         self._window = ControlPanelWindow(
             on_refresh_devices=lambda: self.refresh_devices(force_rescan=True),
             on_install_virtual_cable=self._start_virtual_cable_install,
-            on_selection_changed=self._sync_selection_from_window,
+            on_selection_changed=self._on_output_chosen_by_hand,
             on_quit_app=self.quit_application,
             on_setup_speed_bridge=self._show_speed_bridge_setup,
             on_run_doctor=self._run_doctor_clicked,
@@ -934,6 +934,18 @@ class TraductorTrayApp:
         self._refresh_doctor_panel()
         self._rebuild_tray_headset_submenu()
 
+    def _on_output_chosen_by_hand(self) -> None:
+        """An output picked in the window, in the tray or on the pill: ours, and the system's too."""
+        self._sync_selection_from_window()
+        headset = self._window.selected_headset()
+        if headset is None:
+            return
+        try:
+            # The video's own sound is played by the browser on the system's default output.
+            self._route_guard.give_system_sound_to(headset)
+        except Exception:
+            pass  # our voice has moved already: the system's sound stays where it is
+
     def _free_stranded_default_output(self) -> None:
         """With nothing running, the system's sound is never left on the silent cable."""
         if self._active_status() != SessionStatus.IDLE:
@@ -1216,7 +1228,7 @@ class TraductorTrayApp:
             if chosen is None:
                 return  # unplugged meanwhile: the next device refresh takes it off the pill's list
             self._window.select_headset(chosen.profile_id)
-            self._sync_selection_from_window()  # the same road as a choice made in the window
+            self._on_output_chosen_by_hand()  # the same road as a choice made in the window
             self._on_info_ui(f"Output selected from YouTube: {chosen.output_device_name}")
             return
 

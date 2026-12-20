@@ -226,3 +226,66 @@ def test_a_second_real_device_used_as_the_silent_one_is_left_alone(tmp_path: Pat
 
     assert guard.leave_silent_sink_if_stranded(headset=_TV, sink=speakers) is False
     assert router.switch_calls == []  # it may well be the viewer's own choice
+
+
+# --- The output chosen by hand is the system's too ------------------------------------------------
+
+
+def test_an_output_chosen_by_hand_becomes_the_systems_default_output(tmp_path: Path) -> None:
+    router = _router_on("sys-g432", "Altavoces (G432 Gaming Headset)")
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+
+    assert guard.give_system_sound_to(_TV) is True
+
+    assert router.current_default == "sys-tv"  # the video's own sound is heard where our voice is
+    assert router.switch_calls == ["sys-tv"]
+
+
+def test_an_output_that_is_the_systems_already_is_not_set_again(tmp_path: Path) -> None:
+    router = _router_on("sys-tv", _TV.output_device_name)
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+
+    assert guard.give_system_sound_to(_TV) is True
+    assert router.switch_calls == []
+
+
+def test_an_output_known_only_by_its_name_becomes_the_systems_too(tmp_path: Path) -> None:
+    router = _router_on("sys-g432", "Altavoces (G432 Gaming Headset)")
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+    tv = HeadsetProfile("beyond-tv", "Beyond TV", "sd:21", _TV.output_device_name)
+
+    assert guard.give_system_sound_to(tv) is True
+    assert router.switch_calls == [_TV.output_device_name]
+
+    router.current_name = _TV.output_device_name
+    router.switch_calls.clear()
+    assert guard.give_system_sound_to(tv) is True
+    assert router.switch_calls == []  # already there
+
+
+def test_an_output_chosen_while_the_sound_is_on_the_silent_sink_is_where_it_goes_back_to(tmp_path: Path) -> None:
+    store = JsonConfigStore(config_dir=tmp_path)
+    router = _router_on("sys-g432", "Altavoces (G432 Gaming Headset)")
+    guard = AudioRouteGuard(router=router, config_store=store)
+    g432 = HeadsetProfile("g432", "G432", "sd:1", "Altavoces (G432 Gaming Headset)", None, None, "sys-g432")
+    guard.activate_silent_sink(headset=g432, sink=_CABLE)
+    router.switch_calls.clear()
+
+    assert guard.give_system_sound_to(_TV) is True
+
+    assert router.switch_calls == []  # what the app listens to stays on the silent sink
+    assert router.current_default == "sys-vbcable"
+    note = store.load_recovery_state()
+    assert note is not None and note.active_sink_output_id == "sys-vbcable"
+    guard.restore_previous_output()
+    assert router.current_default == "sys-tv"  # and comes back to the output chosen last
+    assert store.load_recovery_state() is None
+
+
+def test_a_system_whose_default_output_cannot_be_set_is_left_alone(tmp_path: Path) -> None:
+    router = _router_on("sys-g432", "Altavoces (G432 Gaming Headset)")
+    router.supports_auto_routing = lambda: False  # type: ignore[method-assign]
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+
+    assert guard.give_system_sound_to(_TV) is False
+    assert router.switch_calls == []

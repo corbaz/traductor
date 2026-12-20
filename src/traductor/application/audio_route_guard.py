@@ -115,6 +115,39 @@ class AudioRouteGuard:
             return True
         return self._router.set_default_output_device(headset.output_device_name)
 
+    def give_system_sound_to(self, headset: HeadsetProfile) -> bool:
+        """Make the output chosen by hand the system's default too.
+
+        The browser plays a video's own sound on the system's default output, so an output
+        chosen only for our voice left that sound where it was. While the system's sound is on
+        the silent sink (a route of this app), only where it goes back to changes.
+        """
+        if not self._router.supports_auto_routing():
+            return False
+        target = headset.system_output_device_id or headset.output_device_name
+        if not target:
+            return False
+
+        recovery = self._store.load_recovery_state()
+        if recovery is not None:
+            self._store.save_recovery_state(
+                RecoveryState(
+                    previous_default_output_id=target,
+                    previous_default_output_name=headset.output_device_name or target,
+                    active_sink_output_id=recovery.active_sink_output_id,
+                )
+            )
+            return True
+
+        if headset.system_output_device_id:
+            if self._router.get_default_output_device_id() == headset.system_output_device_id:
+                return True
+            if self._router.set_default_output_device(headset.system_output_device_id):
+                return True
+        if self._router.get_default_output_device_name() == headset.output_device_name:
+            return True
+        return self._router.set_default_output_device(headset.output_device_name)
+
     def restore_previous_output(self) -> bool:
         """Restore the user's headset as the OS default playback device."""
         recovery = self._store.load_recovery_state()
