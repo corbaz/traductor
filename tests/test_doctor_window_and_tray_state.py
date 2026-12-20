@@ -50,6 +50,7 @@ def _make_tray(config: AppConfig | None = None):
     _qt_app()
     tray = tray_app.TraductorTrayApp.__new__(tray_app.TraductorTrayApp)
     tray._config = config or AppConfig()
+    tray._profiles = []
     tray._config_store = MagicMock()
     tray._window = MagicMock(spec=ControlPanelWindow)
     tray._speed_bridge = MagicMock()

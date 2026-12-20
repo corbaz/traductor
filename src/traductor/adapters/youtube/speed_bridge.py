@@ -111,6 +111,9 @@ class YoutubeSpeedBridgeServer:
         self._voice_name = "David"
         self._voice_gender = "Male"
         self._voices: list[dict[str, str]] = []
+        # Where our voice can come out, and where it does: the pill offers the choice.
+        self._outputs: list[dict[str, str]] = []
+        self._output_id = ""
         self._busy_message = ""
         self._hold_paused_at: float | None = None
         self._pending_action = "none"
@@ -340,8 +343,14 @@ class YoutubeSpeedBridgeServer:
         busy_message: str | None = None,
         hold_paused_at: float | None | object = _UNSET,
         session_state: str | None = None,
+        outputs: list[dict[str, str]] | None = None,
+        output_id: str | None = None,
     ) -> None:
         with self._lock:
+            if outputs is not None:
+                self._outputs = [dict(o) for o in outputs]
+            if output_id is not None:
+                self._output_id = str(output_id)
             if direction is not None:
                 self._direction = "es_to_en" if direction == "es_to_en" else "en_to_es"
             if voice_id is not None:
@@ -365,7 +374,7 @@ class YoutubeSpeedBridgeServer:
         self,
         listener: Callable[[str, str], None] | None,
     ) -> None:
-        """Register callback invoked on the pill's commands (video_direction, voice_select, restart_video)."""
+        """Register callback invoked on the pill's commands (video_direction, voice_select, output_select, restart_video)."""
         with self._lock:
             self._hud_command_listener = listener
 
@@ -504,6 +513,9 @@ class YoutubeSpeedBridgeServer:
         raw_voice_req = str(data.get("voice_select") or "").strip()
         if raw_voice_req:
             hud_commands.append(("voice_select", raw_voice_req))
+        raw_output_req = str(data.get("output_select") or "").strip()
+        if raw_output_req:
+            hud_commands.append(("output_select", raw_output_req[:120]))
         if event_name == "restart_video":
             hud_commands.append(("restart_video", ""))
         wish_audio = str(data.get("audio_wish") or "").strip().lower()
@@ -564,6 +576,8 @@ class YoutubeSpeedBridgeServer:
                     "voice_name": self._voice_name,
                     "voice_gender": self._voice_gender,
                     "voices": list(self._voices),
+                    "outputs": list(self._outputs),
+                    "output_id": self._output_id,
                     "busy_message": "",
                     "hold_paused_at": None,
                     "action": "none",
@@ -672,6 +686,8 @@ class YoutubeSpeedBridgeServer:
                 "voice_name": self._voice_name,
                 "voice_gender": self._voice_gender,
                 "voices": list(self._voices),
+                "outputs": list(self._outputs),
+                "output_id": self._output_id,
                 "busy_message": self._busy_message,
                 "hold_paused_at": self._hold_paused_at,
                 "action": action,

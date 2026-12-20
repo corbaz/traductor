@@ -39,7 +39,8 @@
   let optimisticBusyText = "";
   let lastTriggeredCaptionKey = "";
   let lastTriggeredCaptionAt = 0;
-  let voiceMenuOpen = false;
+  let voiceMenuOpen = false; // the pill's menu is open, whichever list it shows
+  let menuMode = "voices"; // what the menu lists: our voices, or the outputs our voice can come out of
   let dead = false;
   let timerId = null;
   const disposers = [];
@@ -52,6 +53,7 @@
   let pausedByHold = false;
   let lastBusyText = ""; // what the app last said it was doing
   let shownVersion = ownVersion(); // the app's once it answers: the build that is running
+  let outputAsked = { id: "", until: 0 }; // the output just chosen here, shown until the app has taken it
   let tabMuteAsked = null; // what was last asked of this tab's own mute: true, false, or nothing yet
   let tabMuteFailed = false; // the browser would not mute the tab: the app is told, and uses its own way
   let pausedByApp = false; // the app paused the video (it is reading ahead), not the viewer
@@ -73,6 +75,8 @@
     voice_id: "es_ES-davefx-medium",
     voice_name: "David",
     voice_gender: "Male",
+    outputs: [], // where our voice can come out: [{ id, name }], told by the app
+    output_id: "",
     voices: [
       { id: "es_ES-davefx-medium", name: "David", gender: "Male" },
       { id: "es_ES-sharvard-medium:0", name: "Pedro", gender: "Male" },
@@ -1071,6 +1075,19 @@
       }
       menu.addEventListener("click", (e) => {
         if (dead) return;
+        const output = e.target && e.target.closest ? e.target.closest("[data-output-id]") : null;
+        if (output) {
+          // Only where our voice comes out changes: what is heard on the video stays as it is.
+          const chosen = output.getAttribute("data-output-id");
+          closeVoiceMenu();
+          if (chosen) {
+            outputAsked = { id: chosen, until: Date.now() + 4000 };
+            latestState.output_id = chosen;
+            paintHud();
+            sendSync("output_select", true, { output_select: chosen });
+          }
+          return;
+        }
         const item = e.target && e.target.closest ? e.target.closest("[data-voice-id]") : null;
         if (!item) return;
         const vid = item.getAttribute("data-voice-id");
@@ -1103,15 +1120,22 @@
     }
     const menu = ensureMenuElement(player);
 
+    const listsOutputs = menuMode === "outputs";
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
     const langTag = latestState.direction === "es_to_en" ? "Inglés" : "Español";
     const allVoices = Array.isArray(latestState.voices) ? latestState.voices : [];
     const filtered = allVoices.filter((v) => v && v.gender === gender);
-    const list = filtered.length ? filtered : allVoices;
+    const list = listsOutputs ? latestState.outputs.filter((o) => o && o.id) : filtered.length ? filtered : allVoices;
+    const idAttr = listsOutputs ? "data-output-id" : "data-voice-id";
+    const selectedId = listsOutputs ? latestState.output_id : latestState.voice_id;
 
-    patchProp(ui.menuHeader, "textContent", `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`);
+    patchProp(
+      ui.menuHeader,
+      "textContent",
+      listsOutputs ? "Nuestra voz sale por" : `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`
+    );
 
-    const sig = list.map((v) => `${v.id || ""}\u0001${v.label || v.name || v.id || ""}`).join("\u0002");
+    const sig = `${menuMode}\u0003${list.map((v) => `${v.id || ""}\u0001${v.label || v.name || v.id || ""}`).join("\u0002")}`;
     if (sig !== menuItemsSig) {
       menuItemsSig = sig;
       for (const old of menuItems) {
@@ -1122,8 +1146,10 @@
         const name = String(v.name || v.id || "");
         const btn = makeEl("button", "tr-menu-item");
         btn.setAttribute("type", "button");
-        btn.setAttribute("data-voice-id", String(v.id || ""));
-        btn.setAttribute("data-voice-name", name);
+        btn.setAttribute(idAttr, String(v.id || ""));
+        if (!listsOutputs) {
+          btn.setAttribute("data-voice-name", name);
+        }
         // The label also says where the voice comes from ("Dalia · Mexico", "Claudia · offline").
         const label = makeEl("span", "", String(v.label || name));
         const mark = makeEl("span", "");
@@ -1134,7 +1160,7 @@
       });
     }
     for (const item of menuItems) {
-      const isSel = item.id === latestState.voice_id;
+      const isSel = item.id === selectedId;
       patchProp(item.btn, "className", isSel ? "tr-menu-item selected" : "tr-menu-item");
       patchProp(item.mark, "textContent", isSel ? "✓" : "");
     }
@@ -1226,6 +1252,7 @@
       "Female"
     );
     const voice = makeButton("tr-chip tr-voice", "toggle_voices", "Elegir la voz", "Voz ▾");
+    const output = makeButton("tr-chip", "toggle_outputs", "Elegir por dónde sale nuestra voz", "Salida ▾");
     const cc = makeButton("tr-chip", "toggle_cc", "", "Subtítulos");
     const restart = makeButton("tr-icon-btn", "restart", "Volver a empezar desde 0:00", "↻");
 
@@ -1247,6 +1274,7 @@
     hud.appendChild(langSeg);
     hud.appendChild(segment(male, female));
     hud.appendChild(voice);
+    hud.appendChild(output);
     hud.appendChild(cc);
     hud.appendChild(restart);
     hud.appendChild(makeEl("span", "tr-sep"));
@@ -1265,6 +1293,7 @@
       male,
       female,
       voice,
+      output,
       cc,
       restart,
       status,
@@ -1398,10 +1427,12 @@
       }
       return;
     }
-    if (action === "toggle_voices") {
-      if (voiceMenuOpen) {
+    if (action === "toggle_voices" || action === "toggle_outputs") {
+      const wanted = action === "toggle_outputs" ? "outputs" : "voices";
+      if (voiceMenuOpen && menuMode === wanted) {
         closeVoiceMenu();
       } else {
+        menuMode = wanted;
         voiceMenuOpen = true;
         renderVoiceDropdown();
       }
@@ -1520,6 +1551,13 @@
     patchProp(p.female, "disabled", voiceLocked);
     patchProp(p.voice, "textContent", `${String(latestState.voice_name || "Voz")} ▾`);
     patchProp(p.voice, "disabled", voiceLocked);
+    const outputInUse = latestState.outputs.find((o) => o && o.id === latestState.output_id);
+    patchProp(p.output, "disabled", offline || latestState.outputs.length === 0);
+    patchProp(
+      p.output,
+      "title",
+      outputInUse ? `Nuestra voz sale por: ${outputInUse.name}` : "Elegir por dónde sale nuestra voz"
+    );
     patchProp(p.cc, "className", subs.on ? "tr-chip cc-on" : "tr-chip");
     patchProp(p.cc, "disabled", subs.ready && !subs.has);
     patchProp(
@@ -1692,6 +1730,8 @@
       ? "gender_switch"
       : extra.voice_select
       ? "voice_select"
+      : extra.output_select
+      ? "output_select"
       : eventName === "restart_video"
       ? "restart_video"
       : urlChanged
@@ -1709,6 +1749,7 @@
         event: effectiveEvent,
         gender_switch: "",
         voice_select: "",
+        output_select: "",
         visible: isVisible,
         url: currentUrl,
         title: document.title || "",
@@ -1767,7 +1808,9 @@
           voices:
             Array.isArray(data.voices) && data.voices.length > 0
               ? data.voices
-              : latestState.voices
+              : latestState.voices,
+          outputs: Array.isArray(data.outputs) ? data.outputs : latestState.outputs,
+          output_id: outputAsked.id && Date.now() < outputAsked.until ? outputAsked.id : String(data.output_id || "")
         };
 
         if (data.need_captions && data.need_captions.video_id) {

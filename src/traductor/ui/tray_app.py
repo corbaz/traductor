@@ -292,7 +292,7 @@ class TraductorTrayApp:
         self._auto_pause_action.setCheckable(True)
         self._auto_pause_action.setChecked(self._config.auto_pause_media)
         self._auto_pause_action.triggered.connect(self._on_tray_auto_pause_toggled)
-        self._headset_menu = QMenu("Select Headset", self._tray_menu)
+        self._headset_menu = QMenu("Audio Output", self._tray_menu)
         self._open_action = QAction("Open Doctor...", self._tray_menu)
         self._open_action.triggered.connect(self.show_control_panel)
         self._quit_action = QAction("Quit Traductor", self._tray_menu)
@@ -369,6 +369,8 @@ class TraductorTrayApp:
             gender=active_profile.gender,
             voices=voices_payload,
             session_state=session_state,
+            outputs=[{"id": p.profile_id, "name": p.output_device_name} for p in self._profiles],
+            output_id=self._config.selected_profile_id or "",
         )
 
     def _run_doctor_clicked(self) -> None:
@@ -922,6 +924,9 @@ class TraductorTrayApp:
 
         # Keep YouTube on-video HUD pill synced with current direction, voice & filtered voice catalog
         self._sync_hud_bridge_state()
+        if headset is not None:
+            # A dub that is running goes on through the output just chosen, wherever it was chosen.
+            self._yt_orchestrator.set_output_device(headset.output_device_id)
 
         if self._active_status() == SessionStatus.IDLE:
             self._window.update_status(SessionStatus.IDLE)
@@ -1189,7 +1194,16 @@ class TraductorTrayApp:
         self._sync_hud_bridge_state()
 
     def _on_hud_command_ui(self, kind: str, value: str) -> None:
-        """Handle what the pill on the video tells: video_direction, voice_select, restart_video."""
+        """Handle what the pill on the video tells: video_direction, voice_select, output_select, restart_video."""
+        if kind == "output_select":
+            chosen = next((p for p in self._profiles if p.profile_id == value), None)
+            if chosen is None:
+                return  # unplugged meanwhile: the next device refresh takes it off the pill's list
+            self._window.select_headset(chosen.profile_id)
+            self._sync_selection_from_window()  # the same road as a choice made in the window
+            self._on_info_ui(f"Output selected from YouTube: {chosen.output_device_name}")
+            return
+
         if kind == "video_direction" and value in ("en_to_es", "es_to_en", "es_to_es"):
             if value != self._shown_direction():
                 self._set_video_direction(value)

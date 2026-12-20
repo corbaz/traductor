@@ -160,6 +160,8 @@ class YoutubePreBufferOrchestrator:
         self._status = SessionStatus.IDLE
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        # Where the running dub's voice comes out; None while nothing is dubbed.
+        self._output_device_id: str | None = None
         self._playback_abort_event = threading.Event()
         self._transport_abort_reason = ""
         self._buffer_cond = threading.Condition()
@@ -222,6 +224,12 @@ class YoutubePreBufferOrchestrator:
         if self._speed_bridge is not None:
             self._speed_bridge.set_mute_original(False)
         self._route_guard.restore_previous_output()
+
+    def set_output_device(self, output_device_id: str) -> None:
+        """The running dub goes on through another output, from its next sentence on."""
+        with self._lock:
+            if self._status in (SessionStatus.ACTIVE, SessionStatus.PREPARING) and output_device_id:
+                self._output_device_id = str(output_device_id)
 
     def _pause_video(self) -> bool:
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
@@ -897,6 +905,7 @@ class YoutubePreBufferOrchestrator:
                 name="traductor-yt-lookahead",
                 daemon=True,
             )
+            self._output_device_id = headset.output_device_id
             self._player_thread = threading.Thread(
                 target=self._clock_synced_playback_loop,
                 args=(headset.output_device_id, start_pos, mt),
@@ -993,6 +1002,7 @@ class YoutubePreBufferOrchestrator:
         self._player_thread = None
         self._asr_thread = None
         self._audio_session = None
+        self._output_device_id = None
         self._give_sound_back()
 
         with self._lock:
@@ -1639,7 +1649,7 @@ class YoutubePreBufferOrchestrator:
                         return False
 
                     played_sec = self._play_interruptible(
-                        headset_output_id, rem_pcm, p_sr, _should_abort_resume
+                        self._output_device_id or headset_output_id, rem_pcm, p_sr, _should_abort_resume
                     )
                     post_sec, post_playing, anchor_pos, anchor_wall = self._read_video_sec(
                         anchor_pos, anchor_wall
@@ -1784,7 +1794,7 @@ class YoutubePreBufferOrchestrator:
                     return False
 
                 played_sec = self._play_interruptible(
-                    headset_output_id,
+                    self._output_device_id or headset_output_id,
                     pcm_to_play,
                     chunk.sample_rate,
                     _should_abort_cue,

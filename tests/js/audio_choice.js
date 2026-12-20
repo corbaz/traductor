@@ -663,6 +663,52 @@ function dubbing(at) {
   check("the_pill_shows_its_own_version_without_the_app", shown(off) === "v: 26.1220.1200", shown(off));
 })();
 
+// Where our voice comes out: the outputs the app offers, chosen from the pill.
+(function theOutputIsChosenOnThePill() {
+  const OUTPUTS = [
+    { id: "g432", name: "Altavoces (G432 Gaming Headset)" },
+    { id: "tv", name: "Beyond TV (High Definition Audio Device)" }
+  ];
+  const items = (s, attr) => {
+    const found = [];
+    s.env.walk(s.env.player, (n) => {
+      if (n.getAttribute && n.getAttribute(attr) !== null) found.push(n);
+    });
+    return found;
+  };
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: { outputs: OUTPUTS, output_id: "g432" } });
+  s.run(1000);
+  const chip = s.node("data-action", "toggle_outputs");
+  check("the_pill_has_an_output_chip", chip && !chip.disabled && chip.textContent === "Salida ▾", chip && chip.textContent);
+  check("the_output_chip_says_which_output_is_in_use",
+    chip && chip.title === "Nuestra voz sale por: Altavoces (G432 Gaming Headset)", chip && chip.title);
+  chip.click();
+  const listed = items(s, "data-output-id");
+  check("the_menu_lists_every_output_and_marks_the_one_in_use",
+    listed.map((n) => n.textContent).join("|") === "Altavoces (G432 Gaming Headset)✓|Beyond TV (High Definition Audio Device)",
+    listed.map((n) => n.textContent).join("|"));
+  check("the_output_menu_shows_no_voices", items(s, "data-voice-id").length === 0, items(s, "data-voice-id").length);
+  const wishBefore = s.wish();
+  const before = s.env.sent.length;
+  listed[1].click();
+  const told = s.env.sent.slice(before).map((m) => m.payload).find((p) => p && p.output_select);
+  check("choosing_an_output_tells_the_app", told && told.output_select === "tv" && told.event === "output_select", JSON.stringify(told || {}));
+  check("choosing_an_output_leaves_what_is_heard_as_it_was", told && told.audio_wish === wishBefore && s.wish() === wishBefore,
+    `${wishBefore} -> ${s.wish()}`);
+  s.run(600);
+  check("an_output_is_asked_for_once", s.payload().output_select === "", s.payload().output_select);
+
+  s.node("data-action", "toggle_voices").click();
+  check("the_voice_menu_still_lists_voices_only",
+    items(s, "data-voice-id").length > 0 && items(s, "data-output-id").length === 0,
+    `${items(s, "data-voice-id").length} voices, ${items(s, "data-output-id").length} outputs`);
+
+  const none = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  none.run(1000);
+  const off = none.node("data-action", "toggle_outputs");
+  check("the_output_chip_is_off_while_the_app_offers_no_output", off && off.disabled === true, off && off.disabled);
+})();
+
 // YouTube's subtitles: at the bottom, in the middle, in a calm lilac.
 (function youtubesSubtitlesAreCentredAndLilac() {
   const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });

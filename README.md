@@ -10,7 +10,7 @@ A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**)
 - **Instant Pause, Resume & Timeline Seek (`< 40 ms`)**: Pressing Pause or scrubbing the YouTube timeline cuts dubbed audio immediately, resumes from the exact pause point, and jumps straight to any seeked scene.
 - **On the video's own clock**: the `youtube_speed_bridge/` extension reports the video's position, speed and pauses to the app, so each sentence is spoken when it is said on screen. The video's speed is yours: the extension never changes it.
 - **Simple 2-Tab UI + Built-in System Doctor**:
-  - **Start**: Language direction, Headset, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`v: yy.mmdd.hhmm`).
+  - **Start**: Language direction, Output, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`v: yy.mmdd.hhmm`).
   - **Config & Doctor**: Real-time system readiness check (Headset, Silent Audio Driver, Browser Extension, Offline AI Cache) with 1-click fix buttons.
 - **Automatic `yy.mmdd.hhmm` versioning, Buenos Aires time (UTC-3)**: `.githooks/pre-commit` stamps `src/traductor/_version.py` and `youtube_speed_bridge/manifest.json` on every commit (`scripts/bump_version.py`), and `.githooks/pre-push` tags every push `vYY.MMDD.HHMM`. The stamp is shown as `v: 26.1220.1345` on the pill, in the control panel and in the extension's popup.
 - **One-Click Installers**: Double-click `install-windows.bat` on Windows or `install-macos.command` on macOS (sets up Python 3.12 via `uv`, BlackHole 2ch on Mac, and creates a Desktop launcher).
@@ -32,6 +32,8 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 **Subtitles** — always YouTube's own, in Spanish: the video's Spanish subtitles when it has them, YouTube's automatic translation when it does not. The `Subtítulos` switch only turns them on or off. The app draws no subtitles of its own over a YouTube dub. While they are on, the extension shows them at the bottom of the video, in the middle, in lilac (`#C4B5FD`); this is a style on the page only, so the viewer's own YouTube subtitle settings are left as they are.
 
 **The video's own sound during our dub** — the extension mutes the video's tab (as the tab's own speaker button does), so nothing of the video reaches any sound device, and gives the sound back when our dub ends; a tab you muted yourself stays muted. The system's default output is not touched. Only when the app has to listen to the video's sound (no audio track to read, no captions) is that sound sent to the silent device, as before; another program that replays that device would then be heard.
+
+**Where our voice comes out** — any sound output the machine has enabled (headset, TV, speakers; virtual cables are left out). It is chosen with the pill's `Salida ▾` button, in the window's `Output` list or in the tray menu's `Audio Output`: the three are the same choice, it is saved, and a dub that is running goes on through the new output from its next sentence.
 
 **Two tabs** — the app follows the tab you last acted in (its pill, play, a seek) while it stays in front and our dub runs for it; another tab that merely plays does not take the dub away.
 

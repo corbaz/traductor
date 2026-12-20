@@ -133,7 +133,7 @@ function isDisplayed(hud) {
 
   const hudEnd = env.hud();
   const buttonsEnd = hudEnd ? buttons(env) : [];
-  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 12 &&
+  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 13 &&
     buttonsEnd.length === buttons0.length && buttons0.every((b, k) => b === buttonsEnd[k]),
     `pill same=${hudEnd === hud0}; buttons start=${buttons0.length} end=${buttonsEnd.length}`);
   check("a_every_pill_node_keeps_identity_over_200_replies", sameChildren, "a pill descendant was replaced");
@@ -231,9 +231,13 @@ function isDisplayed(hud) {
   const back = statusNode(env);
   check("f_returns_to_normal_on_next_good_reply",
     isDisplayed(env.hud()) && back && back.textContent === "" &&
-      // Nothing is being dubbed and this page brings no track of YouTube's: those two have nothing to do.
+      // Nothing is being dubbed, this page brings no track of YouTube's and the app has told no
+      // output yet: those three have nothing to do.
       buttons(env).every(
-        (b) => b.disabled === (b.getAttribute("data-action") === "stop" || b.getAttribute("data-audio") === "youtube")
+        (b) =>
+          b.disabled ===
+          (b.getAttribute("data-audio") === "youtube" ||
+            ["stop", "toggle_outputs"].includes(b.getAttribute("data-action")))
       ),
     back ? `status="${back.textContent}"` : "no status slot");
 })();

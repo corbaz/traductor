@@ -115,7 +115,7 @@ class ControlPanelWindow(QWidget):
 
         hs_row = QHBoxLayout()
         hs_row.setSpacing(8)
-        hs_lbl = QLabel("Headset:")
+        hs_lbl = QLabel("Output:")
         hs_lbl.setObjectName("FieldLabel")
         hs_lbl.setFixedWidth(64)
         self.headset_combo = QComboBox()
@@ -390,6 +390,20 @@ class ControlPanelWindow(QWidget):
             self._refresh_detail_labels()
         finally:
             self._updating_combos = False
+
+    def select_headset(self, profile_id: str) -> bool:
+        """Show this output as the chosen one, without announcing a change: the caller carries on."""
+        for idx in range(self.headset_combo.count()):
+            profile = self.headset_combo.itemData(idx)
+            if isinstance(profile, HeadsetProfile) and profile.profile_id == profile_id:
+                self._updating_combos = True
+                try:
+                    self.headset_combo.setCurrentIndex(idx)
+                    self._refresh_detail_labels()
+                finally:
+                    self._updating_combos = False
+                return True
+        return False
 
     def selected_headset(self) -> HeadsetProfile | None:
         data = self.headset_combo.currentData()
