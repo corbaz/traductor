@@ -810,4 +810,33 @@ function dubbing(at) {
   check("a_tab_muted_at_last_is_not_asked_again", asked(s) === once, asked(s) + " after " + once);
 })();
 
+// The pill always says what is heard, also once our voice has been stopped.
+(function thePillSaysWhatIsHeardOnceOurVoiceIsStopped() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  const said = () => s.node("data-role", "status").textContent;
+  s.run(1000);
+  s.audioButton("ours").click();
+  s.session("active", { mute_original: true });
+  s.run(1000);
+  s.node("data-action", "stop").click();
+  s.session("idle");
+  s.run(1000);
+  check("the_pill_says_original_once_our_voice_is_stopped", said() === "Original", said());
+  s.audioButton("youtube").click();
+  s.run(1500);
+  check("the_pill_says_youtube_when_its_track_is_heard_again", said() === "YouTube \u00b7 Espa\u00f1ol", said());
+})();
+
+// The build version: green, and a size larger than it was.
+(function theVersionIsGreenAndLarger() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  const style = s.env.doc.getElementById("traductor-yt-hud-style");
+  const css = style ? String(style.textContent).replace(/\s+/g, " ") : "";
+  const at = css.indexOf(".tr-version {");
+  const rule = at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  check("the_version_is_green", rule.includes("color: #34D399;"), rule || "(no rule)");
+  check("the_version_is_larger", rule.includes("font-size: 13px;") && rule.includes("font-weight: 700;"), rule || "(no rule)");
+})();
+
 process.stdout.write(JSON.stringify(checks));

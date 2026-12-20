@@ -142,6 +142,10 @@ CHECKS = [
     "a_refused_tab_mute_is_asked_again_now_and_then",
     "a_tab_muted_at_last_is_told_to_the_app",
     "a_tab_muted_at_last_is_not_asked_again",
+    "the_pill_says_original_once_our_voice_is_stopped",
+    "the_pill_says_youtube_when_its_track_is_heard_again",
+    "the_version_is_green",
+    "the_version_is_larger",
 ]
 
 

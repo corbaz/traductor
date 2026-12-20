@@ -150,3 +150,79 @@ def test_windows_audio_router_reads_live_default_output_when_on_win32() -> None:
     assert dev_id is not None and dev_id.startswith("{0.0.0.")
     assert dev_name is not None and len(dev_name) > 0
 
+
+# --- Windows' default output left on the silent cable with nobody listening to it ------------
+
+_TV = HeadsetProfile(
+    profile_id="tv",
+    display_name="Beyond TV",
+    output_device_id="sd:17",
+    output_device_name="Beyond TV (High Definition Audio Device)",
+    system_output_device_id="sys-tv",
+)
+_CABLE = CaptureSink(
+    sink_output_id="sd:5",
+    sink_output_name="CABLE Input (VB-Audio Virtual Cable)",
+    capture_input_id="sd:6",
+    capture_input_name="CABLE Output (VB-Audio Virtual Cable)",
+    mode="virtual_cable",
+    system_sink_output_id="sys-vbcable",
+)
+
+
+def _router_on(default_id: str, name: str) -> FakeOsAudioRouter:
+    router = FakeOsAudioRouter(initial_default=default_id)
+    router.current_name = name
+    return router
+
+
+def test_a_default_output_left_on_the_silent_cable_goes_to_the_chosen_output(tmp_path: Path) -> None:
+    router = _router_on("sys-vbcable", _CABLE.sink_output_name)
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+
+    assert guard.leave_silent_sink_if_stranded(headset=_TV, sink=_CABLE) is True
+
+    assert router.current_default == "sys-tv"  # the video is heard again, where our voice is
+    assert router.switch_calls == ["sys-tv"]
+
+
+def test_a_cable_known_only_by_its_name_is_left_too(tmp_path: Path) -> None:
+    router = _router_on("{0.0.0.00000000}.{c662}", _CABLE.sink_output_name)
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+    cable = CaptureSink("sd:5", _CABLE.sink_output_name, "sd:6", _CABLE.capture_input_name, "virtual_cable")
+
+    assert guard.leave_silent_sink_if_stranded(headset=_TV, sink=cable) is True
+    assert router.current_default == "sys-tv"
+
+
+def test_the_silent_cable_is_kept_while_the_app_listens_to_it(tmp_path: Path) -> None:
+    router = _router_on("sys-g432", "Altavoces (G432 Gaming Headset)")
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+    guard.activate_silent_sink(headset=_TV, sink=_CABLE)
+    router.current_name = _CABLE.sink_output_name
+    router.switch_calls.clear()
+
+    assert guard.leave_silent_sink_if_stranded(headset=_TV, sink=_CABLE) is False
+    assert router.switch_calls == []
+
+    # Nor when another run of the app left its own note to give the output back.
+    later = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+    assert later.leave_silent_sink_if_stranded(headset=_TV, sink=_CABLE) is False
+    assert router.switch_calls == []
+
+
+def test_a_default_output_that_is_a_real_device_is_left_alone(tmp_path: Path) -> None:
+    router = _router_on("sys-g432", "Altavoces (G432 Gaming Headset)")
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+
+    assert guard.leave_silent_sink_if_stranded(headset=_TV, sink=_CABLE) is False
+    assert router.switch_calls == []
+
+
+def test_a_second_real_device_used_as_the_silent_one_is_left_alone(tmp_path: Path) -> None:
+    speakers = CaptureSink("sd:8", "Speakers (Realtek)", "sd:9", "Stereo Mix (Realtek)", "wasapi_loopback", "sys-realtek")
+    router = _router_on("sys-realtek", "Speakers (Realtek)")
+    guard = AudioRouteGuard(router=router, config_store=JsonConfigStore(config_dir=tmp_path))
+
+    assert guard.leave_silent_sink_if_stranded(headset=_TV, sink=speakers) is False
+    assert router.switch_calls == []  # it may well be the viewer's own choice

@@ -930,8 +930,22 @@ class TraductorTrayApp:
 
         if self._active_status() == SessionStatus.IDLE:
             self._window.update_status(SessionStatus.IDLE)
+        self._free_stranded_default_output()
         self._refresh_doctor_panel()
         self._rebuild_tray_headset_submenu()
+
+    def _free_stranded_default_output(self) -> None:
+        """With nothing running, the system's sound is never left on the silent cable."""
+        if self._active_status() != SessionStatus.IDLE:
+            return
+        headset = self._window.selected_headset()
+        sink = self._selected_sink
+        if headset is None or sink is None:
+            return
+        try:
+            self._route_guard.leave_silent_sink_if_stranded(headset=headset, sink=sink)
+        except Exception:
+            pass  # the sound stays where it is: nothing here may stop the app
 
     def _on_tray_auto_pause_toggled(self, checked: bool) -> None:
         self._change_config(auto_pause_media=bool(checked))
@@ -1073,6 +1087,8 @@ class TraductorTrayApp:
         else:
             self._subtitle_overlay.hide()
             self._speed_bridge.set_hud_state(busy_message="", hold_paused_at=None)
+        if status == SessionStatus.IDLE:
+            self._free_stranded_default_output()
         note = self._youtube_track_note() if status == SessionStatus.IDLE else None
         if note:
             self._window.update_status(status, note)

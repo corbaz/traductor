@@ -279,3 +279,25 @@ def test_an_output_chosen_while_nothing_plays_is_not_kept_for_the_next_dub(tmp_p
     )
     orch.set_output_device("sd:21")  # no dub: the next start is told its own output
     assert orch._output_device_id is None
+
+
+def test_an_app_with_nothing_running_does_not_leave_the_default_output_on_the_silent_cable(monkeypatch) -> None:
+    from tests.test_doctor_window_and_tray_state import SINK
+    from traductor.domain.models import SessionStatus
+    from traductor.ui import tray_app
+
+    monkeypatch.setattr(tray_app, "pick_capture_sink", lambda sinks, config: SINK)
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+
+    tray._sync_selection_from_window()  # at start, and whenever an output is chosen
+    tray._route_guard.leave_silent_sink_if_stranded.assert_called_once_with(headset=TV, sink=SINK)
+
+    tray._route_guard.reset_mock()
+    tray._on_status_changed_ui(SessionStatus.IDLE)  # and when a dub or a listening ends
+    tray._route_guard.leave_silent_sink_if_stranded.assert_called_once_with(headset=TV, sink=SINK)
+
+    tray._route_guard.reset_mock()
+    tray._yt_orchestrator.status = SessionStatus.ACTIVE
+    tray._sync_selection_from_window()  # never while something runs
+    tray._route_guard.leave_silent_sink_if_stranded.assert_not_called()

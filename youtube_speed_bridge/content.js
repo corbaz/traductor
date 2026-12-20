@@ -953,10 +953,11 @@
       }
       #${HUD_ID} .tr-version {
         flex-shrink: 0;
-        font-size: 10px;
+        font-size: 13px;
+        font-weight: 700;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
-        color: #64748B;
+        color: #34D399;
       }
       #${HUD_ID} .tr-status.tr-busy .tr-status-text { color: #FDE68A; }
       #${HUD_ID} .tr-status.tr-offline .tr-status-text { color: #FCA5A5; }
@@ -1588,6 +1589,8 @@
         ? `YouTube · ${LANG_NAMES[choice.target] || ""}`
         : ours && dubbing
         ? "Nuestra voz"
+        : heard === "original"
+        ? "Original"
         : "";
     const statusText = offline ? "App apagada" : activeBusy || heardText;
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
