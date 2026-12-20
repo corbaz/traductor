@@ -1,6 +1,7 @@
 // Content script on youtube.com: the pill over the video.
 // - Controls: [▶ / ⏸] [■] | Audio: [Original YouTube | YouTube | Nuestra voz] | [Español | English] (only on
-//   a video in Spanish) | [Voz masculina | Voz femenina] | [voice ▾] | [Subtítulos] | [↻] | [status]
+//   a video in Spanish) | [Voz masculina | Voz femenina] | [voice ▾] | [Salida ▾] | Vol [bar] |
+//   [Subtítulos] | [↻] | [status]
 // - What is heard is chosen here, per video: YouTube's own track in the viewer's language when the
 //   video brings one, our voices otherwise. The app is told the choice and follows it.
 // - Subtitles are YouTube's own, shown in the viewer's language; the pill only turns them on and off.
@@ -54,6 +55,8 @@
   let lastBusyText = ""; // what the app last said it was doing
   let shownVersion = ownVersion(); // the app's once it answers: the build that is running
   let outputAsked = { id: "", until: 0 }; // the output just chosen here, shown until the app has taken it
+  let volumeAsked = { value: 0, until: 0 }; // the volume just set on the pill's bar (0 to 100), until the player has it
+  const VOLUME_ASKED_MS = 1500;
   let tabMuteAsked = null; // what was last asked of this tab's own mute: true, false, or nothing yet
   let tabMuteFailed = false; // the browser would not mute the tab: the app is told, and uses its own way
   let tabMuteRetryAt = 0; // a request the browser refused is made again, but not on every tick
@@ -274,7 +277,11 @@
   // How loud the player's own volume bar is set, 0 (muted) to 1: our voice is played that loud,
   // since the tab is muted while it replaces the video's sound. The bar itself is read (what the
   // <video> plays at is lower on videos YouTube evens out), the <video> only when there is no bar.
+  // A volume just set on the pill's bar is the one, for the moment the player takes to show it.
   function playerVolume(video) {
+    if (Date.now() < volumeAsked.until) {
+      return volumeAsked.value / 100;
+    }
     if (!video || video.muted) {
       return video ? 0 : 1;
     }
@@ -970,6 +977,15 @@
         font-size: 11px;
         color: #94A3B8;
       }
+      #${HUD_ID} .tr-volume {
+        flex-shrink: 0;
+        width: 64px;
+        height: 14px;
+        margin: 0;
+        padding: 0;
+        cursor: pointer;
+        accent-color: #34D399;
+      }
       #${HUD_ID} .tr-version {
         flex-shrink: 0;
         font-size: 13px;
@@ -1109,7 +1125,7 @@
         if (dead) return;
         const output = e.target && e.target.closest ? e.target.closest("[data-output-id]") : null;
         if (output) {
-          // Only where our voice comes out changes: what is heard on the video stays as it is.
+          // Only where the sound comes out changes: what is heard on the video stays as it is.
           const chosen = output.getAttribute("data-output-id");
           closeVoiceMenu();
           if (chosen) {
@@ -1164,7 +1180,7 @@
     patchProp(
       ui.menuHeader,
       "textContent",
-      listsOutputs ? "Nuestra voz sale por" : `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`
+      listsOutputs ? "El sonido sale por" : `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`
     );
 
     const sig = `${menuMode}\u0003${list.map((v) => `${v.id || ""}\u0001${v.label || v.name || v.id || ""}`).join("\u0002")}`;
@@ -1284,7 +1300,26 @@
       "Female"
     );
     const voice = makeButton("tr-chip tr-voice", "toggle_voices", "Elegir la voz", "Voz ▾");
-    const output = makeButton("tr-chip", "toggle_outputs", "Elegir por dónde sale nuestra voz", "Salida ▾");
+    const output = makeButton("tr-chip", "toggle_outputs", "Elegir por dónde sale el sonido", "Salida ▾");
+    // The video's volume: the player's own, set and shown here too. Our voice is as loud as it says.
+    const volumeLabel = makeEl("span", "tr-label", "Vol");
+    const volume = makeEl("input", "tr-volume");
+    volume.setAttribute("type", "range");
+    volume.setAttribute("min", "0");
+    volume.setAttribute("max", "100");
+    volume.setAttribute("step", "1");
+    volume.setAttribute("data-role", "volume");
+    volume.setAttribute("aria-label", "Volumen");
+    volume.addEventListener("input", onVolumeInput);
+    volume.addEventListener("change", () => {
+      // Let go of the bar: the keyboard is the player's again (space, arrows).
+      if (typeof volume.blur === "function") {
+        volume.blur();
+      }
+    });
+    for (const evt of ["keydown", "keyup", "keypress"]) {
+      volume.addEventListener(evt, (e) => e.stopPropagation()); // while it is held, keys are the bar's
+    }
     const cc = makeButton("tr-chip", "toggle_cc", "", "Subtítulos");
     const restart = makeButton("tr-icon-btn", "restart", "Volver a empezar desde 0:00", "↻");
 
@@ -1307,6 +1342,8 @@
     hud.appendChild(segment(male, female));
     hud.appendChild(voice);
     hud.appendChild(output);
+    hud.appendChild(volumeLabel);
+    hud.appendChild(volume);
     hud.appendChild(cc);
     hud.appendChild(restart);
     hud.appendChild(makeEl("span", "tr-sep"));
@@ -1326,6 +1363,7 @@
       female,
       voice,
       output,
+      volume,
       cc,
       restart,
       status,
@@ -1471,6 +1509,22 @@
     }
   }
 
+  // The pill's volume bar was moved: the player's own volume is set (by the page-world script,
+  // the only one that can), and our voice follows from the next tick on.
+  function onVolumeInput(e) {
+    if (dead) {
+      return;
+    }
+    const wanted = Math.round(Number(e && e.target ? e.target.value : NaN));
+    if (!Number.isFinite(wanted)) {
+      return;
+    }
+    const percent = Math.min(100, Math.max(0, wanted));
+    volumeAsked = { value: percent, until: Date.now() + VOLUME_ASKED_MS };
+    window.postMessage({ type: "TRADUCTOR_VOLUME_SET", volume: percent }, "*");
+    paintHud();
+  }
+
   // Store what the pill should show and paint it. Callers pass server/optimistic state only.
   function renderHud(visible, controlling, busyMessage) {
     hudModel.visible = visible;
@@ -1588,8 +1642,14 @@
     patchProp(
       p.output,
       "title",
-      outputInUse ? `Nuestra voz sale por: ${outputInUse.name}` : "Elegir por dónde sale nuestra voz"
+      outputInUse ? `El sonido sale por: ${outputInUse.name}` : "Elegir por dónde sale el sonido"
     );
+    // Written only when it differs from what the bar itself shows: a bar being dragged is not fought.
+    const shownVolume = String(Math.round(playerVolume(video) * 100));
+    if (p.volume.value !== shownVolume) {
+      p.volume.value = shownVolume;
+    }
+    patchProp(p.volume, "title", `Volumen: ${shownVolume} %`);
     patchProp(p.cc, "className", subs.on ? "tr-chip cc-on" : "tr-chip");
     patchProp(p.cc, "disabled", subs.ready && !subs.has);
     patchProp(

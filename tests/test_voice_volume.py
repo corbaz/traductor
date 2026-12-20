@@ -162,3 +162,20 @@ def test_a_player_that_cannot_be_turned_down_still_says_the_dub(bridge, tmp_path
         orch.stop()
         stop.set()
         tab.join(timeout=1.0)
+
+
+# --- The pill's own volume bar ---------------------------------------------------------------------
+
+
+def test_the_script_that_sets_the_players_volume_runs_in_the_pages_own_world() -> None:
+    """Only the page's world can ask the player for a volume: new tabs and tabs already open get it."""
+    import json
+    from pathlib import Path
+
+    ext = Path(__file__).resolve().parents[1] / "youtube_speed_bridge"
+    manifest = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
+    main_world = [e for e in manifest["content_scripts"] if e.get("world") == "MAIN"]
+    assert any("player_volume.js" in e["js"] for e in main_world)
+    assert (ext / "player_volume.js").is_file()
+    background = (ext / "background.js").read_text(encoding="utf-8")
+    assert '"player_volume.js"' in background  # injected into the tabs that were open on an update

@@ -16,7 +16,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "tests" / "js" / "audio_choice.js"
-SCRIPTS = [ROOT / "youtube_speed_bridge" / name for name in ("content.js", "audio_tracks.js", "captions_control.js")]
+SCRIPTS = [ROOT / "youtube_speed_bridge" / name for name in ("content.js", "audio_tracks.js", "captions_control.js", "player_volume.js")]
 
 CHECKS = [
     "english_video_with_a_spanish_track_plays_youtubes_track_by_itself",
@@ -151,6 +151,17 @@ CHECKS = [
     "the_tab_tells_a_volume_just_changed",
     "a_muted_player_is_told_as_no_volume",
     "without_the_bar_the_videos_own_volume_is_told",
+    "the_pill_has_a_volume_bar",
+    "the_pills_volume_bar_shows_the_players_volume",
+    "moving_the_pills_volume_bar_sets_the_players_volume",
+    "our_voice_follows_the_pills_volume_bar_at_once",
+    "the_pills_volume_bar_stays_where_it_was_put",
+    "the_volume_asked_for_stays_once_the_player_has_it",
+    "the_pills_volume_bar_follows_the_players",
+    "a_muted_player_shows_no_volume_on_the_pill",
+    "moving_the_bar_of_a_muted_player_gives_its_sound_back",
+    "keys_pressed_on_the_volume_bar_do_not_reach_the_player",
+    "a_volume_the_player_did_not_take_is_not_kept_on_show",
 ]
 
 

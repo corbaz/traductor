@@ -65,7 +65,10 @@ function givePlayer(env, spec) {
     shown: spec.shown || null,
     deafToAudio: Boolean(spec.deafToAudio),
     deafToCaptions: Boolean(spec.deafToCaptions),
-    moduleLoaded: spec.moduleLoaded !== false
+    moduleLoaded: spec.moduleLoaded !== false,
+    volume: spec.volume === undefined ? 100 : spec.volume, // the player's own, 0 to 100
+    muted: Boolean(spec.muted),
+    volumeCalls: [] // volumes asked for, in order
   };
   const idOf = (t) => t.getLanguageInfo().id;
   // Without a say, the track playing is the one YouTube picks for the viewer.
@@ -90,6 +93,15 @@ function givePlayer(env, spec) {
       state.selected.push(idOf(track));
       if (!state.deafToAudio) state.current = track;
       return true;
+    },
+    setVolume(percent) {
+      state.volumeCalls.push(percent);
+      state.volume = percent;
+    },
+    getVolume: () => state.volume,
+    isMuted: () => state.muted,
+    unMute() {
+      state.muted = false;
     },
     getPlayerResponse: () => ({
       videoDetails: { isLive: state.live || undefined, isLiveContent: state.live },

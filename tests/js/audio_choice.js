@@ -12,6 +12,7 @@ const { ENGLISH, SPANISH, AUDIO, caption, givePlayer } = require(path.join(__dir
 const contentSource = fs.readFileSync(process.argv[2], "utf-8");
 const tracksSource = fs.readFileSync(process.argv[3], "utf-8");
 const captionsSource = fs.readFileSync(process.argv[4], "utf-8");
+const volumeSource = fs.readFileSync(process.argv[5], "utf-8");
 
 const checks = [];
 function check(name, ok, detail) {
@@ -51,6 +52,7 @@ function open(spec, options) {
   env.video.paused = Boolean(opts.paused);
   env.run(tracksSource, "audio_tracks.js");
   env.run(captionsSource, "captions_control.js");
+  env.run(volumeSource, "player_volume.js");
   env.load();
   const s = {
     env,
@@ -681,7 +683,7 @@ function dubbing(at) {
   const chip = s.node("data-action", "toggle_outputs");
   check("the_pill_has_an_output_chip", chip && !chip.disabled && chip.textContent === "Salida ▾", chip && chip.textContent);
   check("the_output_chip_says_which_output_is_in_use",
-    chip && chip.title === "Nuestra voz sale por: Altavoces (G432 Gaming Headset)", chip && chip.title);
+    chip && chip.title === "El sonido sale por: Altavoces (G432 Gaming Headset)", chip && chip.title);
   chip.click();
   const listed = items(s, "data-output-id");
   check("the_menu_lists_every_output_and_marks_the_one_in_use",
@@ -868,6 +870,78 @@ function dubbing(at) {
   bare.env.video.volume = 0.8;
   bare.run(600);
   check("without_the_bar_the_videos_own_volume_is_told", bare.payload().volume === 0.8, JSON.stringify(bare.payload().volume));
+})();
+
+// The pill has a volume bar of its own: it sets the player's volume and shows it.
+(function thePillHasAVolumeBar() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const bar = s.env.doc.createElement("div");
+  bar.className = "ytp-volume-panel";
+  bar.setAttribute("aria-valuenow", "60");
+  s.env.doc.body.appendChild(bar);
+  s.run(600);
+  const slider = s.node("data-role", "volume");
+  const shape = slider
+    ? [slider.tag, slider.getAttribute("type"), slider.getAttribute("min"), slider.getAttribute("max")].join(" ")
+    : "no bar";
+  check("the_pill_has_a_volume_bar", shape === "input range 0 100", shape);
+  if (!slider) return;
+  check("the_pills_volume_bar_shows_the_players_volume", slider.value === "60" && slider.title === "Volumen: 60 %",
+    `${slider.value} / ${slider.title}`);
+
+  // The viewer drags it.
+  slider.value = "25";
+  slider.fire("input");
+  check("moving_the_pills_volume_bar_sets_the_players_volume", last(s.player.volumeCalls) === 25,
+    JSON.stringify(s.player.volumeCalls));
+  s.run(200); // the player's own bar still says 60
+  check("our_voice_follows_the_pills_volume_bar_at_once", s.payload().volume === 0.25, JSON.stringify(s.payload().volume));
+  check("the_pills_volume_bar_stays_where_it_was_put", slider.value === "25" && slider.title === "Volumen: 25 %",
+    `${slider.value} / ${slider.title}`);
+  bar.setAttribute("aria-valuenow", "25"); // the player has taken it
+  s.run(3000);
+  check("the_volume_asked_for_stays_once_the_player_has_it", slider.value === "25" && s.payload().volume === 0.25,
+    `${slider.value} / ${s.payload().volume}`);
+
+  // The viewer moves the player's own bar: the pill's follows.
+  bar.setAttribute("aria-valuenow", "80");
+  s.run(600);
+  check("the_pills_volume_bar_follows_the_players", slider.value === "80" && slider.title === "Volumen: 80 %",
+    `${slider.value} / ${slider.title}`);
+
+  // A muted player shows no volume; moving the pill's bar gives its sound back.
+  s.env.video.muted = true;
+  s.player.muted = true;
+  s.run(600);
+  check("a_muted_player_shows_no_volume_on_the_pill", slider.value === "0", slider.value);
+  slider.value = "40";
+  slider.fire("input");
+  check("moving_the_bar_of_a_muted_player_gives_its_sound_back", s.player.muted === false && last(s.player.volumeCalls) === 40,
+    `${s.player.muted} / ${JSON.stringify(s.player.volumeCalls)}`);
+
+  // Keys pressed on the bar are the bar's: the player's shortcuts (arrows seek) do not get them.
+  const key = slider.fire("keydown", { key: "ArrowLeft" });
+  check("keys_pressed_on_the_volume_bar_do_not_reach_the_player", key._stop === true, String(key._stop));
+})();
+
+// A player that does not take the volume asked for: the pill's bar says what the player plays at.
+(function aVolumeThePlayerDoesNotTakeIsNotShown() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const bar = s.env.doc.createElement("div");
+  bar.className = "ytp-volume-panel";
+  bar.setAttribute("aria-valuenow", "60");
+  s.env.doc.body.appendChild(bar);
+  s.run(600);
+  const slider = s.node("data-role", "volume");
+  if (!slider) {
+    check("a_volume_the_player_did_not_take_is_not_kept_on_show", false, "no bar");
+    return;
+  }
+  slider.value = "10";
+  slider.fire("input");
+  s.run(3000); // the player's bar never moved
+  check("a_volume_the_player_did_not_take_is_not_kept_on_show", slider.value === "60" && s.payload().volume === 0.6,
+    `${slider.value} / ${s.payload().volume}`);
 })();
 
 process.stdout.write(JSON.stringify(checks));
