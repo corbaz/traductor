@@ -728,4 +728,42 @@ function dubbing(at) {
   check("youtubes_subtitles_are_lilac", text.includes("color: #C4B5FD !important"), text || "(no rule)");
 })();
 
+// The audio track is never changed in the middle of a seek. Probed on the real player: its
+// <video> is emptied in the middle of the seek, which then never ends for the player (its clock
+// stays put while the video plays on, and it stops loading some twenty seconds later) or is lost.
+(function theTrackWaitsForASeekInFlight() {
+  const fireOnVideo = (s, evt) => {
+    for (const fn of [...(s.env.video._listeners[evt] || [])]) fn({ type: evt, target: s.env.video });
+  };
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  const before = s.player.selected.length;
+  s.env.video.seeking = true;
+  s.audioButton("original").click();
+  s.run(600);
+  check("a_track_is_not_changed_while_a_seek_is_in_flight",
+    s.player.selected.length === before && s.player.currentId() === SPANISH, JSON.stringify(s.player.selected));
+  s.env.video.seeking = false;
+  fireOnVideo(s, "seeked");
+  check("the_track_changes_as_soon_as_the_seek_has_ended",
+    s.player.selected.length === before + 1 && last(s.player.selected) === ENGLISH && s.player.currentId() === ENGLISH,
+    JSON.stringify(s.player.selected));
+  fireOnVideo(s, "seeked");
+  s.run(1200);
+  check("a_track_that_waited_for_a_seek_is_changed_once", s.player.selected.length === before + 1,
+    JSON.stringify(s.player.selected));
+
+  // A seek that never ends does not keep the track from changing for ever.
+  const stuck = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  stuck.run(1000);
+  stuck.env.video.seeking = true;
+  stuck.audioButton("original").click();
+  stuck.run(800);
+  const early = stuck.player.selected.length;
+  stuck.run(3000);
+  check("a_seek_that_never_ends_is_not_waited_for_ever",
+    early === 0 && last(stuck.player.selected) === ENGLISH && stuck.player.currentId() === ENGLISH,
+    `early=${early} selected=${JSON.stringify(stuck.player.selected)}`);
+})();
+
 process.stdout.write(JSON.stringify(checks));

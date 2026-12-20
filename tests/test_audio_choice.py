@@ -131,6 +131,10 @@ CHECKS = [
     "the_output_chip_is_off_while_the_app_offers_no_output",
     "youtubes_subtitles_sit_at_the_bottom_in_the_middle",
     "youtubes_subtitles_are_lilac",
+    "a_track_is_not_changed_while_a_seek_is_in_flight",
+    "the_track_changes_as_soon_as_the_seek_has_ended",
+    "a_track_that_waited_for_a_seek_is_changed_once",
+    "a_seek_that_never_ends_is_not_waited_for_ever",
 ]
 
 

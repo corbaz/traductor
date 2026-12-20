@@ -198,6 +198,41 @@
     );
   }
 
+  // A track asked for while the video is in the middle of a seek waits for the seek to end.
+  // Probed on the real player: changing the track empties the <video>, and a seek cut short that
+  // way never ends for the player (its clock stays where it was while the video plays on, and it
+  // stops loading the video some twenty seconds later) or is lost altogether.
+  const SEEK_WAIT_MS = 1500;
+  let waitingTrackId = "";
+  let waitingSince = 0;
+  let seekedHooked = null; // the <video> whose "seeked" we are waiting for
+
+  function videoOf(player) {
+    try {
+      return (
+        (typeof player.querySelector === "function" && player.querySelector("video")) ||
+        document.querySelector("video")
+      );
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function onSeeked() {
+    if (seekedHooked) {
+      seekedHooked.removeEventListener("seeked", onSeeked);
+      seekedHooked = null;
+    }
+    selectWaiting();
+  }
+
+  function selectWaiting() {
+    if (waitingTrackId) {
+      select(waitingTrackId);
+      report();
+    }
+  }
+
   function select(trackId) {
     const state = readPlayer();
     if (!state.player || state.ad || typeof state.player.setAudioTrack !== "function") {
@@ -205,8 +240,28 @@
     }
     const index = state.tracks.findIndex((t) => t.id === trackId);
     if (index < 0 || state.currentId === trackId) {
+      waitingTrackId = "";
       return;
     }
+    const video = videoOf(state.player);
+    if (video && video.seeking) {
+      const now = Date.now();
+      if (waitingTrackId !== trackId) {
+        waitingTrackId = trackId;
+        waitingSince = now;
+      }
+      if (now - waitingSince < SEEK_WAIT_MS) {
+        if (seekedHooked !== video && typeof video.addEventListener === "function") {
+          if (seekedHooked) {
+            seekedHooked.removeEventListener("seeked", onSeeked);
+          }
+          seekedHooked = video;
+          video.addEventListener("seeked", onSeeked);
+        }
+        return; // tried again when the seek ends, or at the pill's next question
+      }
+    }
+    waitingTrackId = "";
     try {
       // The player wants the very object it listed, not a copy of it.
       state.player.setAudioTrack(state.rawTracks[index]);
@@ -218,6 +273,7 @@
       return;
     }
     if (event.data.type === "TRADUCTOR_AUDIO_TRACKS_QUERY") {
+      selectWaiting(); // a seek that never ends is not waited for ever
       report();
     } else if (event.data.type === "TRADUCTOR_AUDIO_TRACK_SELECT") {
       select(String(event.data.trackId || ""));
