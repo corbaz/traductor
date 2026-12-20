@@ -609,4 +609,18 @@ function dubbing(at) {
   check("the_kept_message_is_gone_once_our_dub_is_left", s.env.hud().getAttribute("data-state") === "idle", shown());
 })();
 
+// The build version, always in sight on the pill.
+(function thePillShowsTheVersion() {
+  const shown = (s) => {
+    const node = s.node("data-role", "version");
+    return node ? node.textContent : "(none)";
+  };
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: { app_version: "26.1220.1345" } });
+  s.run(1000);
+  check("the_pill_shows_the_version_of_the_app", shown(s) === "v: 26.1220.1345", shown(s));
+  const off = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { offline: true });
+  off.run(4000);
+  check("the_pill_shows_its_own_version_without_the_app", shown(off) === "v: 26.1220.1200", shown(off));
+})();
+
 process.stdout.write(JSON.stringify(checks));

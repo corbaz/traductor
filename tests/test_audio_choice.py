@@ -111,6 +111,8 @@ CHECKS = [
     "the_pill_keeps_its_message_until_the_app_says_the_dub_is_on",
     "the_pill_shows_our_voice_once_the_dub_is_on",
     "the_kept_message_is_gone_once_our_dub_is_left",
+    "the_pill_shows_the_version_of_the_app",
+    "the_pill_shows_its_own_version_without_the_app",
 ]
 
 

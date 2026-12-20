@@ -22,10 +22,10 @@ from traductor.application.youtube_prebuffer_orchestrator import YoutubePreBuffe
 from traductor.domain.models import AppConfig, CaptureSink, HeadsetProfile, MediaClockSnapshot
 from traductor.domain.ports import FloatAudio
 
-VERSION_RE = re.compile(r"^\d{4}\.\d{4}\.\d{4}$")
+VERSION_RE = re.compile(r"^\d{2}\.\d{4}\.\d{4}$")
 
 
-def test_version_string_follows_yyyy_mmdd_hhss_and_is_exposed_by_bridge_and_hooks() -> None:
+def test_version_string_follows_yy_mmdd_hhmm_and_is_exposed_by_bridge_and_hooks() -> None:
     assert VERSION_RE.match(APP_VERSION), f"Unexpected version format: {APP_VERSION}"
 
     bridge = YoutubeSpeedBridgeServer(host="127.0.0.1", port=0)
@@ -217,7 +217,7 @@ def test_doctor_window_has_readiness_rows_and_prints_version() -> None:
     # Minimal Doctor-focused desktop UI (all live controls live directly in YouTube's browser pill)
     assert hasattr(panel, "doctor_summary_label")
     # Version string printed visibly in UI footer
-    assert f"version: {APP_VERSION}" in panel.version_label.text()
+    assert panel.version_label.text() == f"v: {APP_VERSION}"
     # The window exposes the diagnostic readiness checker
     assert hasattr(panel, "run_doctor_btn")
     assert hasattr(panel, "doctor_headset_status")

@@ -219,9 +219,9 @@ class ControlPanelWindow(QWidget):
         mc_layout.addWidget(self.es_preview_label)
         root.addWidget(monitor_card)
 
-        # Footer Row with Printed Version (`version: yyyy.mmdd.hhmm`) + Quit
+        # Footer row: the build version (`v: yy.mmdd.hhmm`, Buenos Aires time) + Quit
         footer = QHBoxLayout()
-        self.version_label = QLabel(f"version: {APP_VERSION}")
+        self.version_label = QLabel(f"v: {APP_VERSION}")
         self.version_label.setObjectName("VersionLabel")
         tray_note = QLabel("  •  Minimizes to system tray on close")
         tray_note.setObjectName("DetailLabel")

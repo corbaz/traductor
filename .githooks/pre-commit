@@ -1,5 +1,5 @@
 #!/bin/sh
-# Auto-stamp version: yyyy.mmdd.hhss on every commit (Windows Git Bash & macOS/Linux)
+# Stamp the build version, yy.mmdd.hhmm in Buenos Aires time, on every commit (Windows Git Bash & macOS/Linux)
 set -e
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"

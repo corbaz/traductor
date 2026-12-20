@@ -1,5 +1,5 @@
 #!/bin/sh
-# Verify & stamp production push version tag vYYYY.MMDD.HHSS on every git push
+# Tag every push with the build version of that moment: vYY.MMDD.HHMM, Buenos Aires time
 set -e
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -13,7 +13,7 @@ else
   PY="python"
 fi
 
-# Refresh version stamp if pushing via clean working tree and record a push tag
-STAMP="$("$PY" -c "from datetime import datetime; print(datetime.now().strftime('%Y.%m%d.%H%M'))")"
+# The commits pushed carry their own stamp (pre-commit); the push itself is recorded as a tag.
+STAMP="$("$PY" "$REPO_ROOT/scripts/bump_version.py" --print)"
 echo "[pre-push] Verified release build tag: v$STAMP"
 git tag -f "v$STAMP" HEAD >/dev/null 2>&1 || true

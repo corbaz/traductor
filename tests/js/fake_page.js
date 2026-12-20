@@ -308,6 +308,7 @@ function makePage(source, options) {
   const storage = Object.assign({}, opts.storage || {});
   const runtime = {
     id: "extension-id",
+    getManifest: () => ({ version: "1.2.0", version_name: "26.1220.1200" }),
     get lastError() {
       return state.lastError;
     },

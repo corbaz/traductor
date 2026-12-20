@@ -51,6 +51,7 @@
   let mutedByHold = false;
   let pausedByHold = false;
   let lastBusyText = ""; // what the app last said it was doing
+  let shownVersion = ownVersion(); // the app's once it answers: the build that is running
   let pausedByApp = false; // the app paused the video (it is reading ahead), not the viewer
 
   // The viewer's subtitles switch: YouTube's own subtitles, on (the default) or off. Kept between
@@ -246,6 +247,16 @@
           playing.catch(() => {});
         }
       }
+    }
+  }
+
+  // The build stamp of this extension (yy.mmdd.hhmm, Buenos Aires time), shown until the app tells its own.
+  function ownVersion() {
+    try {
+      const manifest = chrome.runtime.getManifest();
+      return String(manifest.version_name || manifest.version || "");
+    } catch (_e) {
+      return "";
     }
   }
 
@@ -884,6 +895,13 @@
         font-size: 11px;
         color: #94A3B8;
       }
+      #${HUD_ID} .tr-version {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        color: #64748B;
+      }
       #${HUD_ID} .tr-status.tr-busy .tr-status-text { color: #FDE68A; }
       #${HUD_ID} .tr-status.tr-offline .tr-status-text { color: #FCA5A5; }
       #${HUD_ID} .tr-spinner {
@@ -1177,6 +1195,9 @@
     statusText.setAttribute("data-role", "status");
     status.appendChild(spinner);
     status.appendChild(statusText);
+    const version = makeEl("span", "tr-version");
+    version.setAttribute("data-role", "version");
+    version.setAttribute("title", "Versión de Traductor (hora de Buenos Aires)");
 
     hud.appendChild(power);
     hud.appendChild(stop);
@@ -1190,6 +1211,7 @@
     hud.appendChild(restart);
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(status);
+    hud.appendChild(version);
 
     ui.parts = {
       power,
@@ -1206,7 +1228,8 @@
       cc,
       restart,
       status,
-      statusText
+      statusText,
+      version
     };
 
     for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
@@ -1479,6 +1502,7 @@
     const statusText = offline ? "App apagada" : activeBusy || heardText;
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
     patchProp(p.statusText, "textContent", statusText);
+    patchProp(p.version, "textContent", shownVersion ? `v: ${shownVersion}` : "");
     patchProp(
       p.statusText,
       "title",
@@ -1686,6 +1710,7 @@
         appAnswered = true;
 
         const data = resp.data;
+        shownVersion = String(data.app_version || shownVersion);
         latestState = {
           session_state: String(data.session_state || (data.controlling ? "active" : "idle")),
           owner: data.owner !== false,

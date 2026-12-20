@@ -1,3 +1,3 @@
-"""Auto-stamped build version in yyyy.mmdd.hhss format (updated on commit and push)."""
+"""Auto-stamped build version: yy.mmdd.hhmm, Buenos Aires time (updated on every commit)."""
 
-APP_VERSION = "2026.1220.1230"
+APP_VERSION = "26.1220.1336"

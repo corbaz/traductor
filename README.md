@@ -10,9 +10,9 @@ A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**)
 - **Instant Pause, Resume & Timeline Seek (`< 40 ms`)**: Pressing Pause or scrubbing the YouTube timeline cuts dubbed audio immediately, resumes from the exact pause point, and jumps straight to any seeked scene.
 - **On the video's own clock**: the `youtube_speed_bridge/` extension reports the video's position, speed and pauses to the app, so each sentence is spoken when it is said on screen. The video's speed is yours: the extension never changes it.
 - **Simple 2-Tab UI + Built-in System Doctor**:
-  - **Start**: Language direction, Headset, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`version: yyyy.mmdd.hhss`).
+  - **Start**: Language direction, Headset, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`v: yy.mmdd.hhmm`).
   - **Config & Doctor**: Real-time system readiness check (Headset, Silent Audio Driver, Browser Extension, Offline AI Cache) with 1-click fix buttons.
-- **Automatic `yyyy.mmdd.hhss` Versioning**: Tracked `.githooks/pre-commit` and `.githooks/pre-push` automatically stamp `src/traductor/_version.py` and `youtube_speed_bridge/manifest.json` on every commit and push.
+- **Automatic `yy.mmdd.hhmm` versioning, Buenos Aires time (UTC-3)**: `.githooks/pre-commit` stamps `src/traductor/_version.py` and `youtube_speed_bridge/manifest.json` on every commit (`scripts/bump_version.py`), and `.githooks/pre-push` tags every push `vYY.MMDD.HHMM`. The stamp is shown as `v: 26.1220.1345` on the pill, in the control panel and in the extension's popup.
 - **One-Click Installers**: Double-click `install-windows.bat` on Windows or `install-macos.command` on macOS (sets up Python 3.12 via `uv`, BlackHole 2ch on Mac, and creates a Desktop launcher).
 
 ## On YouTube: the pill
@@ -30,6 +30,8 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 **Voice** — `Voz masculina | Voz femenina` and a menu with every voice of that language.
 
 **Subtitles** — always YouTube's own, in Spanish: the video's Spanish subtitles when it has them, YouTube's automatic translation when it does not. The `Subtítulos` switch only turns them on or off. The app draws no subtitles of its own over a YouTube dub.
+
+**Version** — the build stamp (`v: yy.mmdd.hhmm`, Buenos Aires time) is at the right end of the pill.
 
 **Play, pause, stop** — the first button is YouTube's own play/pause (either one moves the other); `■` ends our dub and leaves the video playing as it was; `↻` starts the video again.
 

@@ -10,7 +10,7 @@ function refreshPopup() {
       badge.className = "badge";
       metric.textContent = "100%";
       detail.textContent = "Start the Traductor desktop app to dub this video.";
-      if (versionEl) versionEl.textContent = "App version: offline";
+      if (versionEl) versionEl.textContent = "v: — (app apagada)";
       return;
     }
 
@@ -18,7 +18,7 @@ function refreshPopup() {
     const pct = Math.round((st.playbackRate || 1.0) * 100);
     metric.textContent = `${pct}%`;
     if (versionEl) {
-      versionEl.textContent = st.appVersion ? `App version: ${st.appVersion}` : "App version: active";
+      versionEl.textContent = `v: ${st.appVersion || "—"}`;
     }
 
     if (st.controlling) {
