@@ -81,7 +81,8 @@ def _playing_tab(server, stop: threading.Event, seen: list[dict], extra: dict | 
                 pos += now - last
             last = now
             try:
-                reply = _sync(server, tab_id=77, url=URL, currentTime=pos, paused=paused, **(extra or {}))
+                fields = {"url": URL, **(extra or {})}  # another video, when the test says so
+                reply = _sync(server, tab_id=77, currentTime=pos, paused=paused, **fields)
             except Exception:
                 time.sleep(0.03)
                 continue

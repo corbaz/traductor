@@ -1551,11 +1551,13 @@ class YoutubePreBufferOrchestrator:
                     return False
                 if self._detect_new_video_url() is not None:
                     return False
-                msg = f"Buffering new video ({step_n}/{len(init_indices)})..."
                 if self._on_info:
-                    self._on_info(msg)
+                    self._on_info(f"Buffering new video ({step_n}/{len(init_indices)})...")
                 if self._speed_bridge is not None:
-                    self._speed_bridge.set_voice_state(busy_message=msg)
+                    # The pill speaks Spanish, and says the same as when a dub is started by hand.
+                    self._speed_bridge.set_voice_state(
+                        busy_message=f"Preparando la voz ({step_n}/{len(init_indices)})..."
+                    )
                 cur_tts = self._active_tts or active_tts
                 cur_scale = self._active_base_scale
                 if cur_tts is None:

@@ -179,3 +179,72 @@ def test_the_script_that_sets_the_players_volume_runs_in_the_pages_own_world() -
     assert (ext / "player_volume.js").is_file()
     background = (ext / "background.js").read_text(encoding="utf-8")
     assert '"player_volume.js"' in background  # injected into the tabs that were open on an update
+
+
+def test_our_voice_is_heard_again_when_the_bar_goes_up_from_nothing(bridge, tmp_path: Path) -> None:
+    stop, seen, speaker, told = threading.Event(), [], _Speaker(), {"volume": 0}
+    tab = _playing_tab(bridge, stop, seen, told)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: _Tts(),
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    try:
+        orch.start(youtube_url=URL, headset=HEADSET, sink=SINK)
+        assert _until(lambda: len(speaker.said_at) == 1, timeout=10.0)
+        assert speaker.said_at == [0.0]  # the bar at nothing: said in time, and silent
+
+        told["volume"] = 0.6
+        assert _until(lambda: speaker.volume == 0.6, timeout=2.0)
+        assert _until(lambda: len(speaker.said_at) == 3, timeout=12.0)
+        assert speaker.said_at[-1] == 0.6
+    finally:
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
+
+
+def test_the_pill_is_told_in_spanish_that_another_video_is_being_prepared(bridge, tmp_path: Path) -> None:
+    stop, seen, speaker, told = threading.Event(), [], _Speaker(), {}
+    said_to_the_pill: list[str] = []  # every message, however briefly it is shown
+    for name in ("set_voice_state", "set_hud_state"):
+        original = getattr(bridge, name)
+
+        def _recording(*args, _original=original, **kwargs):
+            if kwargs.get("busy_message"):
+                said_to_the_pill.append(str(kwargs["busy_message"]))
+            return _original(*args, **kwargs)
+
+        setattr(bridge, name, _recording)
+    tab = _playing_tab(bridge, stop, seen, told)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: _Tts(),
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    try:
+        orch.start(youtube_url=URL, headset=HEADSET, sink=SINK)
+        assert _until(lambda: len(speaker.said_at) == 1, timeout=10.0)
+        before = len(said_to_the_pill)
+
+        told["url"] = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"  # the viewer opens another video
+        assert _until(
+            lambda: any(m.startswith("Preparando la voz (") for m in said_to_the_pill[before:]), timeout=10.0
+        ), said_to_the_pill[before:]
+        assert not [m for m in said_to_the_pill[before:] if "Buffering" in m]
+    finally:
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
