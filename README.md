@@ -29,7 +29,7 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 
 **Voice** — `Voz masculina | Voz femenina` and a menu with every voice of that language.
 
-**Subtitles** — always YouTube's own, in Spanish: the video's Spanish subtitles when it has them, YouTube's automatic translation when it does not. The `Subtítulos` switch only turns them on or off. The app draws no subtitles of its own over a YouTube dub.
+**Subtitles** — always YouTube's own, in Spanish: the video's Spanish subtitles when it has them, YouTube's automatic translation when it does not. The `Subtítulos` switch only turns them on or off. The app draws no subtitles of its own over a YouTube dub. While they are on, the extension shows them at the bottom of the video, in the middle, in lilac (`#C4B5FD`); this is a style on the page only, so the viewer's own YouTube subtitle settings are left as they are.
 
 **The video's own sound during our dub** — the extension mutes the video's tab (as the tab's own speaker button does), so nothing of the video reaches any sound device, and gives the sound back when our dub ends; a tab you muted yourself stays muted. The system's default output is not touched. Only when the app has to listen to the video's sound (no audio track to read, no captions) is that sound sent to the silent device, as before; another program that replays that device would then be heard.
 

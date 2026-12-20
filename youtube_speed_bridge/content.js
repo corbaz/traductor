@@ -747,6 +747,19 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
+      /* YouTube's own subtitles: at the bottom, in the middle, in a calm lilac. */
+      .html5-video-player .caption-window {
+        left: 50% !important;
+        right: auto !important;
+        top: auto !important;
+        bottom: 2% !important;
+        margin-left: 0 !important;
+        transform: translateX(-50%) !important;
+        text-align: center !important;
+      }
+      .html5-video-player .ytp-caption-segment {
+        color: #C4B5FD !important;
+      }
       @keyframes traductor-spin {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }

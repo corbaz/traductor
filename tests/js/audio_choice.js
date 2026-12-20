@@ -663,4 +663,23 @@ function dubbing(at) {
   check("the_pill_shows_its_own_version_without_the_app", shown(off) === "v: 26.1220.1200", shown(off));
 })();
 
+// YouTube's subtitles: at the bottom, in the middle, in a calm lilac.
+(function youtubesSubtitlesAreCentredAndLilac() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  const style = s.env.doc.getElementById("traductor-yt-hud-style");
+  const css = style ? String(style.textContent).replace(/\s+/g, " ") : "";
+  const rule = (selector) => {
+    const at = css.indexOf(selector);
+    return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  };
+  const box = rule(".html5-video-player .caption-window");
+  check("youtubes_subtitles_sit_at_the_bottom_in_the_middle",
+    box.includes("left: 50% !important") && box.includes("transform: translateX(-50%) !important") &&
+      box.includes("bottom: 2% !important") && box.includes("top: auto !important") && box.includes("text-align: center !important"),
+    box || "(no rule)");
+  const text = rule(".html5-video-player .ytp-caption-segment");
+  check("youtubes_subtitles_are_lilac", text.includes("color: #C4B5FD !important"), text || "(no rule)");
+})();
+
 process.stdout.write(JSON.stringify(checks));

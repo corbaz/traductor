@@ -120,6 +120,8 @@ CHECKS = [
     "a_tab_the_app_does_not_follow_is_never_muted",
     "the_pill_shows_the_version_of_the_app",
     "the_pill_shows_its_own_version_without_the_app",
+    "youtubes_subtitles_sit_at_the_bottom_in_the_middle",
+    "youtubes_subtitles_are_lilac",
 ]
 
 
