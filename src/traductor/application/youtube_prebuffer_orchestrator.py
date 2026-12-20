@@ -61,6 +61,19 @@ _PACE_LOOKAHEAD_SEC = 30.0
 _RESPEAK_TEMPO_DELTA = 0.05
 
 
+def _clock_text(seconds: float) -> str:
+    whole = max(0, int(seconds))
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+class _SameLanguage:
+    """Stands in for the translator when a video is spoken again in its own language."""
+
+    def translate(self, text: str, source_lang: str = "es", target_lang: str = "es") -> str:
+        del source_lang, target_lang
+        return text
+
+
 @dataclass(frozen=True)
 class BufferedDubChunk:
     segment: SubtitleSegment
@@ -365,7 +378,7 @@ class YoutubePreBufferOrchestrator:
         query: str,
         source_lang: str,
         start_pos: float,
-        hold_at_zero: bool,
+        hold_at: float | None,
     ) -> tuple[YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float]:
         if self._audio_transcriber is None or self._asr_provider is None:
             raise RuntimeError("Audio-track transcriber not configured.")
@@ -376,8 +389,8 @@ class YoutubePreBufferOrchestrator:
             self._on_info("Downloading the video's audio track to read its sentences...")
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
-                busy_message="Downloading audio...",
-                hold_paused_at=0.0 if hold_at_zero else None,
+                busy_message="Descargando el audio...",
+                hold_paused_at=hold_at,
             )
         session = self._audio_transcriber.fetch_metadata_and_audio(  # type: ignore[attr-defined]
             query,
@@ -390,8 +403,8 @@ class YoutubePreBufferOrchestrator:
             self._on_info("Reading the opening sentences...")
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
-                busy_message="Transcribing 0:00...",
-                hold_paused_at=0.0 if hold_at_zero else None,
+                busy_message="Leyendo las primeras frases...",
+                hold_paused_at=hold_at,
             )
         asr = self._asr_provider()
         init_window = 22.0
@@ -566,11 +579,13 @@ class YoutubePreBufferOrchestrator:
         if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
             return
 
-        label = voice_label or (f"{voice_gender} voice" if voice_gender else "new voice")
+        label = voice_label or {"Male": "voz masculina", "Female": "voz femenina"}.get(
+            voice_gender or "", "otra voz"
+        )
         if self._speed_bridge is not None:
             self._speed_bridge.set_voice_state(
                 gender=voice_gender,
-                busy_message=f"Switching to {label}...",
+                busy_message=f"Cambiando a {label}...",
             )
 
         with self._buffer_cond:
@@ -589,23 +604,32 @@ class YoutubePreBufferOrchestrator:
         voice_gender: str = "Male",
         suppress_start_error_callback: bool = False,
         keep_frozen_on_error: bool = False,
+        start_at_sec: float = 0.0,
     ) -> None:
+        """Dub the video the browser shows, from ``start_at_sec`` on.
+
+        ``direction`` is ``en_to_es``, ``es_to_en`` or ``es_to_es``: the last one speaks a video
+        in Spanish again in Spanish with our voice, so nothing is translated.
+        """
         with self._lock:
             if self._status in (SessionStatus.PREPARING, SessionStatus.ACTIVE):
                 return
             self._set_status(SessionStatus.PREPARING)
 
+        start_at = max(0.0, float(start_at_sec))
         self._active_sink = sink
         self._active_base_scale = float(base_length_scale)
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
                 direction=direction,
                 gender=voice_gender,
-                busy_message="Preparing from 0:00...",
-                hold_paused_at=0.0,
+                busy_message="Preparando nuestra voz...",
+                hold_paused_at=start_at,
             )
         if direction == "es_to_en":
             self._source_lang, self._target_lang = "es", "en"
+        elif direction == "es_to_es":
+            self._source_lang, self._target_lang = "es", "es"
         else:
             self._source_lang, self._target_lang = "en", "es"
 
@@ -659,16 +683,20 @@ class YoutubePreBufferOrchestrator:
             if self._on_detected_source and live_machine_query:
                 self._on_detected_source(live_machine_query)
 
-            # Rewind the active YouTube video straight back to 0:00 and HOLD PAUSED while preparing!
+            # Take the video to where the dub starts and HOLD it PAUSED there while preparing!
             if bridge_connected and self._speed_bridge is not None:
-                self._speed_bridge.set_hud_state(hold_paused_at=0.0)
-                self._speed_bridge.queue_seek_and_pause(0.0)
+                self._speed_bridge.set_hud_state(hold_paused_at=start_at)
+                self._speed_bridge.queue_seek_and_pause(start_at)
                 paused_at_startup = True
-                start_pos = 0.0
+                start_pos = start_at
                 settle_deadline = time.monotonic() + 0.45
                 while time.monotonic() < settle_deadline:
                     clk_check = self._speed_bridge.get_live_clock()
-                    if clk_check is not None and not clk_check.is_playing and clk_check.position_sec <= 0.6:
+                    if (
+                        clk_check is not None
+                        and not clk_check.is_playing
+                        and abs(clk_check.position_sec - start_at) <= 0.6
+                    ):
                         break
                     time.sleep(0.03)
             else:
@@ -684,12 +712,14 @@ class YoutubePreBufferOrchestrator:
                     else (clock.title if clock and clock.title else query)
                 )
                 src_name = "Spanish" if self._source_lang == "es" else "English"
-                self._on_info(f"Paused at 0:00 — loading {src_name} captions for '{label}'...")
+                self._on_info(
+                    f"Paused at {_clock_text(start_pos)} — loading {src_name} captions for '{label}'..."
+                )
 
             raw_cues, pending_audio_terms, pending_asr_launch = self._load_sentences(
                 query,
                 start_pos=start_pos,
-                hold_at_zero=bridge_connected,
+                hold_at=start_pos if bridge_connected else None,
                 expected_duration_sec=expected_dur,
             )
             used_audio_track = pending_asr_launch is not None
@@ -705,7 +735,7 @@ class YoutubePreBufferOrchestrator:
             if self._on_info:
                 tgt_name = "English" if self._target_lang == "en" else "Spanish"
                 self._on_info(f"Loading local translator + {tgt_name} voice...")
-            mt = self._mt_provider()
+            mt = _SameLanguage() if self._source_lang == self._target_lang else self._mt_provider()
             if used_audio_track:
                 self._apply_video_glossary(mt, pending_audio_terms)
             else:
@@ -746,12 +776,12 @@ class YoutubePreBufferOrchestrator:
                     return
                 if self._on_info:
                     self._on_info(
-                        f"Pre-buffering from 0:00 ({step_n}/{total_init})..."
+                        f"Pre-buffering from {_clock_text(start_pos)} ({step_n}/{total_init})..."
                     )
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_hud_state(
-                        busy_message=f"Buffering ({step_n}/{total_init})...",
-                        hold_paused_at=0.0 if bridge_connected else None,
+                        busy_message=f"Preparando la voz ({step_n}/{total_init})...",
+                        hold_paused_at=start_pos if bridge_connected else None,
                     )
                 chunk = self._build_chunk(
                     segments, seg_idx, mt, tts, base_length_scale, start_gen
@@ -796,15 +826,16 @@ class YoutubePreBufferOrchestrator:
                     f"{int(self._lookahead_buffer_sec)}s lookahead)."
                 )
         except Exception as exc:
+            stopped_on_purpose = self._stop_event.is_set()
             self._stop_event.set()
             self._playback_abort_event.set()
-            if keep_frozen_on_error:
-                # Caller is seamlessly handing off to offline Whisper: keep video FROZEN & MUTED at 0:00!
+            if keep_frozen_on_error and not stopped_on_purpose:
+                # Caller is seamlessly handing off to offline Whisper: keep the video FROZEN & MUTED!
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_transport_listener(None)
                     self._speed_bridge.set_hud_state(
-                        busy_message="Preparing offline audio...",
-                        hold_paused_at=0.0,
+                        busy_message="Preparando el audio sin conexión...",
+                        hold_paused_at=start_at,
                         session_state="preparing",
                     )
                 with self._lock:
@@ -868,7 +899,7 @@ class YoutubePreBufferOrchestrator:
         self,
         query: str,
         start_pos: float,
-        hold_at_zero: bool,
+        hold_at: float | None,
         expected_duration_sec: float | None = None,
         required: bool = True,
     ) -> tuple[
@@ -894,7 +925,7 @@ class YoutubePreBufferOrchestrator:
                     query=query,
                     source_lang=self._source_lang,
                     start_pos=start_pos,
-                    hold_at_zero=hold_at_zero,
+                    hold_at=hold_at,
                 )
                 if audio_cues:
                     self._sentences_video_sec = float(audio_sess.duration_sec)
@@ -1188,7 +1219,7 @@ class YoutubePreBufferOrchestrator:
         if self._speed_bridge is not None:
             self._speed_bridge.set_voice_state(
                 gender=voice_gender,
-                busy_message=f"Switching to {voice_label}...",
+                busy_message=f"Cambiando a {voice_label}...",
             )
         if self._on_info:
             self._on_info(f"Switching voice to {voice_label} (preserving video position)...")
@@ -1275,7 +1306,7 @@ class YoutubePreBufferOrchestrator:
             self._on_info("New YouTube video detected — rewinding to 0:00 & loading captions...")
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
-                busy_message="Loading new video...",
+                busy_message="Cargando el video...",
                 hold_paused_at=0.0,
             )
 
@@ -1295,7 +1326,7 @@ class YoutubePreBufferOrchestrator:
         try:
             self._apply_video_glossary(mt, [])
             raw_cues, audio_terms, pending_asr_launch = self._load_sentences(
-                new_url, start_pos=0.0, hold_at_zero=True, required=False
+                new_url, start_pos=0.0, hold_at=0.0, required=False
             )
             used_audio_track = pending_asr_launch is not None
             if used_audio_track:
@@ -1427,7 +1458,7 @@ class YoutubePreBufferOrchestrator:
                     if is_playing:
                         self._pause_video()
                         if self._speed_bridge is not None:
-                            self._speed_bridge.set_hud_state(busy_message="Transcribing ahead...")
+                            self._speed_bridge.set_hud_state(busy_message="Leyendo lo que sigue...")
                         try:
                             wait_until = time.monotonic() + 18.0
                             with self._buffer_cond:

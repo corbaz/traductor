@@ -58,8 +58,8 @@ def test_speed_bridge_exposes_direction_voices_hold_pause_and_dispatches_hud_com
         r1 = _post_json(
             sync_url,
             {
-                "event": "direction_switch",
-                "direction_switch": "es_to_en",
+                "event": "tick",
+                "dub_direction": "es_to_en",
                 "tab_id": 10,
                 "visible": True,
                 "url": "https://www.youtube.com/watch?v=EEE55555555",
@@ -75,7 +75,7 @@ def test_speed_bridge_exposes_direction_voices_hold_pause_and_dispatches_hud_com
         assert r1["voice_name"] == "David"
         assert r1["hold_paused_at"] == 0.0
         assert len(r1["voices"]) == 2
-        assert ("direction_switch", "es_to_en") in commands
+        assert ("video_direction", "es_to_en") in commands
 
         _post_json(
             sync_url,
@@ -113,8 +113,10 @@ def test_speed_bridge_exposes_direction_voices_hold_pause_and_dispatches_hud_com
         _post_json(
             sync_url,
             {
-                "event": "toggle_power",
-                "power_action": "start",
+                "event": "audio_choice",
+                "audio_wish": "ours",
+                "wish_by": "hand",
+                "dub_direction": "es_to_en",
                 "ext_version": "2026.1216.0800",
                 "tab_id": 10,
                 "visible": True,
@@ -126,7 +128,7 @@ def test_speed_bridge_exposes_direction_voices_hold_pause_and_dispatches_hud_com
                 "playbackRate": 1.0,
             },
         )
-        assert ("toggle_power", "start") in commands
+        assert bridge.audio_wish is not None and bridge.audio_wish.audio == "ours"
         assert bridge.last_ext_version == "2026.1216.0800"
     finally:
         bridge.stop()

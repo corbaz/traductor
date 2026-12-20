@@ -114,11 +114,11 @@ def test_doctor_rows_share_one_look_and_fix_button_is_enabled_only_on_a_problem(
     window.force_close()
 
 
-def test_pill_direction_switch_changes_config_saves_it_and_tray_entry_names_it() -> None:
+def test_the_videos_direction_changes_config_saves_it_and_tray_entry_names_it() -> None:
     tray = _make_tray()
     assert "EN → ES" in tray._toggle_action.text()
 
-    tray._on_hud_command_ui("direction_switch", "es_to_en")
+    tray._on_hud_command_ui("video_direction", "es_to_en")
 
     assert tray._config.direction == "es_to_en"
     tray._config_store.save_config.assert_called_with(tray._config)
@@ -134,7 +134,7 @@ def test_pill_voice_select_updates_the_active_language_voice_without_the_window(
     assert tray._config.english_voice == AppConfig().english_voice
     tray._config_store.save_config.assert_called_with(tray._config)
 
-    tray._on_hud_command_ui("direction_switch", "es_to_en")
+    tray._on_hud_command_ui("video_direction", "es_to_en")
     tray._on_hud_command_ui("voice_select", "en_US-ryan-high")
     assert tray._config.english_voice == "en_US-ryan-high"
     assert tray._config.spanish_voice == "es_ES-sharvard-medium:1"

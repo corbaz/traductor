@@ -204,6 +204,8 @@ class LiveTranslationOrchestrator:
             self._headset_output_id = headset.output_device_id
             if direction == "es_to_en":
                 self._source_lang, self._target_lang = "es", "en"
+            elif direction == "es_to_es":
+                self._source_lang, self._target_lang = "es", "es"
             else:
                 self._source_lang, self._target_lang = "en", "es"
 
@@ -369,7 +371,9 @@ class LiveTranslationOrchestrator:
                     continue
                 t1 = time.perf_counter()
 
-                if hasattr(mt, "translate"):
+                if self._source_lang == self._target_lang:
+                    translated_text = source_text  # spoken again in its own language
+                elif hasattr(mt, "translate"):
                     translated_text = mt.translate(  # type: ignore[attr-defined]
                         source_text,
                         source_lang=self._source_lang,

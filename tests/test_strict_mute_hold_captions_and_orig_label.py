@@ -27,50 +27,6 @@ def _post_json(url: str, payload: dict[str, object]) -> dict[str, object]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def test_speed_bridge_publishes_dual_subtitles_and_clears_on_reset() -> None:
-    bridge = YoutubeSpeedBridgeServer(port=0)
-    assert bridge.start() is True
-    try:
-        bridge.set_subtitle("Hello everyone.", "Hola a todos.")
-        sync_url = f"http://127.0.0.1:{bridge.port}/sync"
-        r1 = _post_json(
-            sync_url,
-            {
-                "event": "tick",
-                "tab_id": 11,
-                "visible": True,
-                "url": "https://www.youtube.com/watch?v=GGG77777777",
-                "title": "Demo - YouTube",
-                "currentTime": 1.0,
-                "duration": 60.0,
-                "paused": False,
-                "playbackRate": 1.0,
-            },
-        )
-        assert r1["subtitle_orig"] == "Hello everyone."
-        assert r1["subtitle_trans"] == "Hola a todos."
-
-        bridge.release_control()
-        r2 = _post_json(
-            sync_url,
-            {
-                "event": "tick",
-                "tab_id": 11,
-                "visible": True,
-                "url": "https://www.youtube.com/watch?v=GGG77777777",
-                "title": "Demo - YouTube",
-                "currentTime": 1.2,
-                "duration": 60.0,
-                "paused": False,
-                "playbackRate": 1.0,
-            },
-        )
-        assert r2["subtitle_orig"] == ""
-        assert r2["subtitle_trans"] == ""
-    finally:
-        bridge.stop()
-
-
 def test_content_js_draws_no_subtitles_of_its_own_and_keeps_the_strict_play_freeze() -> None:
     content = (
         Path(__file__).resolve().parents[1] / "youtube_speed_bridge" / "content.js"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import html
 import json
@@ -24,6 +25,29 @@ from traductor.domain.models import MediaClockSnapshot
 DEFAULT_BRIDGE_PORT = 18765
 _CONNECTION_TTL_SEC = 2.8
 _UNSET = object()
+_AUDIO_CHOICES = ("original", "youtube", "ours")
+_DUB_DIRECTIONS = ("en_to_es", "es_to_en", "es_to_es")
+
+
+@dataclass(frozen=True)
+class AudioWish:
+    """What the viewer hears on the followed tab's video, as that tab reports it.
+
+    ``audio``      ``original`` (the video as it is), ``youtube`` (YouTube's own track in the
+                   viewer's language) or ``ours`` (the app's voices)
+    ``by``         ``auto`` (the tab's own rule), ``hand`` (the viewer chose it) or ``app`` (the tab
+                   followed what the app was doing)
+    ``direction``  how this video would be dubbed (``en_to_es``, ``es_to_en``, ``es_to_es``); empty
+                   when it cannot be
+    ``start_at``   where in the video a dub asked for now starts, in seconds
+    """
+
+    video_id: str
+    audio: str
+    by: str
+    direction: str
+    start_at: float
+    track_name: str
 
 
 class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
@@ -78,16 +102,13 @@ class YoutubeSpeedBridgeServer:
         self._caption_cond = threading.Condition(self._lock)
         self._controlling = False
         self._session_state = "idle"
-        # What the dubbed tab says about its own audio track in the target language.
-        self._native_track_state = "unknown"
-        self._native_track_name = ""
+        self._audio_wish: AudioWish | None = None
+        self._video_direction = ""
         self._direction = "en_to_es"
         self._voice_id = "es_ES-davefx-medium"
         self._voice_name = "David"
         self._voice_gender = "Male"
         self._voices: list[dict[str, str]] = []
-        self._subtitle_orig = ""
-        self._subtitle_trans = ""
         self._busy_message = ""
         self._hold_paused_at: float | None = None
         self._pending_action = "none"
@@ -127,19 +148,12 @@ class YoutubeSpeedBridgeServer:
             return self._controlling
 
     @property
-    def native_track_state(self) -> str:
-        """``target``, ``none`` or ``unknown``: see ``application.native_track_policy``."""
+    def audio_wish(self) -> AudioWish | None:
+        """What is to be heard on the followed tab; None when no tab says, or not decided yet."""
         with self._lock:
             if (time.monotonic() - self._last_tick_wall) > _CONNECTION_TTL_SEC:
-                return "unknown"
-            return self._native_track_state
-
-    @property
-    def native_track_name(self) -> str:
-        with self._lock:
-            if (time.monotonic() - self._last_tick_wall) > _CONNECTION_TTL_SEC:
-                return ""
-            return self._native_track_name
+                return None
+            return self._audio_wish
 
     @property
     def last_reported_rate(self) -> float:
@@ -283,17 +297,10 @@ class YoutubeSpeedBridgeServer:
     def release_control(self) -> None:
         with self._lock:
             self._controlling = False
-            self._subtitle_orig = ""
-            self._subtitle_trans = ""
             self._busy_message = ""
             self._hold_paused_at = None
             self._pending_action = "none"
             self._pending_seek_sec = None
-
-    def set_subtitle(self, orig: str, trans: str) -> None:
-        with self._lock:
-            self._subtitle_orig = str(orig or "").strip()
-            self._subtitle_trans = str(trans or "").strip()
 
     def set_voice_state(
         self,
@@ -334,14 +341,14 @@ class YoutubeSpeedBridgeServer:
                 self._hold_paused_at = (
                     None if hold_paused_at is None else max(0.0, float(hold_paused_at))  # type: ignore[arg-type]
                 )
-            if session_state in ("idle", "preparing", "active", "native"):
+            if session_state in ("idle", "preparing", "active"):
                 self._session_state = session_state
 
     def set_hud_command_listener(
         self,
         listener: Callable[[str, str], None] | None,
     ) -> None:
-        """Register callback invoked on YouTube HUD actions (direction_switch, voice_select, restart_video)."""
+        """Register callback invoked on the pill's commands (video_direction, voice_select, restart_video)."""
         with self._lock:
             self._hud_command_listener = listener
 
@@ -477,17 +484,20 @@ class YoutubeSpeedBridgeServer:
         raw_gender_req = str(data.get("gender_switch") or "").strip()
         if raw_gender_req:
             requested_gender = "Female" if raw_gender_req.lower().startswith("f") else "Male"
-        raw_dir_req = str(data.get("direction_switch") or "").strip()
-        if raw_dir_req in ("en_to_es", "es_to_en"):
-            hud_commands.append(("direction_switch", raw_dir_req))
         raw_voice_req = str(data.get("voice_select") or "").strip()
         if raw_voice_req:
             hud_commands.append(("voice_select", raw_voice_req))
         if event_name == "restart_video":
             hud_commands.append(("restart_video", ""))
-        raw_power_req = str(data.get("power_action") or "").strip().lower()
-        if event_name == "toggle_power" or raw_power_req in ("start", "stop", "toggle"):
-            hud_commands.append(("toggle_power", raw_power_req or "toggle"))
+        wish_audio = str(data.get("audio_wish") or "").strip().lower()
+        wish_by = str(data.get("wish_by") or "").strip().lower()
+        wish_direction = str(data.get("dub_direction") or "").strip().lower()
+        if wish_direction not in _DUB_DIRECTIONS:
+            wish_direction = ""
+        try:
+            wish_start = max(0.0, float(data.get("dub_from") or 0.0))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            wish_start = 0.0
         ext_ver = str(data.get("ext_version") or "").strip()
 
         raw_tab_id = data.get("tab_id")
@@ -499,7 +509,9 @@ class YoutubeSpeedBridgeServer:
         tab_active = bool(data.get("tab_active", visible))
         new_paused = bool(data.get("paused", False))
         is_foreground = visible or tab_active
-        has_explicit_hud_click = requested_gender is not None or bool(hud_commands)
+        has_explicit_hud_click = (
+            requested_gender is not None or bool(hud_commands) or event_name == "audio_choice"
+        )
         if has_explicit_hud_click or (
             is_foreground and event_name in ("play", "seeking", "seeked", "video_changed")
         ):
@@ -535,8 +547,6 @@ class YoutubeSpeedBridgeServer:
                     "voice_name": self._voice_name,
                     "voice_gender": self._voice_gender,
                     "voices": list(self._voices),
-                    "subtitle_orig": "",
-                    "subtitle_trans": "",
                     "busy_message": "",
                     "hold_paused_at": None,
                     "action": "none",
@@ -549,6 +559,11 @@ class YoutubeSpeedBridgeServer:
                 self._active_tab_priority = incoming_priority
                 self._active_tab_wall = now
 
+            if wish_direction and wish_direction != self._video_direction:
+                # Told before a voice asked for in the same tick, so that voice is looked for in
+                # the language this video is dubbed into.
+                self._video_direction = wish_direction
+                hud_commands.insert(0, ("video_direction", wish_direction))
             if requested_gender is not None:
                 gender_listener = self._gender_switch_listener
             if hud_commands:
@@ -572,12 +587,17 @@ class YoutubeSpeedBridgeServer:
             self._last_paused = new_paused
             reported_rate = float(data.get("playbackRate") or 1.0)  # type: ignore[arg-type]
             self._last_reported_rate = max(0.25, min(4.0, reported_rate))
-            track_state = str(data.get("audio_track_state") or "").strip().lower()
-            self._native_track_state = track_state if track_state in ("target", "none") else "unknown"
-            self._native_track_name = (
-                str(data.get("audio_track_name") or "").strip()[:80]
-                if self._native_track_state == "target"
-                else ""
+            self._audio_wish = (
+                AudioWish(
+                    video_id=new_vid,
+                    audio=wish_audio,
+                    by=wish_by if wish_by in ("auto", "hand", "app") else "auto",
+                    direction=wish_direction,
+                    start_at=wish_start,
+                    track_name=str(data.get("audio_track_name") or "").strip()[:80],
+                )
+                if new_vid is not None and wish_audio in _AUDIO_CHOICES
+                else None
             )
 
             video_changed = (
@@ -601,8 +621,6 @@ class YoutubeSpeedBridgeServer:
                 should_notify = listener is not None
                 if video_changed:
                     event_name = "video_changed"
-                    self._subtitle_orig = ""
-                    self._subtitle_trans = ""
                 elif seek_jump and event_name == "tick":
                     event_name = "seeking"
 
@@ -626,8 +644,6 @@ class YoutubeSpeedBridgeServer:
                 "voice_name": self._voice_name,
                 "voice_gender": self._voice_gender,
                 "voices": list(self._voices),
-                "subtitle_orig": self._subtitle_orig,
-                "subtitle_trans": self._subtitle_trans,
                 "busy_message": self._busy_message,
                 "hold_paused_at": self._hold_paused_at,
                 "action": action,
@@ -635,14 +651,21 @@ class YoutubeSpeedBridgeServer:
                 "need_captions": need_cap,
             }
 
+        direction_told = bool(hud_commands) and hud_commands[0][0] == "video_direction"
+        if direction_told and hud_listener is not None:
+            try:
+                hud_listener(*hud_commands[0])
+            except Exception:
+                pass
+
         if requested_gender is not None and gender_listener is not None:
             try:
                 gender_listener(requested_gender)
             except Exception:
                 pass
 
-        if hud_commands and hud_listener is not None:
-            for cmd_kind, cmd_val in hud_commands:
+        if hud_listener is not None:
+            for cmd_kind, cmd_val in hud_commands[1:] if direction_told else hud_commands:
                 try:
                     hud_listener(cmd_kind, cmd_val)
                 except Exception:
