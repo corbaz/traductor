@@ -54,6 +54,8 @@ from traductor.domain.ports import (
 _STALE_SENTENCE_SEC = 4.0
 # How long a chunk that is not ready yet is waited for before the video is paused.
 _CHUNK_GRACE_SEC = 0.35
+# How long the video waits for a sentence's voice before the dub looks again at what to do.
+_CHUNK_WAIT_SEC = 25.0
 # The fastest a browser plays a video. Used when the viewer's speed is not known (no browser bridge).
 _MAX_VIDEO_SPEED = 4.0
 # How far ahead of a sentence its pace is planned.
@@ -1724,7 +1726,11 @@ class YoutubePreBufferOrchestrator:
                 continue
 
             chunk = self._wait_or_rebuffer_chunk(seg_idx)
-            if chunk is None or self._stop_event.is_set():
+            if self._stop_event.is_set():
+                break
+            if chunk is None:
+                if self._sentences_are_being_prepared():
+                    continue  # another voice, a seek or another video: looked at again from the top
                 break
 
             # The live clock right before the audio starts: an interrupted cue resumes from here.
@@ -1850,23 +1856,42 @@ class YoutubePreBufferOrchestrator:
         if self._stop_event.is_set():
             return None
 
+        # The sentence's voice is late: the video waits for it, and the pill says why. However
+        # long it takes, the dub goes on with it; the wait is left without it only for what the
+        # playback loop has to look at (a stop, another voice, a seek, another video) or when
+        # nobody is preparing sentences any more.
+        video_gen = self._video_generation
         rebuffer_paused = self._pause_video()
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_hud_state(busy_message="Leyendo lo que sigue...")
         if self._on_info:
             self._on_info("Re-buffering Spanish audio from video timestamp...")
         try:
-            deadline = time.monotonic() + 25.0
+            deadline = time.monotonic() + _CHUNK_WAIT_SEC
             with self._buffer_cond:
                 self._buffer_cond.notify_all()
-                while (
-                    seg_idx not in self._buffered
-                    and not self._stop_event.is_set()
-                    and time.monotonic() < deadline
-                ):
+                while seg_idx not in self._buffered and not self._stop_event.is_set():
+                    if (
+                        self._pending_voice_switch is not None
+                        or video_gen != self._video_generation
+                        or self._transport_abort_reason in ("seek", "video_changed")
+                    ):
+                        break
+                    if time.monotonic() >= deadline:
+                        if not self._sentences_are_being_prepared():
+                            break
+                        deadline = time.monotonic() + _CHUNK_WAIT_SEC
                     self._buffer_cond.wait(timeout=0.15)
                 return self._buffered.get(seg_idx)
         finally:
+            if self._speed_bridge is not None:
+                self._speed_bridge.set_hud_state(busy_message="")
             if rebuffer_paused and not self._stop_event.is_set():
-                self._resume_video()
+                self._resume_video_reliably()
+
+    def _sentences_are_being_prepared(self) -> bool:
+        producer = self._producer_thread
+        return producer is not None and producer.is_alive()
 
     def _set_status(self, new_status: SessionStatus) -> None:
         self._status = new_status
