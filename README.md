@@ -35,7 +35,7 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 
 **Where our voice comes out** — any sound output the machine has enabled (headset, TV, speakers; virtual cables are left out). It is chosen with the pill's `Salida ▾` button, in the window's `Output` list or in the tray menu's `Audio Output`: the three are the same choice, it is saved, and a dub that is running moves to the new output at once, in the middle of a sentence too.
 
-**Two tabs** — the app follows the tab you last acted in (its pill, play, a seek) while it stays in front and our dub runs for it; another tab that merely plays does not take the dub away.
+**Two tabs** — the app follows the tab you last acted in (its pill, play, a seek) while it stays in front and our dub runs for it; another tab that merely plays does not take the dub away. Of two windows that each play a video and where nothing was clicked, the app follows the one in use and stays with it.
 
 **Version** — the build stamp (`v: yy.mmdd.hhmm`, Buenos Aires time) is at the right end of the pill.
 

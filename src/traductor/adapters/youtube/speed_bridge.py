@@ -124,6 +124,8 @@ class YoutubeSpeedBridgeServer:
 
         self._active_tab_id: int | None = None
         self._active_tab_priority: int = 0
+        # Whether the window of the tab that has the app is the one in use, as its last tick said.
+        self._active_tab_focused: bool = True
         self._active_tab_wall: float = 0.0
         self._claim_wall: float = 0.0  # when the viewer last acted in the tab followed
         self._last_ext_version: str = ""
@@ -538,6 +540,8 @@ class YoutubeSpeedBridgeServer:
         tab_active = bool(data.get("tab_active", visible))
         new_paused = bool(data.get("paused", False))
         is_foreground = visible or tab_active
+        # The window in use. An extension from before this field does not say: taken as in use.
+        focused = bool(data.get("focused", True))
         has_explicit_hud_click = (
             requested_gender is not None or bool(hud_commands) or event_name == "audio_choice"
         )
@@ -563,7 +567,16 @@ class YoutubeSpeedBridgeServer:
                 or (now - self._active_tab_wall) > 1.6
                 or tab_id == self._active_tab_id
                 or incoming_priority > self._active_tab_priority
-                or (incoming_priority >= 3 and incoming_priority == self._active_tab_priority)
+                # Something done in another tab (its pill, play, a seek) takes the app at once.
+                or (incoming_priority == 4 and self._active_tab_priority == 4)
+                # Of two tabs that only play in front of their windows, the one whose window the
+                # viewer moved to gets the app; otherwise the one that has it keeps it.
+                or (
+                    incoming_priority == 3
+                    and self._active_tab_priority == 3
+                    and focused
+                    and not self._active_tab_focused
+                )
             )
             if not is_owner:
                 return {
@@ -597,6 +610,7 @@ class YoutubeSpeedBridgeServer:
                     self._session_state != "idle" or (now - self._claim_wall) <= _CLAIM_SEC
                 )
                 self._active_tab_id = tab_id
+                self._active_tab_focused = focused
                 self._active_tab_priority = 4 if (claimed and is_foreground) else incoming_priority
                 self._active_tab_wall = now
             self._tab_can_mute = bool(data.get("mutes_tab"))

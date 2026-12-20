@@ -136,6 +136,8 @@ CHECKS = [
     "a_track_that_waited_for_a_seek_is_changed_once",
     "a_track_the_viewer_picks_during_the_wait_is_kept",
     "a_seek_that_never_ends_is_not_waited_for_ever",
+    "a_tab_tells_its_window_is_in_use",
+    "a_tab_tells_its_window_is_not_in_use",
 ]
 
 

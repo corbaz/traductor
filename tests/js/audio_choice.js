@@ -781,4 +781,14 @@ function dubbing(at) {
     `early=${early} selected=${JSON.stringify(stuck.player.selected)}`);
 })();
 
+// The tab tells whether its window is the one in use (two windows may each play a video).
+(function thePillSaysWhetherItsWindowIsInUse() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  check("a_tab_tells_its_window_is_in_use", s.payload().focused === true, JSON.stringify(s.payload().focused));
+  s.env.doc.hasFocus = () => false;
+  s.run(600);
+  check("a_tab_tells_its_window_is_not_in_use", s.payload().focused === false, JSON.stringify(s.payload().focused));
+})();
+
 process.stdout.write(JSON.stringify(checks));

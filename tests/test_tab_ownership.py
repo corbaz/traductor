@@ -64,3 +64,41 @@ def test_a_clicked_tab_that_is_no_longer_in_front_gives_the_app_up(bridge) -> No
     _clicked(bridge, event="audio_choice")
     assert _clicked(bridge, visible=False, tab_active=False)["owner"] is True  # its own tick: hidden now
     assert _playing(bridge)["owner"] is True
+
+
+# --- Two windows, each with a video playing: nobody has acted in either ---------------------------
+
+
+def _other_playing(server, **fields: object) -> dict:
+    """A second tab that plays in front of its own window."""
+    return _sync(server, tab_id=8, url=OTHER, **fields)
+
+
+def test_two_tabs_that_only_play_do_not_take_the_app_from_each_other(bridge) -> None:
+    assert _playing(bridge, focused=True)["owner"] is True
+    for _ in range(4):
+        assert _other_playing(bridge, focused=False)["owner"] is False
+        assert _playing(bridge, focused=True)["owner"] is True
+
+
+def test_with_no_window_in_use_the_tab_that_had_the_app_keeps_it(bridge) -> None:
+    assert _playing(bridge, focused=False)["owner"] is True
+    for _ in range(4):
+        assert _other_playing(bridge, focused=False)["owner"] is False
+        assert _playing(bridge, focused=False)["owner"] is True
+
+
+def test_the_window_the_viewer_moves_to_gets_the_app(bridge) -> None:
+    assert _playing(bridge, focused=True)["owner"] is True
+    assert _other_playing(bridge, focused=False)["owner"] is False
+    assert _playing(bridge, focused=False)["owner"] is True  # the viewer left this window...
+    assert _other_playing(bridge, focused=True)["owner"] is True  # ...for this one
+    assert _playing(bridge, focused=False)["owner"] is False
+
+
+def test_a_tab_that_does_not_say_whether_it_is_in_use_does_not_take_the_app(bridge) -> None:
+    """An extension from before `focused`: equal tabs wait for the other to stop or go quiet."""
+    assert _playing(bridge)["owner"] is True
+    for _ in range(3):
+        assert _other_playing(bridge)["owner"] is False
+        assert _playing(bridge)["owner"] is True

@@ -1751,6 +1751,8 @@
         voice_select: "",
         output_select: "",
         visible: isVisible,
+        // The window in use: of two windows that each play a video, the app follows this one.
+        focused: typeof document.hasFocus === "function" ? Boolean(document.hasFocus()) : true,
         url: currentUrl,
         title: document.title || "",
         currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
