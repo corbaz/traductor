@@ -226,7 +226,7 @@ class YoutubePreBufferOrchestrator:
         self._route_guard.restore_previous_output()
 
     def set_output_device(self, output_device_id: str) -> None:
-        """The running dub goes on through another output, from its next sentence on."""
+        """The running dub goes on through another output, the sentence being said included."""
         with self._lock:
             if self._status in (SessionStatus.ACTIVE, SessionStatus.PREPARING) and output_device_id:
                 self._output_device_id = str(output_device_id)
@@ -275,21 +275,39 @@ class YoutubePreBufferOrchestrator:
         sample_rate: int,
         should_abort: Callable[[], bool],
     ) -> float:
-        try:
-            played = self._playback.play_pcm(  # type: ignore[call-arg]
-                output_device_id=output_device_id,
-                samples=samples,
-                sample_rate=sample_rate,
-                should_abort=should_abort,
-            )
-            return float(played) if isinstance(played, (int, float)) else (samples.shape[0] / float(sample_rate))
-        except TypeError:
-            self._playback.play_pcm(
-                output_device_id=output_device_id,
-                samples=samples,
-                sample_rate=sample_rate,
-            )
-            return samples.shape[0] / float(sample_rate) if sample_rate > 0 else 0.0
+        """Say `samples` on the dub's output and tell how much of it was heard.
+
+        `output_device_id` is the output the dub started on. When another one is chosen meanwhile,
+        what is left of the sentence moves to it at once.
+        """
+        heard_sec = 0.0
+        while True:
+            device = self._output_device_id or output_device_id
+            rest = samples[int(heard_sec * sample_rate) :]
+            if rest.shape[0] == 0:
+                return heard_sec
+
+            def _moved(playing_on: str = device) -> bool:
+                return (self._output_device_id or output_device_id) != playing_on
+
+            try:
+                played = self._playback.play_pcm(  # type: ignore[call-arg]
+                    output_device_id=device,
+                    samples=rest,
+                    sample_rate=sample_rate,
+                    should_abort=lambda: should_abort() or _moved(),
+                )
+            except TypeError:
+                # A player that cannot be interrupted says the whole of it where it started.
+                self._playback.play_pcm(
+                    output_device_id=device,
+                    samples=rest,
+                    sample_rate=sample_rate,
+                )
+                return samples.shape[0] / float(sample_rate) if sample_rate > 0 else 0.0
+            heard_sec += float(played) if isinstance(played, (int, float)) else rest.shape[0] / float(sample_rate)
+            if should_abort() or not _moved():
+                return heard_sec
 
     def _fetch_cues_browser_first(
         self,
@@ -1649,7 +1667,7 @@ class YoutubePreBufferOrchestrator:
                         return False
 
                     played_sec = self._play_interruptible(
-                        self._output_device_id or headset_output_id, rem_pcm, p_sr, _should_abort_resume
+                        headset_output_id, rem_pcm, p_sr, _should_abort_resume
                     )
                     post_sec, post_playing, anchor_pos, anchor_wall = self._read_video_sec(
                         anchor_pos, anchor_wall
@@ -1794,7 +1812,7 @@ class YoutubePreBufferOrchestrator:
                     return False
 
                 played_sec = self._play_interruptible(
-                    self._output_device_id or headset_output_id,
+                    headset_output_id,
                     pcm_to_play,
                     chunk.sample_rate,
                     _should_abort_cue,

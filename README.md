@@ -33,7 +33,7 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 
 **The video's own sound during our dub** — the extension mutes the video's tab (as the tab's own speaker button does), so nothing of the video reaches any sound device, and gives the sound back when our dub ends; a tab you muted yourself stays muted. The system's default output is not touched. Only when the app has to listen to the video's sound (no audio track to read, no captions) is that sound sent to the silent device, as before; another program that replays that device would then be heard.
 
-**Where our voice comes out** — any sound output the machine has enabled (headset, TV, speakers; virtual cables are left out). It is chosen with the pill's `Salida ▾` button, in the window's `Output` list or in the tray menu's `Audio Output`: the three are the same choice, it is saved, and a dub that is running goes on through the new output from its next sentence.
+**Where our voice comes out** — any sound output the machine has enabled (headset, TV, speakers; virtual cables are left out). It is chosen with the pill's `Salida ▾` button, in the window's `Output` list or in the tray menu's `Audio Output`: the three are the same choice, it is saved, and a dub that is running moves to the new output at once, in the middle of a sentence too.
 
 **Two tabs** — the app follows the tab you last acted in (its pill, play, a seek) while it stays in front and our dub runs for it; another tab that merely plays does not take the dub away.
 

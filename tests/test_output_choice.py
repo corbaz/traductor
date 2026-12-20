@@ -174,6 +174,55 @@ def test_a_dub_that_is_running_goes_on_through_the_output_chosen_meanwhile(bridg
         tab.join(timeout=1.0)
 
 
+class _SlowSpeaker:
+    """Takes a second and a half over a sentence, and stops when told to, saying how much was heard."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int]] = []
+
+    def play_pcm(self, output_device_id: str, samples: np.ndarray, sample_rate: int, should_abort=None) -> float:
+        self.calls.append((output_device_id, int(samples.shape[0])))
+        whole = samples.shape[0] / float(sample_rate)
+        for step in range(150):
+            if should_abort is not None and should_abort():
+                return whole * step / 150.0
+            time.sleep(0.01)
+        return whole
+
+    def stop(self) -> None:
+        return None
+
+
+def test_the_sentence_being_said_moves_to_the_chosen_output_at_once(bridge, tmp_path: Path) -> None:
+    stop, seen, speaker = threading.Event(), [], _SlowSpeaker()
+    tab = _playing_tab(bridge, stop, seen)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: _Tts(),
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    try:
+        orch.start(youtube_url="https://www.youtube.com/watch?v=GGG77777777", headset=HEADSET, sink=SINK)
+        assert _until(lambda: len(speaker.calls) == 1, timeout=8.0)
+        time.sleep(0.3)
+        orch.set_output_device("sd:21")
+        # The next sentence is seconds away: a second call this soon is the rest of this one.
+        assert _until(lambda: len(speaker.calls) >= 2, timeout=1.0)
+        (first_device, whole), (second_device, rest) = speaker.calls[:2]
+        assert (first_device, second_device) == (HEADSET.output_device_id, "sd:21")
+        assert 0 < rest < whole  # what was left of the sentence, not the sentence again
+    finally:
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
+
+
 def test_an_output_chosen_while_nothing_plays_is_not_kept_for_the_next_dub(tmp_path: Path) -> None:
     orch = YoutubePreBufferOrchestrator(
         route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
