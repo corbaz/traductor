@@ -1,7 +1,8 @@
 """Stamp the build version, `yy.mmdd.hhmm` in Buenos Aires time, on the app and the browser extension.
 
-Run by `.githooks/pre-commit` on every commit; `.githooks/pre-push` tags the pushed commit with
-the same stamp (`--print` gives it without writing anything).
+Run by `.githooks/pre-commit` on every commit. `.githooks/pre-push` tags the pushed commit with
+the stamp of the moment of the push (`--print` gives it without writing anything), which is later
+than the stamp the commit itself carries and shows.
 """
 
 from __future__ import annotations

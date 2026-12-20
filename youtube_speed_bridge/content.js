@@ -56,6 +56,8 @@
   let outputAsked = { id: "", until: 0 }; // the output just chosen here, shown until the app has taken it
   let tabMuteAsked = null; // what was last asked of this tab's own mute: true, false, or nothing yet
   let tabMuteFailed = false; // the browser would not mute the tab: the app is told, and uses its own way
+  let tabMuteRetryAt = 0; // a request the browser refused is made again, but not on every tick
+  const TAB_MUTE_RETRY_MS = 2000;
   let pausedByApp = false; // the app paused the video (it is reading ahead), not the viewer
 
   // The viewer's subtitles switch: YouTube's own subtitles, on (the default) or off. Kept between
@@ -270,10 +272,16 @@
   // speaker button does, so nothing of it reaches any sound device. Asked of the background
   // script, which gives the sound back only to a tab this extension muted.
   function followTabMute(wanted) {
-    if (wanted === tabMuteAsked) {
+    if (wanted === tabMuteAsked || Date.now() < tabMuteRetryAt) {
       return;
     }
     tabMuteAsked = wanted;
+    const refused = () => {
+      if (tabMuteAsked === wanted) {
+        tabMuteAsked = null; // asked again later: a tab left sounding, or left muted, is worse
+        tabMuteRetryAt = Date.now() + TAB_MUTE_RETRY_MS;
+      }
+    };
     try {
       chrome.runtime.sendMessage({ type: "traductor_tab_mute", muted: wanted }, (resp) => {
         let failed = false;
@@ -285,9 +293,13 @@
         if (wanted) {
           tabMuteFailed = failed;
         }
+        if (failed) {
+          refused();
+        }
       });
     } catch (_e) {
       tabMuteFailed = tabMuteFailed || wanted;
+      refused();
     }
   }
 

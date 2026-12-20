@@ -56,6 +56,8 @@ _STALE_SENTENCE_SEC = 4.0
 _CHUNK_GRACE_SEC = 0.35
 # How long the video waits for a sentence's voice before the dub looks again at what to do.
 _CHUNK_WAIT_SEC = 25.0
+# One sentence that takes this long to prepare is not coming: its voice does not answer.
+_CHUNK_STUCK_SEC = 90.0
 # The fastest a browser plays a video. Used when the viewer's speed is not known (no browser bridge).
 _MAX_VIDEO_SPEED = 4.0
 # How far ahead of a sentence its pace is planned.
@@ -162,6 +164,7 @@ class YoutubePreBufferOrchestrator:
         self._stop_event = threading.Event()
         # Since when the sentences being prepared only fail; None while they come out.
         self._producer_failing_since: float | None = None
+        self._producer_building_since: float | None = None
         # Where the running dub's voice comes out; None while nothing is dubbed.
         self._output_device_id: str | None = None
         self._playback_abort_event = threading.Event()
@@ -718,6 +721,7 @@ class YoutubePreBufferOrchestrator:
             self._stop_event.clear()
             self._set_status(SessionStatus.PREPARING)
             self._producer_failing_since = None
+            self._producer_building_since = None
             # From here on an output chosen meanwhile stands: the dub starts on it.
             self._output_device_id = headset.output_device_id
 
@@ -1289,6 +1293,7 @@ class YoutubePreBufferOrchestrator:
                     self._buffer_cond.wait(timeout=0.25)
                     continue
 
+            self._producer_building_since = time.monotonic()
             try:
                 chunk = self._build_chunk(
                     segments_snapshot,
@@ -1314,6 +1319,8 @@ class YoutubePreBufferOrchestrator:
                 if self._on_error and not self._stop_event.is_set():
                     self._on_error(f"Lookahead buffer warning: {exc}")
                 time.sleep(0.2)
+            finally:
+                self._producer_building_since = None
 
     def _read_video_sec(
         self,
@@ -1896,6 +1903,10 @@ class YoutubePreBufferOrchestrator:
         # playback loop has to look at (a stop, another voice, a seek, another video) or when
         # nobody is preparing sentences any more (a voice that only fails counts as nobody).
         video_gen = self._video_generation
+        if self._transport_abort_reason == "seek":
+            # A seek from before this wait: the playback loop has looked at it already. Left
+            # standing, it would end every wait at once and the video would go on by jolts.
+            self._transport_abort_reason = ""
         rebuffer_paused = self._pause_video()
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(busy_message="Leyendo lo que sigue...")
@@ -1925,10 +1936,13 @@ class YoutubePreBufferOrchestrator:
                 self._resume_video_reliably()
 
     def _sentences_are_being_prepared(self) -> bool:
-        """Somebody is preparing sentences, and they are not only failing for a whole wait."""
+        """Somebody is preparing sentences: not only failing for a whole wait, nor stuck on one."""
         producer = self._producer_thread
         if producer is None or not producer.is_alive():
             return False
+        building_since = self._producer_building_since
+        if building_since is not None and (time.monotonic() - building_since) >= _CHUNK_STUCK_SEC:
+            return False  # its voice neither answers nor fails
         failing_since = self._producer_failing_since
         return failing_since is None or (time.monotonic() - failing_since) < _CHUNK_WAIT_SEC
 

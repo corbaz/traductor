@@ -180,3 +180,84 @@ def test_a_sentence_whose_voice_keeps_failing_is_not_waited_for_ever(bridge, tmp
         orch.stop()
         stop.set()
         tab.join(timeout=1.0)
+
+
+class _HungTts(_Tts):
+    """The voice of the second sentence never answers: no sound, no error."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()
+
+    def synthesize_spanish(self, spanish_text: str, length_scale: float = 1.0):
+        if "tarda" in spanish_text:
+            self.release.wait()
+        return super().synthesize_spanish(spanish_text, length_scale)
+
+
+def test_a_sentence_whose_voice_never_answers_is_not_waited_for_ever(bridge, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(orchestrator_module, "_CHUNK_WAIT_SEC", 0.3)
+    monkeypatch.setattr(orchestrator_module, "_CHUNK_STUCK_SEC", 1.0, raising=False)
+    stop, seen, speaker, tts = threading.Event(), [], _Speaker(), _HungTts()
+    tab = _playing_tab(bridge, stop, seen)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: tts,
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    try:
+        orch.start(youtube_url=URL, headset=HEADSET, sink=SINK)
+        assert _until(lambda: any(t["busy"] == WAITING for t in seen), timeout=12.0)
+        assert _until(lambda: seen[-1]["busy"] == "" and not seen[-1]["paused"], timeout=6.0), seen[-1]
+        time.sleep(1.0)
+        assert seen[-1]["busy"] == "" and not seen[-1]["paused"]  # and it stays so
+    finally:
+        tts.release.set()
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
+
+
+def test_a_seek_made_before_a_late_sentence_does_not_let_the_video_go_on_without_it(
+    bridge, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(orchestrator_module, "_CHUNK_WAIT_SEC", 0.3)
+    stop, seen, speaker, tts = threading.Event(), [], _Speaker(), _LateTts()
+    tab = _playing_tab(bridge, stop, seen)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: tts,
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    try:
+        orch.start(youtube_url=URL, headset=HEADSET, sink=SINK)
+        # Between the first sentence and the late one the viewer moves the video a little.
+        assert _until(lambda: speaker.played == 1 and seen[-1]["pos"] >= 2.5 and not seen[-1]["paused"], timeout=12.0)
+        _sync(bridge, tab_id=77, url=URL, currentTime=seen[-1]["pos"], event="seeked")
+
+        assert _until(lambda: any(tick["busy"] == WAITING for tick in seen), timeout=15.0)
+        time.sleep(0.3)
+        waited_at = seen[-1]["pos"]
+        time.sleep(1.5)
+        assert seen[-1]["busy"] == WAITING and seen[-1]["paused"] is True
+        assert abs(seen[-1]["pos"] - waited_at) < 0.3  # the video did not go on without the voice
+
+        tts.release.set()
+        assert _until(lambda: speaker.played == 3, timeout=10.0)
+    finally:
+        tts.release.set()
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)

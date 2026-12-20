@@ -304,7 +304,7 @@ function makePage(source, options) {
   });
   win.window = win;
 
-  const state = { failing: false, reply: null, lastError: null };
+  const state = { failing: false, refuseTabMute: false, reply: null, lastError: null };
   const storage = Object.assign({}, opts.storage || {});
   const runtime = {
     id: "extension-id",
@@ -320,6 +320,10 @@ function makePage(source, options) {
         state.lastError = { message: "Could not establish connection. Receiving end does not exist." };
         cb(undefined);
         state.lastError = null;
+        return;
+      }
+      if (state.refuseTabMute && msg && msg.type === "traductor_tab_mute") {
+        cb({ ok: false });
         return;
       }
       cb({ ok: true, data: state.reply });

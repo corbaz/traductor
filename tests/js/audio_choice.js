@@ -791,4 +791,23 @@ function dubbing(at) {
   check("a_tab_tells_its_window_is_not_in_use", s.payload().focused === false, JSON.stringify(s.payload().focused));
 })();
 
+// A tab the browser would not mute is asked again, now and then, until it is muted.
+(function aRefusedTabMuteIsAskedAgain() {
+  const asked = (s) => s.env.sent.filter((m) => m && m.type === "traductor_tab_mute" && m.muted === true).length;
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  s.run(1000);
+  s.env.state.refuseTabMute = true;
+  s.audioButton("ours").click();
+  s.session("active", { mute_original: true });
+  s.run(7000);
+  check("a_refused_tab_mute_is_told_to_the_app", s.payload().mutes_tab === false, s.payload().mutes_tab);
+  check("a_refused_tab_mute_is_asked_again_now_and_then", asked(s) >= 2 && asked(s) <= 5, asked(s));
+  s.env.state.refuseTabMute = false;
+  s.run(3000);
+  const once = asked(s);
+  check("a_tab_muted_at_last_is_told_to_the_app", s.payload().mutes_tab === true, s.payload().mutes_tab);
+  s.run(5000);
+  check("a_tab_muted_at_last_is_not_asked_again", asked(s) === once, asked(s) + " after " + once);
+})();
+
 process.stdout.write(JSON.stringify(checks));

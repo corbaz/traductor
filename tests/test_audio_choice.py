@@ -138,6 +138,10 @@ CHECKS = [
     "a_seek_that_never_ends_is_not_waited_for_ever",
     "a_tab_tells_its_window_is_in_use",
     "a_tab_tells_its_window_is_not_in_use",
+    "a_refused_tab_mute_is_told_to_the_app",
+    "a_refused_tab_mute_is_asked_again_now_and_then",
+    "a_tab_muted_at_last_is_told_to_the_app",
+    "a_tab_muted_at_last_is_not_asked_again",
 ]
 
 
