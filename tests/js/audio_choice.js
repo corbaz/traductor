@@ -556,4 +556,57 @@ function dubbing(at) {
     dubbed.payload().video_lang === "en", dubbed.payload().video_lang);
 })();
 
+// The page is loaded again while the app is already dubbing this video: the app holds nothing and
+// sends no play, so a video the pill stopped for our dub goes on by itself.
+(function pageLoadedAgainWhileTheAppDubs() {
+  const english = () => ({ audio: AUDIO.single(), captions: [caption("en", true)] });
+  const s = open(english(), { session: "active", at: 0 });
+  s.run(5000);
+  check("a_page_loaded_again_while_the_app_dubs_plays_on_with_our_voices",
+    s.wish() === "ours" && !s.env.video.paused && !s.env.video.muted,
+    `${s.payload().audio_wish} paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+  const still = open(english(), { session: "active", at: 40, paused: true });
+  still.run(5000);
+  check("a_page_loaded_again_with_the_video_paused_stays_paused",
+    still.wish() === "ours" && still.env.video.paused && !still.env.video.muted,
+    `${still.payload().audio_wish} paused=${still.env.video.paused} muted=${still.env.video.muted}`);
+  // The usual start: the app holds the video while it prepares, and its own play starts it.
+  const usual = open(english(), { at: 0 });
+  usual.run(1000);
+  usual.session("preparing", { hold_paused_at: 0, busy_message: "Preparando..." });
+  usual.run(1000);
+  usual.session("active");
+  usual.run(400);
+  check("a_video_the_app_held_waits_for_the_apps_own_play", usual.env.video.paused && !usual.env.video.muted,
+    `paused=${usual.env.video.paused} muted=${usual.env.video.muted}`);
+  usual.session("active", { action: "play" });
+  usual.run(200);
+  check("the_apps_play_starts_the_video_it_held", !usual.env.video.paused);
+})();
+
+// Between the last thing the app says while it prepares and its word that the dub is on, the pill
+// keeps what it showed: no blink back to "nothing going on".
+(function noBlinkBetweenPreparingAndDubbing() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  s.run(3000);
+  s.audioButton("ours").click();
+  s.session("preparing", { hold_paused_at: 75, busy_message: "Preparando la voz (2/2)..." });
+  s.run(9000);
+  const shown = () => `${s.env.hud().getAttribute("data-state")}/${s.node("data-role", "status").textContent}`;
+  const before = shown();
+  s.session("preparing", { action: "play" }); // the app starts the video; its "active" comes a moment later
+  s.run(200);
+  s.session("preparing");
+  s.run(200);
+  check("the_pill_keeps_its_message_until_the_app_says_the_dub_is_on",
+    before === "busy/Preparando la voz (2/2)..." && shown() === before, `${before} -> ${shown()}`);
+  s.session("active");
+  s.run(400);
+  check("the_pill_shows_our_voice_once_the_dub_is_on", shown() === "running/Nuestra voz", shown());
+  s.audioButton("original").click();
+  s.session("idle");
+  s.run(600);
+  check("the_kept_message_is_gone_once_our_dub_is_left", s.env.hud().getAttribute("data-state") === "idle", shown());
+})();
+
 process.stdout.write(JSON.stringify(checks));

@@ -50,6 +50,7 @@
   let serverHolding = false;
   let mutedByHold = false;
   let pausedByHold = false;
+  let lastBusyText = ""; // what the app last said it was doing
   let pausedByApp = false; // the app paused the video (it is reading ahead), not the viewer
 
   // The viewer's subtitles switch: YouTube's own subtitles, on (the default) or off. Kept between
@@ -221,7 +222,9 @@
     }
   }
 
-  function releaseFreeze(video) {
+  // `oursAlone`: the app was dubbing this video already and never held it, so no play comes
+  // from it: a video stopped here for our dub goes on by itself.
+  function releaseFreeze(video, oursAlone) {
     serverHolding = false;
     localHoldUntil = 0;
     if (mutedByHold && video) {
@@ -230,12 +233,14 @@
     }
     if (pausedByHold || pausedByApp) {
       const leavingOurDub = choice.audio !== "ours";
+      const playOn = leavingOurDub || (pausedByHold && Boolean(oursAlone));
       pausedByHold = false;
       if (leavingOurDub) {
         pausedByApp = false;
       }
-      // Our dub is not coming, or is left: a video that we paused goes on as the viewer had it.
-      if (video && video.paused && leavingOurDub) {
+      // Our dub is not coming, is left, or was on already: a video that we paused goes on as
+      // the viewer had it.
+      if (video && video.paused && playOn) {
         const playing = video.play();
         if (playing && typeof playing.catch === "function") {
           playing.catch(() => {});
@@ -257,6 +262,7 @@
   const TRACK_LOAD_MS = 6000;
   const TRACK_SELECT_MS = 5000; // our own selection is given this long to show up as current
   const APP_FOLLOW_MS = 6000; // the app is given this long to follow a choice
+  const APP_TURN_MS = 1500; // an app that starts our dub again says so within this (it polls every 450 ms)
   const FROM_START_SEC = 10; // our dub asked for this early in a video starts from 0:00
   const PREPARING_TEXT = "Preparando nuestra voz...";
   let audioReport = null; // last answer of audio_tracks.js
@@ -1370,9 +1376,18 @@
     const preparing = here && session === "preparing";
     const dubbing = here && (hudModel.controlling || session === "active");
     const ours = choice.audio === "ours";
+    // The app's last word while it prepares stays until it says the dub is on: its "active"
+    // comes a moment after it stops saying what it is doing.
+    if (hudModel.busyMessage) {
+      lastBusyText = hudModel.busyMessage;
+    } else if (!preparing || !ours) {
+      lastBusyText = "";
+    }
     const activeBusy = offline
       ? ""
-      : hudModel.busyMessage || (Date.now() < optimisticBusyUntil ? optimisticBusyText : "");
+      : hudModel.busyMessage ||
+        (Date.now() < optimisticBusyUntil ? optimisticBusyText : "") ||
+        (ours && preparing ? lastBusyText : "");
     const busy = Boolean(activeBusy);
     const video = findMainVideo();
     // The first button mirrors YouTube's own: a pause while the video plays, a play while it waits.
@@ -1717,14 +1732,19 @@
           // An app that has just been asked for our dub is still idle: the freeze waits for it.
           const appOnItsWay =
             choice.audio === "ours" && !choice.appSeen && Date.now() - choice.at < APP_FOLLOW_MS;
+          // An app dubbing already (the page was loaded again) holds nothing and sends no play.
+          // It is told from one about to start again, which says so within APP_TURN_MS.
+          const heldByApp = serverHolding;
+          const appDubbing = latestState.session_state === "active" && !data.busy_message;
+          const appDubbingAlready = appDubbing && !heldByApp && Date.now() - choice.at >= APP_TURN_MS;
           if (
             serverHolding ||
             (localHoldUntil > 0 &&
               (data.action === "play" ||
                 (latestState.session_state === "idle" && !appOnItsWay) ||
-                (latestState.session_state === "active" && !data.busy_message)))
+                (appDubbing && (choice.audio !== "ours" || appDubbingAlready))))
           ) {
-            releaseFreeze(video);
+            releaseFreeze(video, appDubbingAlready && data.action !== "pause");
           }
           if (!isFreezeActive()) {
             if (typeof data.seek_to === "number" && Number.isFinite(data.seek_to)) {

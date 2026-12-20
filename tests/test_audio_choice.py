@@ -104,6 +104,13 @@ CHECKS = [
     "a_video_without_automatic_captions_is_in_the_language_of_its_audios_own_captions",
     "a_video_whose_language_nothing_tells_is_left_as_it_is",
     "the_original_audio_track_still_tells_the_language_first",
+    "a_page_loaded_again_while_the_app_dubs_plays_on_with_our_voices",
+    "a_page_loaded_again_with_the_video_paused_stays_paused",
+    "a_video_the_app_held_waits_for_the_apps_own_play",
+    "the_apps_play_starts_the_video_it_held",
+    "the_pill_keeps_its_message_until_the_app_says_the_dub_is_on",
+    "the_pill_shows_our_voice_once_the_dub_is_on",
+    "the_kept_message_is_gone_once_our_dub_is_left",
 ]
 
 
