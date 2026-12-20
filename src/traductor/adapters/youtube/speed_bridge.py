@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import html
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -120,6 +121,8 @@ class YoutubeSpeedBridgeServer:
         self._pending_seek_sec: float | None = None
         # The video's own sound during our dub: a tab that can mute itself is told to.
         self._tab_can_mute = False
+        # How loud the player's own volume bar is set in the tab followed, 0.0 (muted) to 1.0.
+        self._voice_volume = 1.0
         self._mute_original = False
 
         self._active_tab_id: int | None = None
@@ -158,6 +161,12 @@ class YoutubeSpeedBridgeServer:
         """Whether the tab followed, still reporting, silences its own sound when told to."""
         with self._lock:
             return self._tab_can_mute and (time.monotonic() - self._last_tick_wall) <= _CONNECTION_TTL_SEC
+
+    @property
+    def voice_volume(self) -> float:
+        """How loud our voice is to be: what the volume bar of the tab followed says."""
+        with self._lock:
+            return self._voice_volume
 
     def set_mute_original(self, muted: bool) -> None:
         """Tell the tab followed to silence the video's own sound (our dub replaces it), or not."""
@@ -616,6 +625,9 @@ class YoutubeSpeedBridgeServer:
                 self._active_tab_priority = 4 if (claimed and is_foreground) else incoming_priority
                 self._active_tab_wall = now
             self._tab_can_mute = bool(data.get("mutes_tab"))
+            volume = data.get("volume")
+            if isinstance(volume, (int, float)) and not isinstance(volume, bool) and math.isfinite(volume):
+                self._voice_volume = min(1.0, max(0.0, float(volume)))
 
             if wish_direction and wish_direction != self._video_direction:
                 # Told before a voice asked for in the same tick, so that voice is looked for in

@@ -1,5 +1,5 @@
 // Content script on youtube.com: the pill over the video.
-// - Controls: [▶ / ⏸] [■] | Audio: [Original | YouTube | Nuestra voz] | [Español | English] (only on
+// - Controls: [▶ / ⏸] [■] | Audio: [Original YouTube | YouTube | Nuestra voz] | [Español | English] (only on
 //   a video in Spanish) | [Voz masculina | Voz femenina] | [voice ▾] | [Subtítulos] | [↻] | [status]
 // - What is heard is chosen here, per video: YouTube's own track in the viewer's language when the
 //   video brings one, our voices otherwise. The app is told the choice and follows it.
@@ -271,6 +271,25 @@
   // The video's own sound while our dub replaces it: the whole tab is muted, as the tab's own
   // speaker button does, so nothing of it reaches any sound device. Asked of the background
   // script, which gives the sound back only to a tab this extension muted.
+  // How loud the player's own volume bar is set, 0 (muted) to 1: our voice is played that loud,
+  // since the tab is muted while it replaces the video's sound. The bar itself is read (what the
+  // <video> plays at is lower on videos YouTube evens out), the <video> only when there is no bar.
+  function playerVolume(video) {
+    if (!video || video.muted) {
+      return video ? 0 : 1;
+    }
+    let shown = NaN;
+    try {
+      const bar = document.querySelector(".ytp-volume-panel");
+      const now = bar ? bar.getAttribute("aria-valuenow") : null;
+      shown = now === null || now === "" ? NaN : Number(now) / 100;
+    } catch (_e) {
+      shown = NaN;
+    }
+    const volume = Number.isFinite(shown) ? shown : Number.isFinite(video.volume) ? video.volume : 1;
+    return Math.min(1, Math.max(0, volume));
+  }
+
   function followTabMute(wanted) {
     if (wanted === tabMuteAsked || Date.now() < tabMuteRetryAt) {
       return;
@@ -529,7 +548,7 @@
   }
 
   // The track the choice needs: YouTube's own for "youtube", the video's original for our dub and
-  // for "Original" asked by hand. The rule leaving a video as it is touches nothing.
+  // for "Original YouTube" asked by hand. The rule leaving a video as it is touches nothing.
   function wantedTrack(facts) {
     if (choice.audio === "youtube") {
       return trackIn(facts, choice.target);
@@ -1235,7 +1254,7 @@
     // What is heard. The three stay on show, so it is plain what else there is to pick.
     const audioLabel = makeEl("span", "tr-label", "Audio");
     const audioOriginal = tagged(
-      makeButton("tr-seg-btn active", "set_audio", "El audio original del video", "Original"),
+      makeButton("tr-seg-btn active", "set_audio", "El audio original del video", "Original YouTube"),
       "data-audio",
       "original"
     );
@@ -1590,7 +1609,7 @@
         : ours && dubbing
         ? "Nuestra voz"
         : heard === "original"
-        ? "Original"
+        ? "Original YouTube"
         : "";
     const statusText = offline ? "App apagada" : activeBusy || heardText;
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
@@ -1780,6 +1799,7 @@
         dub_direction: facts.known ? dubDirection(facts, choice.target) : "",
         dub_from: choice.audio === "ours" ? choice.dubFrom : 0,
         mutes_tab: !tabMuteFailed, // this tab silences the video's own sound itself when told to
+        volume: playerVolume(video), // our voice is as loud as the player's volume bar says
         video_lang: facts.videoLang,
         audio_track_name: youtubeTrack ? youtubeTrack.name : ""
       },

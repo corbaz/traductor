@@ -459,7 +459,7 @@ const spanishCaptions = () => [caption("es", true)];
   s.run(1000);
   const texts = ["original", "youtube", "ours"].map((k) => (s.audioButton(k) ? s.audioButton(k).textContent : ""));
   check("audio_switch_reads_original_youtube_nuestra_voz",
-    texts.join("|") === "Original|YouTube|Nuestra voz", texts.join("|"));
+    texts.join("|") === "Original YouTube|YouTube|Nuestra voz", texts.join("|"));
   const male = s.node("data-gender", "Male");
   const female = s.node("data-gender", "Female");
   check("gender_switch_reads_voz_masculina_voz_femenina",
@@ -821,7 +821,7 @@ function dubbing(at) {
   s.node("data-action", "stop").click();
   s.session("idle");
   s.run(1000);
-  check("the_pill_says_original_once_our_voice_is_stopped", said() === "Original", said());
+  check("the_pill_says_original_once_our_voice_is_stopped", said() === "Original YouTube", said());
   s.audioButton("youtube").click();
   s.run(1500);
   check("the_pill_says_youtube_when_its_track_is_heard_again", said() === "YouTube \u00b7 Espa\u00f1ol", said());
@@ -837,6 +837,37 @@ function dubbing(at) {
   const rule = at < 0 ? "" : css.slice(at, css.indexOf("}", at));
   check("the_version_is_green", rule.includes("color: #34D399;"), rule || "(no rule)");
   check("the_version_is_larger", rule.includes("font-size: 13px;") && rule.includes("font-weight: 700;"), rule || "(no rule)");
+})();
+
+// The button of the video's own sound is called "Original YouTube".
+(function theOriginalButtonIsCalledOriginalYouTube() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  const names = ["original", "youtube", "ours"].map((a) => s.audioButton(a).textContent).join("|");
+  check("the_audio_buttons_are_named", names === "Original YouTube|YouTube|Nuestra voz", names);
+})();
+
+// The tab tells how loud the player's own volume bar is set, for our voice to follow it.
+(function theTabTellsThePlayersVolume() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.env.video.volume = 0.535; // what the element plays at: YouTube evens out loud videos
+  const bar = s.env.doc.createElement("div");
+  bar.className = "ytp-volume-panel";
+  bar.setAttribute("aria-valuenow", "60");
+  s.env.doc.body.appendChild(bar);
+  s.run(600);
+  check("the_tab_tells_the_volume_the_bar_shows", s.payload().volume === 0.6, JSON.stringify(s.payload().volume));
+  bar.setAttribute("aria-valuenow", "25");
+  s.run(600);
+  check("the_tab_tells_a_volume_just_changed", s.payload().volume === 0.25, JSON.stringify(s.payload().volume));
+  s.env.video.muted = true;
+  s.run(600);
+  check("a_muted_player_is_told_as_no_volume", s.payload().volume === 0, JSON.stringify(s.payload().volume));
+
+  const bare = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  bare.env.video.volume = 0.8;
+  bare.run(600);
+  check("without_the_bar_the_videos_own_volume_is_told", bare.payload().volume === 0.8, JSON.stringify(bare.payload().volume));
 })();
 
 process.stdout.write(JSON.stringify(checks));

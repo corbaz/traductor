@@ -19,7 +19,7 @@ A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**)
 
 The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config & Doctor** tab checks it) draws a small pill on every YouTube video. It reloads itself when the app is newer than it.
 
-**What you hear** — `Original | YouTube | Nuestra voz`, chosen by itself on each video:
+**What you hear** — `Original YouTube | YouTube | Nuestra voz`, chosen by itself on each video:
 
 1. **English video with a Spanish audio track**: YouTube's Spanish track is selected as the video loads, where the video is.
 2. **English video without one**: our voices start by themselves from where the video is (from 0:00 on a video that has just begun), with a man's or a woman's voice after the speaker.
@@ -33,7 +33,7 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 
 **The video's own sound during our dub** — the extension mutes the video's tab (as the tab's own speaker button does), so nothing of the video reaches any sound device, and gives the sound back when our dub ends; a tab you muted yourself stays muted. The system's default output is not touched. Only when the app has to listen to the video's sound (no audio track to read, no captions) is that sound sent to the silent device, as before; another program that replays that device would then be heard.
 
-**The video's own sound when nothing is dubbed** — with no dub and no listening running, the app never leaves the system's default output on the silent virtual cable (a video gone back to its own sound would not be heard): it gives the default back to the output chosen for our voice. The pill says what is heard (`Original`, `YouTube · Español` or `Nuestra voz`), also once our voice has been stopped.
+**The video's own sound when nothing is dubbed** — with no dub and no listening running, the app never leaves the system's default output on the silent virtual cable (a video gone back to its own sound would not be heard): it gives the default back to the output chosen for our voice. The pill says what is heard (`Original YouTube`, `YouTube · Español` or `Nuestra voz`), also once our voice has been stopped. **How loud our voice is** — as loud as the video's own volume bar says, and silent when that bar is muted: the tab is muted while our voice replaces the video's sound, so the bar (and the keyboard's volume keys on the player) turns our voice up and down instead, also in the middle of a sentence.
 
 **Where our voice comes out** — any sound output the machine has enabled (headset, TV, speakers; virtual cables are left out). It is chosen with the pill's `Salida ▾` button, in the window's `Output` list or in the tray menu's `Audio Output`: the three are the same choice, it is saved, and a dub that is running moves to the new output at once, in the middle of a sentence too.
 

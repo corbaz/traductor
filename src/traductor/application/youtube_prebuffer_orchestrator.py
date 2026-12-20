@@ -167,6 +167,7 @@ class YoutubePreBufferOrchestrator:
         self._producer_building_since: float | None = None
         # Where the running dub's voice comes out; None while nothing is dubbed.
         self._output_device_id: str | None = None
+        self._voice_volume_set: float | None = None
         self._playback_abort_event = threading.Event()
         self._transport_abort_reason = ""
         self._buffer_cond = threading.Condition()
@@ -228,6 +229,7 @@ class YoutubePreBufferOrchestrator:
         """The video's own sound is heard again: its tab is no longer muted, the system's sound is back."""
         if self._speed_bridge is not None:
             self._speed_bridge.set_mute_original(False)
+        self._voice_at_full_volume()
         self._route_guard.restore_previous_output()
 
     def set_output_device(self, output_device_id: str) -> None:
@@ -273,6 +275,23 @@ class YoutubePreBufferOrchestrator:
             self._transport_abort_reason = "seek"
             self._playback_abort_event.set()
 
+    def _follow_voice_volume(self) -> None:
+        """Our voice is as loud as the volume bar of the video says (its tab is muted meanwhile)."""
+        set_volume = getattr(self._playback, "set_volume", None)
+        if set_volume is None or self._speed_bridge is None:
+            return
+        volume = self._speed_bridge.voice_volume
+        if isinstance(volume, float) and volume != self._voice_volume_set:
+            self._voice_volume_set = volume
+            set_volume(volume)
+
+    def _voice_at_full_volume(self) -> None:
+        """Whatever is played next through the same output is not left turned down."""
+        set_volume = getattr(self._playback, "set_volume", None)
+        if set_volume is not None and self._voice_volume_set is not None:
+            set_volume(1.0)
+        self._voice_volume_set = None
+
     def _play_interruptible(
         self,
         output_device_id: str,
@@ -295,12 +314,17 @@ class YoutubePreBufferOrchestrator:
             def _moved(playing_on: str = device) -> bool:
                 return (self._output_device_id or output_device_id) != playing_on
 
+            def _cut() -> bool:
+                self._follow_voice_volume()  # the bar is followed while the sentence is said
+                return should_abort() or _moved()
+
+            self._follow_voice_volume()
             try:
                 played = self._playback.play_pcm(  # type: ignore[call-arg]
                     output_device_id=device,
                     samples=rest,
                     sample_rate=sample_rate,
-                    should_abort=lambda: should_abort() or _moved(),
+                    should_abort=_cut,
                 )
             except TypeError:
                 # A player that cannot be interrupted says the whole of it where it started.
@@ -1577,6 +1601,7 @@ class YoutubePreBufferOrchestrator:
         paused_resume_state: tuple[int, FloatAudio, int, float, float] | None = None
 
         while not self._stop_event.is_set():
+            self._follow_voice_volume()
             # 1. Process any pending live voice switch cleanly (with spinner & guaranteed resume!)
             pending_vs = self._pending_voice_switch
             if pending_vs is not None:

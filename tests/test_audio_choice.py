@@ -146,6 +146,11 @@ CHECKS = [
     "the_pill_says_youtube_when_its_track_is_heard_again",
     "the_version_is_green",
     "the_version_is_larger",
+    "the_audio_buttons_are_named",
+    "the_tab_tells_the_volume_the_bar_shows",
+    "the_tab_tells_a_volume_just_changed",
+    "a_muted_player_is_told_as_no_volume",
+    "without_the_bar_the_videos_own_volume_is_told",
 ]
 
 

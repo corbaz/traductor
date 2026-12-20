@@ -67,8 +67,11 @@ class _LateTts(_Tts):
         return super().synthesize_spanish(text, length_scale)
 
 
-def _playing_tab(server, stop: threading.Event, seen: list[dict]) -> threading.Thread:
-    """A tab whose video plays, and pauses, plays and holds as the app tells it."""
+def _playing_tab(server, stop: threading.Event, seen: list[dict], extra: dict | None = None) -> threading.Thread:
+    """A tab whose video plays, and pauses, plays and holds as the app tells it.
+
+    `extra` is sent with every tick, as it stands at that moment (the player's volume, say).
+    """
 
     def _run() -> None:
         pos, paused, last = 0.0, False, time.monotonic()
@@ -78,7 +81,7 @@ def _playing_tab(server, stop: threading.Event, seen: list[dict]) -> threading.T
                 pos += now - last
             last = now
             try:
-                reply = _sync(server, tab_id=77, url=URL, currentTime=pos, paused=paused)
+                reply = _sync(server, tab_id=77, url=URL, currentTime=pos, paused=paused, **(extra or {}))
             except Exception:
                 time.sleep(0.03)
                 continue

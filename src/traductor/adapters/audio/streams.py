@@ -161,6 +161,17 @@ class DirectHeadsetPlaybackStream:
         self._play_lock = threading.Lock()
         self._out_stream: sd.OutputStream | None = None
         self._stream_key: tuple[int, int, int] | None = None
+        self._volume = 1.0
+
+    def set_volume(self, volume: float) -> None:
+        """How loud what is played is, 0.0 to 1.0; heard from the next 25 ms block on."""
+        try:
+            value = float(volume)
+        except (TypeError, ValueError):
+            return
+        if value != value:  # not a number
+            value = 1.0
+        self._volume = min(1.0, max(0.0, value))
 
     def _ensure_warm_stream(
         self,
@@ -261,7 +272,11 @@ class DirectHeadsetPlaybackStream:
                         self._abort_stream_unlocked()
                         break
                     end = min(cursor + chunk_frames, total)
-                    out_stream.write(np.ascontiguousarray(formatted[cursor:end]))
+                    block = formatted[cursor:end]
+                    volume = self._volume
+                    if volume != 1.0:
+                        block = block * np.float32(volume)
+                    out_stream.write(np.ascontiguousarray(block))
                     cursor = end
                     played_frames = cursor
                 # Everything is handed over, but its end is still in the buffer: stay until it has

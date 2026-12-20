@@ -18,6 +18,7 @@ DEVICE_RATE = 48000
 
 class _FakeOutputStream:
     opened: list[dict] = []
+    streams: list["_FakeOutputStream"] = []
     refuse_explicit_latency = False
 
     def __init__(self, **kwargs) -> None:
@@ -29,12 +30,15 @@ class _FakeOutputStream:
         self.active = False
         self.written_frames = 0
         self.aborted = False
+        self.peaks: list[float] = []
+        _FakeOutputStream.streams.append(self)
 
     def start(self) -> None:
         self.active = True
 
     def write(self, block: np.ndarray) -> bool:
         self.written_frames += block.shape[0]
+        self.peaks.append(round(float(np.max(np.abs(block))), 4))
         return False
 
     def abort(self) -> None:
@@ -59,6 +63,7 @@ class _FakeSoundDevice:
 @pytest.fixture(autouse=True)
 def fake_sound_device(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeOutputStream.opened = []
+    _FakeOutputStream.streams = []
     _FakeOutputStream.refuse_explicit_latency = False
     monkeypatch.setattr(streams, "sd", _FakeSoundDevice)
 
@@ -153,3 +158,46 @@ def test_stop_cuts_a_sentence_whose_end_is_still_in_the_buffer() -> None:
     assert not worker.is_alive()
     assert time.monotonic() - started < 0.15
     assert result["played"] < 0.5
+
+
+# --- How loud the voice is played -------------------------------------------------------------
+
+
+def test_the_voice_is_played_as_loud_as_it_is_set() -> None:
+    playback = DirectHeadsetPlaybackStream()
+    playback.play_pcm("sd:7", _speech(0.5), DEVICE_RATE)
+    full = set(_FakeOutputStream.streams[0].peaks)
+    assert full == {0.1}  # untouched until a volume is set
+
+    playback.set_volume(0.5)
+    playback.play_pcm("sd:7", _speech(0.5), DEVICE_RATE)
+    assert set(_FakeOutputStream.streams[0].peaks[-20:]) == {0.05}
+
+    playback.set_volume(0.0)
+    playback.play_pcm("sd:7", _speech(0.5), DEVICE_RATE)
+    assert set(_FakeOutputStream.streams[0].peaks[-20:]) == {0.0}  # silenced, and still "said" in time
+
+
+def test_a_volume_changed_while_a_sentence_is_said_is_heard_from_the_next_block() -> None:
+    playback = DirectHeadsetPlaybackStream()
+    checks = {"count": 0}
+
+    def turn_it_down_half_way() -> bool:
+        checks["count"] += 1
+        if checks["count"] == 23:  # two checks before the first block, then one per 25 ms block
+            playback.set_volume(0.25)
+        return False
+
+    played = playback.play_pcm("sd:7", _speech(1.0), DEVICE_RATE, should_abort=turn_it_down_half_way)
+
+    peaks = _FakeOutputStream.streams[0].peaks
+    assert played == pytest.approx(1.0, abs=0.01)
+    assert set(peaks[:20]) == {0.1} and set(peaks[20:]) == {0.025}
+
+
+def test_a_volume_out_of_range_is_brought_into_it() -> None:
+    playback = DirectHeadsetPlaybackStream()
+    for asked, kept in ((3.0, 1.0), (-1.0, 0.0), (float("nan"), 1.0)):
+        playback.set_volume(asked)
+        playback.play_pcm("sd:7", _speech(0.1), DEVICE_RATE)
+        assert _FakeOutputStream.streams[0].peaks[-1] == pytest.approx(0.1 * kept), asked
