@@ -205,6 +205,7 @@
   const SEEK_WAIT_MS = 1500;
   let waitingTrackId = "";
   let waitingSince = 0;
+  let waitingFromId = ""; // the track that played when the change was asked for
   let seekedHooked = null; // the <video> whose "seeked" we are waiting for
 
   function videoOf(player) {
@@ -227,10 +228,16 @@
   }
 
   function selectWaiting() {
-    if (waitingTrackId) {
-      select(waitingTrackId);
-      report();
+    if (!waitingTrackId) {
+      return;
     }
+    if (readPlayer().currentId !== waitingFromId) {
+      // The viewer picked a track in YouTube's own menu meanwhile: theirs stands.
+      waitingTrackId = "";
+      return;
+    }
+    select(waitingTrackId);
+    report();
   }
 
   function select(trackId) {
@@ -249,6 +256,7 @@
       if (waitingTrackId !== trackId) {
         waitingTrackId = trackId;
         waitingSince = now;
+        waitingFromId = state.currentId;
       }
       if (now - waitingSince < SEEK_WAIT_MS) {
         if (seekedHooked !== video && typeof video.addEventListener === "function") {

@@ -134,6 +134,7 @@ CHECKS = [
     "a_track_is_not_changed_while_a_seek_is_in_flight",
     "the_track_changes_as_soon_as_the_seek_has_ended",
     "a_track_that_waited_for_a_seek_is_changed_once",
+    "a_track_the_viewer_picks_during_the_wait_is_kept",
     "a_seek_that_never_ends_is_not_waited_for_ever",
 ]
 

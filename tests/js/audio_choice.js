@@ -753,6 +753,21 @@ function dubbing(at) {
   check("a_track_that_waited_for_a_seek_is_changed_once", s.player.selected.length === before + 1,
     JSON.stringify(s.player.selected));
 
+  // A track the viewer picks in YouTube's own menu while ours waits is theirs: it stands.
+  const menu = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  menu.run(1000);
+  menu.env.video.seeking = true;
+  menu.audioButton("original").click();
+  menu.run(300);
+  menu.player.choose("fr-FR.3");
+  menu.run(300);
+  menu.env.video.seeking = false;
+  fireOnVideo(menu, "seeked");
+  menu.run(1200);
+  check("a_track_the_viewer_picks_during_the_wait_is_kept",
+    menu.player.currentId() === "fr-FR.3" && menu.player.selected.length === 0,
+    `current=${menu.player.currentId()} selected=${JSON.stringify(menu.player.selected)}`);
+
   // A seek that never ends does not keep the track from changing for ever.
   const stuck = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
   stuck.run(1000);

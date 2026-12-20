@@ -160,6 +160,8 @@ class YoutubePreBufferOrchestrator:
         self._status = SessionStatus.IDLE
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        # Since when the sentences being prepared only fail; None while they come out.
+        self._producer_failing_since: float | None = None
         # Where the running dub's voice comes out; None while nothing is dubbed.
         self._output_device_id: str | None = None
         self._playback_abort_event = threading.Event()
@@ -715,6 +717,9 @@ class YoutubePreBufferOrchestrator:
             # Cleared here, under the lock: a stop() that comes after this is never lost.
             self._stop_event.clear()
             self._set_status(SessionStatus.PREPARING)
+            self._producer_failing_since = None
+            # From here on an output chosen meanwhile stands: the dub starts on it.
+            self._output_device_id = headset.output_device_id
 
         start_at = max(0.0, float(start_at_sec))
         self._active_sink = sink
@@ -923,7 +928,6 @@ class YoutubePreBufferOrchestrator:
                 name="traductor-yt-lookahead",
                 daemon=True,
             )
-            self._output_device_id = headset.output_device_id
             self._player_thread = threading.Thread(
                 target=self._clock_synced_playback_loop,
                 args=(headset.output_device_id, start_pos, mt),
@@ -1303,7 +1307,10 @@ class YoutubePreBufferOrchestrator:
                     ):
                         self._buffered[next_to_build] = chunk
                         self._buffer_cond.notify_all()
+                self._producer_failing_since = None
             except Exception as exc:
+                if self._producer_failing_since is None:
+                    self._producer_failing_since = time.monotonic()
                 if self._on_error and not self._stop_event.is_set():
                     self._on_error(f"Lookahead buffer warning: {exc}")
                 time.sleep(0.2)
@@ -1887,7 +1894,7 @@ class YoutubePreBufferOrchestrator:
         # The sentence's voice is late: the video waits for it, and the pill says why. However
         # long it takes, the dub goes on with it; the wait is left without it only for what the
         # playback loop has to look at (a stop, another voice, a seek, another video) or when
-        # nobody is preparing sentences any more.
+        # nobody is preparing sentences any more (a voice that only fails counts as nobody).
         video_gen = self._video_generation
         rebuffer_paused = self._pause_video()
         if self._speed_bridge is not None:
@@ -1918,8 +1925,12 @@ class YoutubePreBufferOrchestrator:
                 self._resume_video_reliably()
 
     def _sentences_are_being_prepared(self) -> bool:
+        """Somebody is preparing sentences, and they are not only failing for a whole wait."""
         producer = self._producer_thread
-        return producer is not None and producer.is_alive()
+        if producer is None or not producer.is_alive():
+            return False
+        failing_since = self._producer_failing_since
+        return failing_since is None or (time.monotonic() - failing_since) < _CHUNK_WAIT_SEC
 
     def _set_status(self, new_status: SessionStatus) -> None:
         self._status = new_status

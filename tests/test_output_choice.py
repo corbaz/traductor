@@ -174,6 +174,51 @@ def test_a_dub_that_is_running_goes_on_through_the_output_chosen_meanwhile(bridg
         tab.join(timeout=1.0)
 
 
+class _GatedFetcher(_Fetcher):
+    """Holds the dub in its preparation until the gate opens."""
+
+    def __init__(self, bridge, cues, gate: threading.Event) -> None:
+        super().__init__(bridge, cues)
+        self._gate = gate
+
+    def fetch_cues(self, *args, **kwargs):
+        self._gate.wait(10)
+        return super().fetch_cues(*args, **kwargs)
+
+
+def test_an_output_chosen_while_the_dub_is_being_prepared_is_the_one_it_starts_on(bridge, tmp_path: Path) -> None:
+    stop, seen, speaker, gate = threading.Event(), [], _Speaker(), threading.Event()
+    tab = _playing_tab(bridge, stop, seen)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_GatedFetcher(bridge, CUES, gate),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: _Tts(),
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    starting = threading.Thread(
+        target=lambda: orch.start(youtube_url="https://www.youtube.com/watch?v=HHH88888888", headset=HEADSET, sink=SINK),
+        daemon=True,
+    )
+    try:
+        starting.start()
+        assert _until(lambda: orch.status.name == "PREPARING", timeout=5.0)
+        orch.set_output_device("sd:21")
+        gate.set()
+        assert _until(lambda: len(speaker.devices) >= 1, timeout=10.0)
+        assert speaker.devices[0] == "sd:21"
+    finally:
+        gate.set()
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
+        starting.join(timeout=2.0)
+
+
 class _SlowSpeaker:
     """Takes a second and a half over a sentence, and stops when told to, saying how much was heard."""
 

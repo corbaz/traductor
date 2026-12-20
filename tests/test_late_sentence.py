@@ -142,3 +142,41 @@ def test_a_sentence_that_is_late_is_waited_for_and_the_dub_goes_on(bridge, tmp_p
         orch.stop()
         stop.set()
         tab.join(timeout=1.0)
+
+
+class _FailingTts(_Tts):
+    """The voice of the second sentence fails every time it is asked for."""
+
+    def synthesize_spanish(self, spanish_text: str, length_scale: float = 1.0):
+        if "tarda" in spanish_text:
+            raise RuntimeError("the voice engine failed on this sentence")
+        return super().synthesize_spanish(spanish_text, length_scale)
+
+
+def test_a_sentence_whose_voice_keeps_failing_is_not_waited_for_ever(bridge, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(orchestrator_module, "_CHUNK_WAIT_SEC", 0.5)
+    stop, seen, speaker = threading.Event(), [], _Speaker()
+    tab = _playing_tab(bridge, stop, seen)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: _FailingTts(),
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+        on_error=lambda _message: None,
+    )
+    try:
+        orch.start(youtube_url=URL, headset=HEADSET, sink=SINK)
+        # The second sentence is due some six seconds in: the video waits for it, then goes on.
+        assert _until(lambda: any(t["busy"] == WAITING for t in seen), timeout=12.0)
+        assert _until(lambda: seen[-1]["busy"] == "" and not seen[-1]["paused"], timeout=6.0), seen[-1]
+        time.sleep(1.0)
+        assert seen[-1]["busy"] == "" and not seen[-1]["paused"]  # and it stays so
+    finally:
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)
