@@ -215,6 +215,12 @@ class YoutubePreBufferOrchestrator:
         except TypeError:
             return self._media.get_media_clock()
 
+    def _give_sound_back(self) -> None:
+        """The video's own sound is heard again: its tab is no longer muted, the system's sound is back."""
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_mute_original(False)
+        self._route_guard.restore_previous_output()
+
     def _pause_video(self) -> bool:
         if self._speed_bridge is not None and self._speed_bridge.is_connected:
             self._speed_bridge.queue_action("pause")
@@ -717,8 +723,13 @@ class YoutubePreBufferOrchestrator:
                 self._audio_seek_request_sec = None
                 self._raw_cues_accum = []
 
-            # 0. Mute original video audio IMMEDIATELY on PREPARING so English never leaks!
-            self._route_guard.activate_silent_sink(headset=headset, sink=sink)
+            # 0. Silence the video's own sound at once, so none of it is heard under our dub: in
+            # its tab when the tab can (nothing of it then reaches any device, whoever listens
+            # to it), by moving the system's sound to the silent device otherwise.
+            if self._speed_bridge is not None and self._speed_bridge.tab_can_mute:
+                self._speed_bridge.set_mute_original(True)
+            else:
+                self._route_guard.activate_silent_sink(headset=headset, sink=sink)
 
             # 1. Always prioritize the LIVE ACTIVE YouTube video playing on the machine first!
             clock = self._query_clock(include_url=True)
@@ -911,7 +922,7 @@ class YoutubePreBufferOrchestrator:
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_transport_listener(None)
                     self._speed_bridge.release_control()
-                self._route_guard.restore_previous_output()
+                self._give_sound_back()
                 with self._lock:
                     if self._status != SessionStatus.IDLE:
                         self._set_status(SessionStatus.IDLE)
@@ -935,7 +946,7 @@ class YoutubePreBufferOrchestrator:
                     self._speed_bridge.release_control()
                 if paused_at_startup:
                     self._resume_video_reliably()
-                self._route_guard.restore_previous_output()
+                self._give_sound_back()
                 with self._lock:
                     self._status = SessionStatus.IDLE if suppress_start_error_callback else SessionStatus.ERROR
                     if not suppress_start_error_callback and self._on_status:
@@ -945,10 +956,14 @@ class YoutubePreBufferOrchestrator:
             raise
 
     def stop(self, preserve_freeze: bool = False) -> None:
+        if self._speed_bridge is not None:
+            # Our dub ends here, whoever takes over: the tab may sound again (a video kept
+            # frozen stays paused, so nothing of it is heard meanwhile).
+            self._speed_bridge.set_mute_original(False)
         with self._lock:
             if self._status == SessionStatus.IDLE:
                 if not preserve_freeze:
-                    self._route_guard.restore_previous_output()
+                    self._give_sound_back()
                 return
             self._stop_event.set()  # under the lock start() ends on: never lost, never late
         self._playback_abort_event.set()
@@ -976,7 +991,7 @@ class YoutubePreBufferOrchestrator:
         self._player_thread = None
         self._asr_thread = None
         self._audio_session = None
-        self._route_guard.restore_previous_output()
+        self._give_sound_back()
 
         with self._lock:
             self._set_status(SessionStatus.IDLE)
@@ -1863,6 +1878,6 @@ class YoutubePreBufferOrchestrator:
             self.stop()
         except Exception:
             try:
-                self._route_guard.restore_previous_output()
+                self._give_sound_back()
             except Exception:
                 pass

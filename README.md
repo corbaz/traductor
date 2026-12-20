@@ -31,6 +31,10 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 
 **Subtitles** — always YouTube's own, in Spanish: the video's Spanish subtitles when it has them, YouTube's automatic translation when it does not. The `Subtítulos` switch only turns them on or off. The app draws no subtitles of its own over a YouTube dub.
 
+**The video's own sound during our dub** — the extension mutes the video's tab (as the tab's own speaker button does), so nothing of the video reaches any sound device, and gives the sound back when our dub ends; a tab you muted yourself stays muted. The system's default output is not touched. Only when the app has to listen to the video's sound (no audio track to read, no captions) is that sound sent to the silent device, as before; another program that replays that device would then be heard.
+
+**Two tabs** — the app follows the tab you last acted in (its pill, play, a seek) while it stays in front and our dub runs for it; another tab that merely plays does not take the dub away.
+
 **Version** — the build stamp (`v: yy.mmdd.hhmm`, Buenos Aires time) is at the right end of the pill.
 
 **Play, pause, stop** — the first button is YouTube's own play/pause (either one moves the other); `■` ends our dub and leaves the video playing as it was; `↻` starts the video again.

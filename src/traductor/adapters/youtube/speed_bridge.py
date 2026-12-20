@@ -24,6 +24,8 @@ from traductor.domain.models import MediaClockSnapshot
 
 DEFAULT_BRIDGE_PORT = 18765
 _CONNECTION_TTL_SEC = 2.8
+# How long a tab the viewer acted in keeps the app with nothing started for it yet.
+_CLAIM_SEC = 8.0
 _UNSET = object()
 _AUDIO_CHOICES = ("original", "youtube", "ours")
 _DUB_DIRECTIONS = ("en_to_es", "es_to_en", "es_to_es")
@@ -113,10 +115,14 @@ class YoutubeSpeedBridgeServer:
         self._hold_paused_at: float | None = None
         self._pending_action = "none"
         self._pending_seek_sec: float | None = None
+        # The video's own sound during our dub: a tab that can mute itself is told to.
+        self._tab_can_mute = False
+        self._mute_original = False
 
         self._active_tab_id: int | None = None
         self._active_tab_priority: int = 0
         self._active_tab_wall: float = 0.0
+        self._claim_wall: float = 0.0  # when the viewer last acted in the tab followed
         self._last_ext_version: str = ""
         self._browser_captions: dict[tuple[str, str], list[RawSubtitleCue]] = {}
         self._caption_request: tuple[str, str] | None = None
@@ -141,6 +147,17 @@ class YoutubeSpeedBridgeServer:
     def is_connected(self) -> bool:
         with self._lock:
             return (time.monotonic() - self._last_tick_wall) <= _CONNECTION_TTL_SEC
+
+    @property
+    def tab_can_mute(self) -> bool:
+        """Whether the tab followed, still reporting, silences its own sound when told to."""
+        with self._lock:
+            return self._tab_can_mute and (time.monotonic() - self._last_tick_wall) <= _CONNECTION_TTL_SEC
+
+    def set_mute_original(self, muted: bool) -> None:
+        """Tell the tab followed to silence the video's own sound (our dub replaces it), or not."""
+        with self._lock:
+            self._mute_original = bool(muted)
 
     @property
     def is_controlling(self) -> bool:
@@ -552,12 +569,23 @@ class YoutubeSpeedBridgeServer:
                     "action": "none",
                     "seek_to": None,
                     "need_captions": None,
+                    "mute_original": False,
                 }
 
             if tab_id > 0:
+                if incoming_priority == 4:
+                    self._claim_wall = now
+                elif tab_id != self._active_tab_id:
+                    self._claim_wall = 0.0
+                # The tab the viewer acted in keeps the app while it stays in front and the app
+                # works for it: another tab that merely plays does not take it away.
+                claimed = self._claim_wall > 0 and (
+                    self._session_state != "idle" or (now - self._claim_wall) <= _CLAIM_SEC
+                )
                 self._active_tab_id = tab_id
-                self._active_tab_priority = incoming_priority
+                self._active_tab_priority = 4 if (claimed and is_foreground) else incoming_priority
                 self._active_tab_wall = now
+            self._tab_can_mute = bool(data.get("mutes_tab"))
 
             if wish_direction and wish_direction != self._video_direction:
                 # Told before a voice asked for in the same tick, so that voice is looked for in
@@ -649,6 +677,7 @@ class YoutubeSpeedBridgeServer:
                 "action": action,
                 "seek_to": seek_to,
                 "need_captions": need_cap,
+                "mute_original": self._mute_original,
             }
 
         direction_told = bool(hud_commands) and hud_commands[0][0] == "video_direction"

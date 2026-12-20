@@ -609,6 +609,46 @@ function dubbing(at) {
   check("the_kept_message_is_gone_once_our_dub_is_left", s.env.hud().getAttribute("data-state") === "idle", shown());
 })();
 
+// The video's own sound during our dub is silenced by muting its tab, when the app says so.
+(function theTabIsMutedWhileOurDubReplacesTheVideosSound() {
+  const mutes = (s) => s.env.sent.filter((m) => m && m.type === "traductor_tab_mute").map((m) => m.muted);
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  s.run(3000);
+  check("the_pill_tells_the_app_its_tab_can_be_muted", s.payload().mutes_tab === true, s.payload().mutes_tab);
+  check("a_tab_with_nothing_of_ours_is_asked_to_sound", mutes(s).join() === "false", mutes(s).join());
+  s.audioButton("ours").click();
+  s.session("preparing", { hold_paused_at: 75, busy_message: "Preparando...", mute_original: true });
+  s.run(600);
+  s.session("active", { mute_original: true });
+  s.run(3000);
+  check("the_tab_is_muted_once_while_our_dub_is_on", mutes(s).join() === "false,true", mutes(s).join());
+  s.audioButton("youtube").click();
+  s.session("idle");
+  s.run(800);
+  check("the_tab_sounds_again_when_our_dub_is_left", mutes(s).join() === "false,true,false", mutes(s).join());
+
+  const listening = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  listening.run(1000);
+  listening.audioButton("ours").click();
+  listening.session("active"); // the app listens to the tab's sound: it must keep sounding
+  listening.run(3000);
+  check("the_tab_is_left_sounding_when_the_app_listens_to_it", !mutes(listening).includes(true), mutes(listening).join());
+
+  const gone = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  gone.run(1000);
+  gone.audioButton("ours").click();
+  gone.session("active", { mute_original: true });
+  gone.run(2000);
+  gone.env.state.failing = true; // the app is closed in the middle of the dub
+  gone.run(9000);
+  check("the_tab_sounds_again_when_the_app_is_gone", mutes(gone).slice(-1)[0] === false, mutes(gone).join());
+
+  const other = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: { owner: false } });
+  other.session("active", { owner: false, mute_original: true });
+  other.run(3000);
+  check("a_tab_the_app_does_not_follow_is_never_muted", !mutes(other).includes(true), mutes(other).join());
+})();
+
 // The build version, always in sight on the pill.
 (function thePillShowsTheVersion() {
   const shown = (s) => {

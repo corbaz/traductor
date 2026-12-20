@@ -52,6 +52,8 @@
   let pausedByHold = false;
   let lastBusyText = ""; // what the app last said it was doing
   let shownVersion = ownVersion(); // the app's once it answers: the build that is running
+  let tabMuteAsked = null; // what was last asked of this tab's own mute: true, false, or nothing yet
+  let tabMuteFailed = false; // the browser would not mute the tab: the app is told, and uses its own way
   let pausedByApp = false; // the app paused the video (it is reading ahead), not the viewer
 
   // The viewer's subtitles switch: YouTube's own subtitles, on (the default) or off. Kept between
@@ -257,6 +259,31 @@
       return String(manifest.version_name || manifest.version || "");
     } catch (_e) {
       return "";
+    }
+  }
+
+  // The video's own sound while our dub replaces it: the whole tab is muted, as the tab's own
+  // speaker button does, so nothing of it reaches any sound device. Asked of the background
+  // script, which gives the sound back only to a tab this extension muted.
+  function followTabMute(wanted) {
+    if (wanted === tabMuteAsked) {
+      return;
+    }
+    tabMuteAsked = wanted;
+    try {
+      chrome.runtime.sendMessage({ type: "traductor_tab_mute", muted: wanted }, (resp) => {
+        let failed = false;
+        try {
+          failed = Boolean(chrome.runtime.lastError) || !resp || !resp.ok;
+        } catch (_e) {
+          failed = true;
+        }
+        if (wanted) {
+          tabMuteFailed = failed;
+        }
+      });
+    } catch (_e) {
+      tabMuteFailed = tabMuteFailed || wanted;
     }
   }
 
@@ -1586,6 +1613,7 @@
     if (consecutiveErrors >= 6) {
       appOffline = true;
       dubbingThisTab = false;
+      followTabMute(false); // no dub without the app: the video is heard again
       releaseFreeze(video);
       renderHud(true, false, "");
     }
@@ -1603,6 +1631,9 @@
     const video = findMainVideo();
     if (!isYouTubeVideoPage() || !video) {
       dubbingThisTab = false;
+      if (tabMuteAsked) {
+        followTabMute(false); // no video here any more: nothing of ours to cover
+      }
       releaseFreeze(video);
       renderHud(false, false, "");
       return;
@@ -1677,6 +1708,7 @@
         wish_by: choice.audio ? choice.by : "",
         dub_direction: facts.known ? dubDirection(facts, choice.target) : "",
         dub_from: choice.audio === "ours" ? choice.dubFrom : 0,
+        mutes_tab: !tabMuteFailed, // this tab silences the video's own sound itself when told to
         video_lang: facts.videoLang,
         audio_track_name: youtubeTrack ? youtubeTrack.name : ""
       },
@@ -1711,6 +1743,7 @@
 
         const data = resp.data;
         shownVersion = String(data.app_version || shownVersion);
+        followTabMute(data.owner !== false && data.mute_original === true);
         latestState = {
           session_state: String(data.session_state || (data.controlling ? "active" : "idle")),
           owner: data.owner !== false,

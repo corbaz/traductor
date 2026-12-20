@@ -111,6 +111,13 @@ CHECKS = [
     "the_pill_keeps_its_message_until_the_app_says_the_dub_is_on",
     "the_pill_shows_our_voice_once_the_dub_is_on",
     "the_kept_message_is_gone_once_our_dub_is_left",
+    "the_pill_tells_the_app_its_tab_can_be_muted",
+    "a_tab_with_nothing_of_ours_is_asked_to_sound",
+    "the_tab_is_muted_once_while_our_dub_is_on",
+    "the_tab_sounds_again_when_our_dub_is_left",
+    "the_tab_is_left_sounding_when_the_app_listens_to_it",
+    "the_tab_sounds_again_when_the_app_is_gone",
+    "a_tab_the_app_does_not_follow_is_never_muted",
     "the_pill_shows_the_version_of_the_app",
     "the_pill_shows_its_own_version_without_the_app",
 ]

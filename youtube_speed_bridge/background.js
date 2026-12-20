@@ -1,6 +1,7 @@
 // 100% local localhost relay between YouTube and Traductor (127.0.0.1:18765).
 // Enforces active-tab identity, relays passively captured pot-signed YouTube captions,
-// auto-reloads when Traductor updates to a newer version, and updates the toolbar badge.
+// auto-reloads when Traductor updates to a newer version, updates the toolbar badge, and mutes
+// the tab whose video our dub replaces.
 
 const BRIDGE_SYNC_URL = "http://127.0.0.1:18765/sync";
 const BRIDGE_HEALTH_URL = "http://127.0.0.1:18765/health";
@@ -50,6 +51,25 @@ function isYouTubeUrl(url) {
     typeof url === "string" &&
     (url.startsWith("https://www.youtube.com/") || url.startsWith("https://m.youtube.com/"))
   );
+}
+
+// --- The tab's own mute ---------------------------------------------------------------------
+// While our dub replaces a video's sound its tab is muted, as the tab's speaker button does:
+// nothing of the video then reaches any sound device, whatever listens to them. Only a tab this
+// extension muted is given its sound back; one the viewer muted is theirs.
+function mutedByUs(tab) {
+  const info = tab && tab.mutedInfo;
+  return Boolean(info && info.muted && info.reason === "extension" && info.extensionId === chrome.runtime.id);
+}
+
+async function setTabMuted(tabId, muted) {
+  const tab = await chrome.tabs.get(tabId);
+  const isMuted = Boolean(tab && tab.mutedInfo && tab.mutedInfo.muted);
+  if (muted && !isMuted) {
+    await chrome.tabs.update(tabId, { muted: true });
+  } else if (!muted && mutedByUs(tab)) {
+    await chrome.tabs.update(tabId, { muted: false });
+  }
 }
 
 function injectIntoSingleTab(tabId) {
@@ -122,6 +142,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if ((changeInfo.status === "complete" || changeInfo.url) && tab && tab.url) {
     ensureTabHasHud(tabId, tab.url);
   }
+  // A tab that leaves YouTube has no pill to ask for its sound back.
+  if (changeInfo.url && !isYouTubeUrl(changeInfo.url) && mutedByUs(tab)) {
+    chrome.tabs.update(tabId, { muted: false }).catch(() => {});
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -145,6 +169,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true, injectedTabs: count, state: lastState });
         });
     });
+    return true;
+  }
+
+  if (msg.type === "traductor_tab_mute") {
+    const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : 0;
+    if (!tabId) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    setTabMuted(tabId, Boolean(msg.muted))
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
