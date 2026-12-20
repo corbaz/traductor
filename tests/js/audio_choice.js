@@ -536,4 +536,24 @@ function dubbing(at) {
     `paused=${s.env.video.paused}`);
 })();
 
+// A video with captions written by people only (no automatic ones): its language is that of the
+// caption track YouTube holds as the audio's own.
+(function languageOfAVideoWithoutAutomaticCaptions() {
+  const written = () => [caption("de", false), caption("en", false)];
+  const english = open({ audio: AUDIO.single(), captions: written(), ownCaption: 1 });
+  english.run(3000);
+  check("a_video_without_automatic_captions_is_in_the_language_of_its_audios_own_captions",
+    english.payload().video_lang === "en" && english.wish() === "ours",
+    `${english.payload().video_lang}/${english.payload().audio_wish}`);
+  const untold = open({ audio: AUDIO.single(), captions: written() });
+  untold.run(8000);
+  check("a_video_whose_language_nothing_tells_is_left_as_it_is",
+    !untold.payload().video_lang && untold.wish() === "original",
+    `${untold.payload().video_lang}/${untold.payload().audio_wish}`);
+  const dubbed = open({ audio: AUDIO.englishWithFrench(), captions: written(), ownCaption: 0 });
+  dubbed.run(3000);
+  check("the_original_audio_track_still_tells_the_language_first",
+    dubbed.payload().video_lang === "en", dubbed.payload().video_lang);
+})();
+
 process.stdout.write(JSON.stringify(checks));

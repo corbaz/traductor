@@ -90,8 +90,11 @@
     }
   }
 
-  // The language the video is spoken in: its original audio track's, or the language of its
-  // automatic captions when it has one audio only. "" when it cannot be told.
+  // The language the video is spoken in: its original audio track's; with one audio only, the
+  // language of its automatic captions, or else of its default caption track (a video whose
+  // captions were all written by people). YouTube's default caption track is the one in the
+  // video's original language: on a video dubbed into eight languages every audio track points
+  // to the English one, whatever the viewer's language. "" when it cannot be told.
   function spokenLanguage(tracks, response) {
     const original = tracks.find((t) => t.original);
     if (original && original.lang) {
@@ -100,10 +103,20 @@
     if (tracks.length > 1) {
       return ""; // several audios and none known as the original: each has its own captions
     }
-    const listed = captionsRenderer(response).captionTracks;
-    const automatic = (Array.isArray(listed) ? listed : []).filter((t) => t && t.kind === "asr");
+    const renderer = captionsRenderer(response);
+    const listed = Array.isArray(renderer.captionTracks) ? renderer.captionTracks : [];
+    const automatic = listed.filter((t) => t && t.kind === "asr");
     const langs = Array.from(new Set(automatic.map((t) => baseLang(t.languageCode)).filter(Boolean)));
-    return langs.length === 1 ? langs[0] : "";
+    if (langs.length === 1) {
+      return langs[0];
+    }
+    const audios = Array.isArray(renderer.audioTracks) ? renderer.audioTracks : [];
+    const audio = audios.length === 1 ? audios[0] : null;
+    if (langs.length === 0 && audio && audio.hasDefaultTrack && Number.isInteger(audio.defaultCaptionTrackIndex)) {
+      const own = listed[audio.defaultCaptionTrackIndex];
+      return own ? baseLang(own.languageCode) : "";
+    }
+    return "";
   }
 
   function readPlayer() {

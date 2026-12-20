@@ -42,7 +42,8 @@ function caption(languageCode, automatic, translatable) {
 }
 
 // spec: { videoId, audio, currentAudio, captions, translations, category, live, subsOn, shown,
-//         deafToAudio (ignores setAudioTrack), deafToCaptions (ignores setOption), ad }
+//         deafToAudio (ignores setAudioTrack), deafToCaptions (ignores setOption), ad,
+//         ownCaption (index of the caption track YouTube holds as the audio's own) }
 function givePlayer(env, spec) {
   const state = {
     videoId: spec.videoId || "abc123",
@@ -56,6 +57,7 @@ function givePlayer(env, spec) {
       ],
     category: spec.category || "Education",
     live: Boolean(spec.live),
+    ownCaption: spec.ownCaption,
     selected: [], // audio tracks asked for, in order
     shownCalls: [], // captions tracks asked for, in order
     toggles: 0,
@@ -104,7 +106,16 @@ function givePlayer(env, spec) {
               translationLanguages: state.translations.map((t) => ({
                 languageCode: t.languageCode,
                 languageName: { simpleText: t.languageName }
-              }))
+              })),
+              // As the real player answers for a video with one audio (probed on jNQXAC9IVRw).
+              audioTracks: [
+                {
+                  captionTrackIndices: state.captions.map((_c, i) => i),
+                  defaultCaptionTrackIndex: state.ownCaption,
+                  hasDefaultTrack: Number.isInteger(state.ownCaption)
+                }
+              ],
+              defaultAudioTrackIndex: 0
             }
           }
         : undefined

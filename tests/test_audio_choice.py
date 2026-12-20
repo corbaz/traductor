@@ -101,6 +101,9 @@ CHECKS = [
     "a_video_the_app_had_paused_plays_on_when_our_dub_is_left",
     "a_video_the_viewer_paused_stays_paused_when_our_dub_is_left",
     "a_pause_of_the_viewers_after_the_apps_stays_when_our_dub_is_left",
+    "a_video_without_automatic_captions_is_in_the_language_of_its_audios_own_captions",
+    "a_video_whose_language_nothing_tells_is_left_as_it_is",
+    "the_original_audio_track_still_tells_the_language_first",
 ]
 
 
