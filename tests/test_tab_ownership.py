@@ -102,3 +102,20 @@ def test_a_tab_that_does_not_say_whether_it_is_in_use_does_not_take_the_app(brid
     for _ in range(3):
         assert _other_playing(bridge)["owner"] is False
         assert _playing(bridge)["owner"] is True
+
+
+def test_a_video_that_starts_by_itself_in_a_window_not_in_use_does_not_take_a_running_dub(bridge) -> None:
+    assert _clicked(bridge, event="audio_choice", audio_wish="ours", wish_by="hand", dub_direction="en_to_es")["owner"]
+    bridge.set_hud_state(session_state="active")
+    assert _other_playing(bridge, focused=True)["owner"] is True
+    # The other window plays its next video by itself: nobody did that.
+    for event in ("video_changed", "play", "seeked"):
+        assert _playing(bridge, event=event, focused=False)["owner"] is False
+        assert _other_playing(bridge, focused=True)["owner"] is True
+
+
+def test_play_pressed_in_the_window_in_use_takes_the_app_from_a_running_dub(bridge) -> None:
+    assert _clicked(bridge, event="audio_choice", audio_wish="ours", wish_by="hand", dub_direction="en_to_es")["owner"]
+    bridge.set_hud_state(session_state="active")
+    assert _other_playing(bridge, focused=False)["owner"] is True  # the viewer left that window
+    assert _playing(bridge, event="play", focused=True)["owner"] is True

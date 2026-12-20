@@ -545,8 +545,10 @@ class YoutubeSpeedBridgeServer:
         has_explicit_hud_click = (
             requested_gender is not None or bool(hud_commands) or event_name == "audio_choice"
         )
+        # Play, a seek or another video count as something the viewer did only in the window in
+        # use: in any other window the video did it by itself (autoplay, the next video).
         if has_explicit_hud_click or (
-            is_foreground and event_name in ("play", "seeking", "seeked", "video_changed")
+            is_foreground and focused and event_name in ("play", "seeking", "seeked", "video_changed")
         ):
             incoming_priority = 4
         elif is_foreground and not new_paused:
