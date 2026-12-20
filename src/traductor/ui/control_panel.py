@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -58,6 +58,7 @@ class ControlPanelWindow(QWidget):
         self._on_preload_models = on_preload_models
 
         self._updating_combos = False
+        self._change_just_announced = False  # a pick that changed the list has been told already
         self._allow_close = False
 
         self.setWindowTitle(f"Traductor — Live Audio Dubbing (v{APP_VERSION})")
@@ -121,6 +122,7 @@ class ControlPanelWindow(QWidget):
         self.headset_combo = QComboBox()
         self.headset_combo.setMinimumHeight(30)
         self.headset_combo.currentIndexChanged.connect(self._emit_selection_changed)
+        self.headset_combo.activated.connect(self._on_headset_picked)
         self.refresh_btn = self._make_secondary_button("Refresh", self._on_refresh)
         hs_row.addWidget(hs_lbl)
         hs_row.addWidget(self.headset_combo, 1)
@@ -518,7 +520,20 @@ class ControlPanelWindow(QWidget):
     def _emit_selection_changed(self) -> None:
         if self._updating_combos:
             return
+        # The pick that made this change follows at once (`activated`): it is not told twice.
+        self._change_just_announced = True
+        QTimer.singleShot(0, self._forget_announced_change)
         self._refresh_detail_labels()
+        self._on_selection_changed()
+
+    def _forget_announced_change(self) -> None:
+        self._change_just_announced = False
+
+    def _on_headset_picked(self, _index: int) -> None:
+        """The output already shown, picked again by hand, is a choice too: it is announced."""
+        announced, self._change_just_announced = self._change_just_announced, False
+        if announced or self._updating_combos:
+            return
         self._on_selection_changed()
 
     def _confirm_install_cable(self) -> None:

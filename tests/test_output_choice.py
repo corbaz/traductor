@@ -350,3 +350,38 @@ def test_the_window_tells_the_app_of_an_output_chosen_by_hand() -> None:
 
     wiring = inspect.getsource(tray_app)
     assert "on_selection_changed=self._on_output_chosen_by_hand" in wiring
+
+
+def test_the_output_already_shown_picked_again_in_the_window_is_announced_too() -> None:
+    _qt_app()
+    window = _make_window()
+    changes: list[str] = []
+    window._on_selection_changed = lambda: changes.append("changed")
+    window.populate_devices([G432, TV], AppConfig(selected_profile_id=TV.profile_id))
+    shown = window.headset_combo.currentIndex()
+
+    window.headset_combo.activated.emit(shown)  # the viewer opens the list and picks the same one
+    assert changes == ["changed"]  # the system's sound may have gone elsewhere meanwhile
+
+    other = 1 - shown
+    window.headset_combo.setCurrentIndex(other)  # a change by hand: the list says so itself...
+    window.headset_combo.activated.emit(other)  # ...and the pick that made it is not told twice
+    assert changes == ["changed", "changed"]
+
+
+def test_the_output_already_ticked_picked_again_in_the_tray_is_given_the_systems_sound() -> None:
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+    tray._window.headset_combo = MagicMock()  # the window's list, built with the window
+    tray._window.headset_combo.count.return_value = 2
+    tray._window.headset_combo.currentIndex.return_value = 1
+    tray.refresh_devices = MagicMock()
+
+    tray._select_headset_index(1)
+
+    tray._route_guard.give_system_sound_to.assert_called_once_with(TV)
+
+    tray._route_guard.reset_mock()
+    tray._select_headset_index(0)  # another one: the window's list announces the change itself
+    tray._window.headset_combo.setCurrentIndex.assert_called_with(0)
+    tray._route_guard.give_system_sound_to.assert_not_called()

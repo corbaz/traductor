@@ -1010,7 +1010,12 @@ class TraductorTrayApp:
 
     def _select_headset_index(self, index: int) -> None:
         if 0 <= index < self._window.headset_combo.count():
+            already_shown = index == self._window.headset_combo.currentIndex()
             self._window.headset_combo.setCurrentIndex(index)
+            if already_shown:
+                # Picked again: the list announces only a change, and the system's sound may
+                # have gone elsewhere since this output was chosen.
+                self._on_output_chosen_by_hand()
             self.refresh_devices(force_rescan=False)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
