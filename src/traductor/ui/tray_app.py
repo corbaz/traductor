@@ -942,9 +942,14 @@ class TraductorTrayApp:
             return
         try:
             # The video's own sound is played by the browser on the system's default output.
-            self._route_guard.give_system_sound_to(headset)
+            followed = self._route_guard.give_system_sound_to(headset)
         except Exception:
-            pass  # our voice has moved already: the system's sound stays where it is
+            followed = False  # our voice has moved already: the system's sound stays where it is
+        if not followed:
+            self._on_info_ui(
+                f"Our voice moved to {headset.output_device_name}, but the system's default output "
+                "could not be changed: a video's own sound stays where it was."
+            )
 
     def _free_stranded_default_output(self) -> None:
         """With nothing running, the system's sound is never left on the silent cable."""

@@ -162,6 +162,7 @@ CHECKS = [
     "moving_the_bar_of_a_muted_player_gives_its_sound_back",
     "keys_pressed_on_the_volume_bar_do_not_reach_the_player",
     "a_volume_the_player_did_not_take_is_not_kept_on_show",
+    "the_volume_is_read_from_the_followed_videos_own_player",
 ]
 
 

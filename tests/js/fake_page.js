@@ -159,12 +159,24 @@ function makePage(source, options) {
     }
     closest(sel) {
       const m = /^\[([a-z-]+)\]$/.exec(sel);
+      const cls = /^\.([\w-]+)$/.exec(sel);
       let n = this;
       while (n) {
         if (m && n.getAttribute(m[1]) !== null) return n;
+        if (cls && n._className.split(/\s+/).includes(cls[1])) return n;
         n = n.parentElement;
       }
       return null;
+    }
+    // The first node below this one that the selector fits.
+    querySelector(sel) {
+      let hit = null;
+      for (const c of this.children) {
+        walk(c, (n) => {
+          if (!hit && matches(n, sel)) hit = n;
+        });
+      }
+      return hit;
     }
     getBoundingClientRect() {
       return this._rect || { left: 0, top: 0, width: 0, height: 0 };

@@ -248,3 +248,30 @@ def test_the_pill_is_told_in_spanish_that_another_video_is_being_prepared(bridge
         orch.stop()
         stop.set()
         tab.join(timeout=1.0)
+
+
+def test_a_late_look_at_the_bar_after_the_dub_does_not_turn_the_output_down_again(bridge, tmp_path: Path) -> None:
+    stop, seen, speaker, told = threading.Event(), [], _Speaker(), {"volume": 0.4}
+    tab = _playing_tab(bridge, stop, seen, told)
+    time.sleep(0.12)
+    orch = YoutubePreBufferOrchestrator(
+        route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
+        playback_stream=speaker,
+        media_transport=_Transport(),
+        transcript_fetcher=_Fetcher(bridge, CUES),
+        mt_provider=lambda: _Mt(),
+        tts_provider=lambda: _Tts(),
+        speed_bridge=bridge,
+        initial_buffer_seconds=5.0,
+    )
+    try:
+        orch.start(youtube_url=URL, headset=HEADSET, sink=SINK)
+        assert _until(lambda: len(speaker.said_at) == 1, timeout=10.0)
+        orch.stop()
+        assert speaker.volume == 1.0
+        orch._follow_voice_volume()  # the playback thread's last look, after the sound was given back
+        assert speaker.volume == 1.0  # what plays next through this output is not turned down
+    finally:
+        orch.stop()
+        stop.set()
+        tab.join(timeout=1.0)

@@ -287,7 +287,11 @@
     }
     let shown = NaN;
     try {
-      const bar = document.querySelector(".ytp-volume-panel");
+      // The bar of this video's own player: a page can hold others (a preview, the miniplayer).
+      const player = typeof video.closest === "function" ? video.closest(".html5-video-player") : null;
+      const bar =
+        (player && typeof player.querySelector === "function" && player.querySelector(".ytp-volume-panel")) ||
+        document.querySelector(".ytp-volume-panel");
       const now = bar ? bar.getAttribute("aria-valuenow") : null;
       shown = now === null || now === "" ? NaN : Number(now) / 100;
     } catch (_e) {

@@ -924,6 +924,23 @@ function dubbing(at) {
   check("keys_pressed_on_the_volume_bar_do_not_reach_the_player", key._stop === true, String(key._stop));
 })();
 
+// A page with more than one player (a preview, the miniplayer): the bar read is the followed video's.
+(function theVolumeIsReadFromTheFollowedVideosPlayer() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const other = s.env.doc.createElement("div"); // another player's bar, first in the page
+  other.className = "ytp-volume-panel";
+  other.setAttribute("aria-valuenow", "90");
+  s.env.doc.body.children.unshift(other);
+  other.parentElement = s.env.doc.body;
+  s.env.player.className = "html5-video-player";
+  const own = s.env.doc.createElement("div");
+  own.className = "ytp-volume-panel";
+  own.setAttribute("aria-valuenow", "40");
+  s.env.player.appendChild(own);
+  s.run(600);
+  check("the_volume_is_read_from_the_followed_videos_own_player", s.payload().volume === 0.4, JSON.stringify(s.payload().volume));
+})();
+
 // A player that does not take the volume asked for: the pill's bar says what the player plays at.
 (function aVolumeThePlayerDoesNotTakeIsNotShown() {
   const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });

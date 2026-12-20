@@ -385,3 +385,37 @@ def test_the_output_already_ticked_picked_again_in_the_tray_is_given_the_systems
     tray._select_headset_index(0)  # another one: the window's list announces the change itself
     tray._window.headset_combo.setCurrentIndex.assert_called_with(0)
     tray._route_guard.give_system_sound_to.assert_not_called()
+
+
+def test_a_window_that_only_lists_its_outputs_again_announces_no_choice() -> None:
+    _qt_app()
+    window = _make_window()
+    changes: list[str] = []
+    window._on_selection_changed = lambda: changes.append("changed")  # listening from the start
+    window.populate_devices([G432, TV], AppConfig(selected_profile_id=G432.profile_id))
+    window.populate_devices([G432, TV], AppConfig(selected_profile_id=TV.profile_id))  # a refresh
+    window.populate_devices([TV], AppConfig(selected_profile_id=TV.profile_id))  # one unplugged
+    assert window.selected_headset() == TV
+    assert changes == []  # nobody chose: the system's sound is not moved
+
+
+def test_the_viewer_is_told_when_the_systems_sound_could_not_follow_the_choice() -> None:
+    tray = _tray_with_outputs()
+    tray._window.selected_headset.return_value = TV
+    tray._on_info_ui = MagicMock()
+
+    tray._route_guard.give_system_sound_to.return_value = False  # the system would not take it
+    tray._on_output_chosen_by_hand()
+    assert "Beyond TV" in tray._on_info_ui.call_args.args[0]
+    assert "system" in tray._on_info_ui.call_args.args[0].lower()
+
+    tray._on_info_ui.reset_mock()
+    tray._route_guard.give_system_sound_to.side_effect = OSError("no audio service")
+    tray._on_output_chosen_by_hand()
+    assert "Beyond TV" in tray._on_info_ui.call_args.args[0]
+
+    tray._on_info_ui.reset_mock()
+    tray._route_guard.give_system_sound_to.side_effect = None
+    tray._route_guard.give_system_sound_to.return_value = True
+    tray._on_output_chosen_by_hand()
+    tray._on_info_ui.assert_not_called()  # nothing to tell when it went well
