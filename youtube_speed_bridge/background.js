@@ -58,7 +58,7 @@ function injectIntoSingleTab(tabId) {
     .executeScript({
       target: { tabId },
       world: "MAIN",
-      files: ["caption_sniffer.js", "audio_tracks.js"]
+      files: ["caption_sniffer.js", "audio_tracks.js", "captions_control.js"]
     })
     .catch(() => {});
   chrome.scripting

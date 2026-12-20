@@ -5,7 +5,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { makePage, HUD_ID, CC_ID } = require(path.join(__dirname, "fake_page.js"));
+const { makePage, HUD_ID } = require(path.join(__dirname, "fake_page.js"));
 
 const CONTENT_PATH = process.argv[2];
 const source = fs.readFileSync(CONTENT_PATH, "utf-8");
@@ -133,7 +133,7 @@ function isDisplayed(hud) {
 
   const hudEnd = env.hud();
   const buttonsEnd = hudEnd ? buttons(env) : [];
-  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 11 &&
+  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 12 &&
     buttonsEnd.length === buttons0.length && buttons0.every((b, k) => b === buttonsEnd[k]),
     `pill same=${hudEnd === hud0}; buttons start=${buttons0.length} end=${buttonsEnd.length}`);
   check("a_every_pill_node_keeps_identity_over_200_replies", sameChildren, "a pill descendant was replaced");
@@ -168,9 +168,6 @@ function isDisplayed(hud) {
     const writes = env.pillWritesSince(mark);
     check(`c_identical_reply_zero_pill_writes_${label}`, writes.length === 0,
       writes.map((w) => `${w.node.tag}:${w.kind}`).join(","));
-    const cc = env.log.slice(mark).filter((w) => w.node._id === CC_ID || (w.node.parentElement && w.node.parentElement._id === CC_ID));
-    check(`c_identical_reply_zero_caption_box_writes_${label}`, cc.length === 0,
-      cc.map((w) => `${w.node.tag}:${w.kind}`).join(","));
   }
 
   // (e) extension context invalidated.
@@ -210,11 +207,17 @@ function isDisplayed(hud) {
   }
   const status = statusNode(env);
   check("f_pill_stays_displayed_while_app_is_offline", flips.every(Boolean), `visible per tick: ${flips.join(",")}`);
-  check("f_status_reads_app_not_running", status && status.textContent === "App not running",
+  check("f_status_reads_app_not_running", status && status.textContent === "App apagada",
     status ? status.textContent : "no status slot");
-  const power = buttons(env)[0];
-  check("f_power_shown_as_off_and_others_disabled",
-    power && /▶/.test(power.textContent) && buttons(env).slice(1).every((b) => b.disabled),
+  // Our voices need the app; YouTube's side (play, the original audio, subtitles) does not.
+  const ours = buttons(env).filter(
+    (b) => b.getAttribute("data-audio") === "ours" || ["gender", "toggle_voices"].includes(b.getAttribute("data-action"))
+  );
+  const youtubeSide = buttons(env).filter(
+    (b) => b.getAttribute("data-audio") === "original" || b.getAttribute("data-action") === "play_pause"
+  );
+  check("f_offline_disables_our_voices_only",
+    ours.length === 4 && ours.every((b) => b.disabled) && youtubeSide.length === 2 && youtubeSide.every((b) => !b.disabled),
     buttons(env).map((b) => `${b.textContent}:${b.disabled}`).join(" "));
   const mark = env.log.length;
   env.tick();
@@ -228,8 +231,10 @@ function isDisplayed(hud) {
   const back = statusNode(env);
   check("f_returns_to_normal_on_next_good_reply",
     isDisplayed(env.hud()) && back && back.textContent === "" &&
-      // Nothing is being dubbed, so stop is the one control with nothing to do.
-      buttons(env).every((b) => b.disabled === (b.getAttribute("data-action") === "stop")),
+      // Nothing is being dubbed and this page brings no track of YouTube's: those two have nothing to do.
+      buttons(env).every(
+        (b) => b.disabled === (b.getAttribute("data-action") === "stop" || b.getAttribute("data-audio") === "youtube")
+      ),
     back ? `status="${back.textContent}"` : "no status slot");
 })();
 
@@ -248,22 +253,24 @@ function isDisplayed(hud) {
   const slot = statusNode(env);
   check("s22_status_slot_shows_busy_text", slot && slot.textContent === "Preparing 0:00...",
     slot ? slot.textContent : "no status slot");
-  const [power, , dir] = buttons(env);
+  const power = buttons(env)[0];
+  const voiceOf = (page, gender) => buttons(page).find((b) => b.getAttribute("data-gender") === gender);
+  const dir = voiceOf(env, "Female");
   check("s22_controls_disabled_look_while_busy", dir && dir.disabled === true && power && power.disabled === false,
-    `power.disabled=${power && power.disabled} dir.disabled=${dir && dir.disabled}`);
+    `power.disabled=${power && power.disabled} voice.disabled=${dir && dir.disabled}`);
   const before = env.sent.length;
   if (dir) dir.click();
-  const dirSent = env.sent.slice(before).some((m) => m.payload && m.payload.event === "direction_switch");
-  check("s22_busy_click_on_control_is_ignored", !dirSent, "direction_switch was sent while busy");
+  const dirSent = env.sent.slice(before).some((m) => m.payload && m.payload.event === "gender_switch");
+  check("s22_busy_click_on_control_is_ignored", !dirSent, "gender_switch was sent while busy");
   const idleEnv = makeEnv();
   idleEnv.state.reply = idleReply();
   idleEnv.load();
   if (idleEnv.hud()) {
-    const idleDir = buttons(idleEnv)[3]; // the direction that is not in use
+    const idleDir = voiceOf(idleEnv, "Female"); // the voice that is not in use
     const b2 = idleEnv.sent.length;
     if (idleDir) idleDir.click();
-    check("s22_idle_click_still_sends_direction_switch",
-      idleEnv.sent.slice(b2).some((m) => m.payload && m.payload.event === "direction_switch"), "no message sent");
+    check("s22_idle_click_still_sends_the_choice",
+      idleEnv.sent.slice(b2).some((m) => m.payload && m.payload.event === "gender_switch"), "no message sent");
   }
 })();
 

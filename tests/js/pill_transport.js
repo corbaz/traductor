@@ -1,13 +1,16 @@
-// Behaviour harness for the pill's transport, language and voice controls and the movable
-// subtitles box of youtube_speed_bridge/content.js.
+// Behaviour harness for the pill's play/pause and stop buttons and its voice switch
+// (youtube_speed_bridge/content.js with the page-world scripts, in one fake page).
 // Prints a JSON list of checks: [{ name, ok, detail }]. Exit code 1 when any check fails.
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
 const { makePage, CC_ID } = require(path.join(__dirname, "fake_page.js"));
+const { AUDIO, caption, givePlayer } = require(path.join(__dirname, "fake_player.js"));
 
 const source = fs.readFileSync(process.argv[2], "utf-8");
+const tracksSource = fs.readFileSync(process.argv[3], "utf-8");
+const captionsSource = fs.readFileSync(process.argv[4], "utf-8");
 
 const checks = [];
 function check(name, ok, detail) {
@@ -24,8 +27,6 @@ function reply(sessionState, extra) {
       voice_id: "v-dalia",
       voice_name: "Dalia",
       voice_gender: "Female",
-      subtitle_orig: sessionState === "active" ? "Original line" : "",
-      subtitle_trans: sessionState === "active" ? "Linea traducida" : "",
       busy_message: "",
       voices: [{ id: "v-dalia", name: "Dalia", gender: "Female" }]
     },
@@ -33,16 +34,38 @@ function reply(sessionState, extra) {
   );
 }
 
-function start(sessionState, options) {
+function run(env, ms) {
+  for (let left = ms; left > 0; left -= 200) {
+    env.clock.now += 200;
+    env.tick();
+  }
+}
+
+// "watching": a video in Spanish, heard as it is. "dubbing": an English video with no Spanish
+// track, which our voices dub, the app active and the video playing.
+function start(kind, options) {
   const opts = options || {};
   const clock = { now: 1000000 };
   const env = makePage(source, { clock, storage: opts.storage });
   env.clock = clock;
-  env.state.reply = reply(sessionState, opts.reply);
+  if (opts.before) opts.before(env);
+  givePlayer(
+    env,
+    kind === "watching"
+      ? { audio: AUDIO.single(), captions: [caption("es", true)] }
+      : { audio: AUDIO.englishWithFrench(), captions: [caption("en", true)] }
+  );
+  env.state.reply = reply("idle");
+  env.run(tracksSource, "audio_tracks.js");
+  env.run(captionsSource, "captions_control.js");
   env.load();
-  for (let i = 0; i < 3; i += 1) {
-    clock.now += 350;
-    env.tick();
+  run(env, 3000);
+  if (kind !== "watching") {
+    env.state.reply = reply(kind === "preparing" ? "preparing" : "active",
+      kind === "preparing" ? { hold_paused_at: 0, busy_message: "Preparando..." } : { action: "play" });
+    run(env, 400);
+    if (kind === "dubbing") env.state.reply = reply("active");
+    run(env, 400);
   }
   return env;
 }
@@ -57,35 +80,39 @@ function node(env, attr, value) {
   return hit;
 }
 
-function sentField(env, field, from) {
-  return env.sent.slice(from || 0).map((m) => m.payload && m.payload[field]).filter(Boolean);
+function wishes(env, from) {
+  return env.sent.slice(from || 0).map((m) => m.payload && m.payload.audio_wish).filter((w) => w !== undefined);
 }
 
 const text = (n) => (n ? n.textContent : "missing");
 
-// 1. Not dubbing: the first button is a play that starts the dub; there is nothing to stop.
-(function idle() {
-  const env = start("idle");
+// 1. Nothing dubbed: the first button is YouTube's own play and pause; there is nothing to stop.
+(function watching() {
+  const env = start("watching");
   const play = node(env, "data-action", "play_pause");
   const stop = node(env, "data-action", "stop");
-  check("idle_shows_play", play && /▶/.test(play.textContent), text(play));
-  check("idle_has_nothing_to_stop", stop && stop.disabled === true, stop ? `disabled=${stop.disabled}` : "missing");
+  check("watching_shows_pause_while_the_video_plays", play && /⏸/.test(play.textContent), text(play));
+  check("watching_has_nothing_to_stop", stop && stop.disabled === true, stop ? `disabled=${stop.disabled}` : "missing");
   const before = env.sent.length;
   if (play) play.click();
-  check("idle_play_starts_the_dub", sentField(env, "power_action", before).join(",") === "start",
-    sentField(env, "power_action", before).join(","));
+  check("watching_pause_pauses_the_video", env.video.paused === true && /▶/.test(text(play)),
+    `paused=${env.video.paused} text=${text(play)}`);
+  if (play) play.click();
+  run(env, 1000);
+  check("play_never_starts_a_dub", wishes(env, before).every((w) => w === "original") && env.video.paused === false,
+    wishes(env, before).join(","));
 })();
 
 // 2. Dubbing and playing: the button is a pause, it pauses the video and the dub stays on.
 (function pauseFromThePill() {
-  const env = start("active");
+  const env = start("dubbing");
   const play = node(env, "data-action", "play_pause");
   check("playing_shows_pause", play && /⏸/.test(play.textContent), text(play));
   const before = env.sent.length;
   if (play) play.click();
   check("pill_pause_pauses_the_video", env.video.paused === true, `paused=${env.video.paused}`);
-  check("pill_pause_does_not_stop_the_dub", sentField(env, "power_action", before).length === 0,
-    sentField(env, "power_action", before).join(","));
+  run(env, 600);
+  check("pill_pause_does_not_stop_the_dub", wishes(env, before).every((w) => w === "ours"), wishes(env, before).join(","));
   env.video.fire("pause");
   check("paused_shows_play", /▶/.test(text(play)), text(play));
   if (play) play.click();
@@ -96,7 +123,7 @@ const text = (n) => (n ? n.textContent : "missing");
 
 // 3. YouTube's own controls: the pill follows them at once, without waiting for the next tick.
 (function youtubeControls() {
-  const env = start("active");
+  const env = start("dubbing");
   const play = node(env, "data-action", "play_pause");
   env.video.pause();
   env.video.fire("pause");
@@ -106,91 +133,59 @@ const text = (n) => (n ? n.textContent : "missing");
   env.video.play();
   env.video.fire("play");
   check("youtube_play_shows_pause_on_the_pill", /⏸/.test(text(play)), text(play));
+  check("playing_dub_reads_as_running", env.hud().getAttribute("data-state") === "running",
+    env.hud().getAttribute("data-state"));
 })();
 
-// 4. Stop ends the dub for good.
+// 4. Stop ends the dub for good: the video's own audio again.
 (function stopButton() {
-  const env = start("active");
+  const env = start("dubbing");
   const stop = node(env, "data-action", "stop");
   check("dubbing_can_be_stopped", stop && stop.disabled === false, stop ? `disabled=${stop.disabled}` : "missing");
   const before = env.sent.length;
   if (stop) stop.click();
-  check("stop_ends_the_dub", sentField(env, "power_action", before).join(",") === "stop",
-    sentField(env, "power_action", before).join(","));
+  const told = env.sent.slice(before).map((m) => m.payload).find((p) => p && p.audio_wish === "original");
+  check("stop_ends_the_dub", told && told.wish_by === "hand" && told.event === "audio_choice", JSON.stringify(told || {}));
+  env.state.reply = reply("idle");
+  run(env, 12000);
+  check("a_stopped_dub_is_not_started_again", wishes(env, before).every((w) => w === "original"),
+    wishes(env, before).join(","));
 })();
 
-// 5. Both directions are on show; the one in use is marked and the other one is a click away.
-(function directionSwitch() {
-  const env = start("idle");
-  const toSpanish = node(env, "data-dir", "en_to_es");
-  const toEnglish = node(env, "data-dir", "es_to_en");
-  check("both_directions_are_shown", toSpanish && toEnglish &&
-    toSpanish.textContent === "EN → ES" && toEnglish.textContent === "ES → EN",
-    `${text(toSpanish)} | ${text(toEnglish)}`);
-  check("direction_in_use_is_marked", toSpanish && toEnglish &&
-    /active/.test(toSpanish.className) && !/active/.test(toEnglish.className),
-    `${toSpanish && toSpanish.className} | ${toEnglish && toEnglish.className}`);
-  let before = env.sent.length;
-  if (toSpanish) toSpanish.click();
-  check("direction_in_use_does_nothing_when_pressed", sentField(env, "direction_switch", before).length === 0,
-    sentField(env, "direction_switch", before).join(","));
-  before = env.sent.length;
-  if (toEnglish) toEnglish.click();
-  check("other_direction_is_asked_for", sentField(env, "direction_switch", before).join(",") === "es_to_en",
-    sentField(env, "direction_switch", before).join(","));
+// 5. While our dub is being prepared the video waits: there is nothing to play yet.
+(function preparing() {
+  const env = start("preparing");
+  const play = node(env, "data-action", "play_pause");
+  const stop = node(env, "data-action", "stop");
+  check("play_waits_while_our_dub_is_prepared",
+    play && play.disabled === true && env.video.paused === true && env.video.muted === true,
+    `disabled=${play && play.disabled} paused=${env.video.paused} muted=${env.video.muted}`);
+  check("a_dub_being_prepared_can_be_stopped", stop && stop.disabled === false);
 })();
 
 // 6. The voice switch says what it chooses in words.
 (function genderWords() {
-  const env = start("idle");
+  const env = start("watching");
   const male = node(env, "data-gender", "Male");
   const female = node(env, "data-gender", "Female");
   check("voice_switch_is_written_in_words", male && female &&
-    male.textContent === "Male voice" && female.textContent === "Female voice",
+    male.textContent === "Voz masculina" && female.textContent === "Voz femenina",
     `${text(male)} | ${text(female)}`);
   check("voice_in_use_is_marked", female && /active/.test(female.className), female && female.className);
 })();
 
-// 7. The subtitles box is dragged with the mouse, stays where it was left and comes back there.
-(function movableSubtitles() {
-  const env = start("active");
-  const box = env.doc.getElementById(CC_ID);
-  env.player._rect = { left: 100, top: 50, width: 1000, height: 500 };
-  if (box) box._rect = { left: 400, top: 400, width: 400, height: 60 };
-  const down = box ? box.fire("mousedown", { clientX: 600, clientY: 430 }) : null;
-  check("grabbing_the_box_does_not_reach_the_video", down && down._stop === true, "mousedown went through");
-  env.fireDocument("mousemove", { clientX: 300, clientY: 130 });
-  env.fireDocument("mouseup", { clientX: 300, clientY: 130 });
-  // Centre moved from x=600 to x=300 (20% of the player), top from 400 to 100 (10%).
-  check("box_follows_the_mouse", box && box.style.left === "20%" && box.style.top === "10%" && box.style.bottom === "auto",
-    box ? `left=${box.style.left} top=${box.style.top} bottom=${box.style.bottom}` : "no box");
-  const saved = env.storage.traductor_cc_position;
-  check("box_position_is_kept", saved === JSON.stringify({ x: 0.2, y: 0.1 }), saved);
-  env.fireDocument("mousemove", { clientX: 900, clientY: 400 });
-  check("box_stays_put_once_released", box && box.style.left === "20%", box && box.style.left);
-
-  const later = start("active", { storage: { traductor_cc_position: JSON.stringify({ x: 0.2, y: 0.1 }) } });
-  const again = later.doc.getElementById(CC_ID);
-  check("box_comes_back_where_it_was_left", again && again.style.left === "20%" && again.style.top === "10%",
-    again ? `left=${again.style.left} top=${again.style.top}` : "no box");
-
-  if (again) again.fire("dblclick", {});
-  check("double_click_puts_the_box_back_in_its_place",
-    again && again.style.left === "" && again.style.top === "" && later.storage.traductor_cc_position === undefined,
-    again ? `left=${again.style.left} top=${again.style.top} saved=${later.storage.traductor_cc_position}` : "no box");
-})();
-
-// 8. A box dragged past the edge stays inside the player.
-(function boxStaysInside() {
-  const env = start("active");
-  const box = env.doc.getElementById(CC_ID);
-  env.player._rect = { left: 0, top: 0, width: 1000, height: 500 };
-  if (box) box._rect = { left: 300, top: 400, width: 400, height: 60 };
-  if (box) box.fire("mousedown", { clientX: 500, clientY: 430 });
-  env.fireDocument("mousemove", { clientX: -4000, clientY: 9000 });
-  env.fireDocument("mouseup", {});
-  check("box_never_leaves_the_player", box && box.style.left === "20%" && box.style.top === "88%",
-    box ? `left=${box.style.left} top=${box.style.top}` : "no box");
+// 7. No subtitles box of ours: the subtitles are YouTube's.
+(function noBoxOfOurs() {
+  const env = start("dubbing");
+  check("no_subtitles_box_is_drawn_while_dubbing", env.doc.getElementById(CC_ID) === null);
+  const upgraded = start("dubbing", {
+    before(page) {
+      const old = page.doc.createElement("div");
+      old.id = CC_ID; // left on the page by an earlier version of the script
+      page.player.appendChild(old);
+    }
+  });
+  check("a_box_left_by_an_earlier_version_is_removed", upgraded.doc.getElementById(CC_ID) === null);
 })();
 
 console.log(JSON.stringify(checks));

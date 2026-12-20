@@ -37,7 +37,8 @@
       ],
       "js": [
         "caption_sniffer.js",
-        "audio_tracks.js"
+        "audio_tracks.js",
+        "captions_control.js"
       ],
       "world": "MAIN",
       "run_at": "document_start"
@@ -53,5 +54,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "2026.1220.1100"
+  "version_name": "2026.1220.1123"
 }

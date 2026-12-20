@@ -71,12 +71,11 @@ def test_speed_bridge_publishes_dual_subtitles_and_clears_on_reset() -> None:
         bridge.stop()
 
 
-def test_content_js_has_orig_direction_label_big_bottom_center_cc_and_strict_play_freeze() -> None:
+def test_content_js_draws_no_subtitles_of_its_own_and_keeps_the_strict_play_freeze() -> None:
     content = (
         Path(__file__).resolve().parents[1] / "youtube_speed_bridge" / "content.js"
     ).read_text(encoding="utf-8")
-    assert "(orig)" in content
-    assert "traductor-yt-captions-box" in content
+    assert "tr-cc-orig" not in content and "tr-cc-trans" not in content
     assert "toggle_cc" in content
     assert "video.muted = true" in content
     assert "localHoldUntil" in content

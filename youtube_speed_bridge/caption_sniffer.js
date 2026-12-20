@@ -1,14 +1,20 @@
 // Runs in YouTube's MAIN world at document_start.
-// 100% PASSIVE READ-ONLY observer of YouTube's own pot-signed /api/timedtext responses.
-// NEVER calls player.setOption or touches YouTube's real CC subtitles so user CC always works!
+// Read-only observer of YouTube's own /api/timedtext responses: the app dubs from the captions in
+// the language the video is spoken in. It never touches the player or its subtitles.
+// The viewer reads YouTube's translation of those captions, so the answer observed is often a
+// translation: that one is never passed off as the source. The source is the same request
+// without its translation, and is fetched only when the app asks for it.
 
 (() => {
-  if (window.__traductorCaptionSnifferV3) {
+  if (window.__traductorCaptionSnifferV4) {
     return;
   }
-  window.__traductorCaptionSnifferV3 = true;
+  window.__traductorCaptionSnifferV4 = true;
 
   const captionCache = new Map();
+  // Where the captions of a video and language come from, as YouTube itself asked for them.
+  const sourceUrls = new Map();
+  const fetching = new Set();
 
   function normLang(raw) {
     const s = String(raw || "").toLowerCase();
@@ -129,7 +135,13 @@
       if (!videoId) {
         return;
       }
-      const lang = normLang(u.searchParams.get("tlang") || u.searchParams.get("lang") || "en");
+      const lang = normLang(u.searchParams.get("lang") || "en");
+      const translated = Boolean(u.searchParams.get("tlang"));
+      u.searchParams.delete("tlang");
+      sourceUrls.set(`${videoId}:${lang}`, u.href);
+      if (translated) {
+        return; // a translation of the captions, not the captions
+      }
       captionCache.set(`${videoId}:${lang}`, cues);
       window.postMessage(
         {
@@ -196,6 +208,25 @@
     return origSend.apply(this, args);
   };
 
+  // The captions the app asks for, when YouTube only ever fetched their translation.
+  function fetchSource(key) {
+    const url = sourceUrls.get(key);
+    if (!url || fetching.has(key) || typeof origFetch !== "function") {
+      return;
+    }
+    fetching.add(key);
+    origFetch
+      .call(window, url, { credentials: "include" })
+      .then((resp) => (resp && resp.ok ? resp.text() : ""))
+      .then((txt) => {
+        if (txt) {
+          handleCapturedTimedText(url, txt);
+        }
+      })
+      .catch(() => {})
+      .then(() => fetching.delete(key));
+  }
+
   // 3. Replay cached captions on demand without EVER mutating movie_player CC settings!
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.type !== "TRADUCTOR_TRIGGER_CAPTIONS") {
@@ -217,6 +248,8 @@
         },
         "*"
       );
+      return;
     }
+    fetchSource(`${targetVid}:${targetLang}`);
   });
 })();

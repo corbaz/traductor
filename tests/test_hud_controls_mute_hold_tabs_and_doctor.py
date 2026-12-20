@@ -250,7 +250,7 @@ def test_caption_sniffer_never_disables_real_youtube_subtitles_and_content_pause
     assert 'setOption("captions", "track", {})' not in sniffer
 
     content = (ext_dir / "content.js").read_text(encoding="utf-8")
-    assert "direction_switch" in content
+    assert "audio_wish" in content
     assert "voice_select" in content
     assert "restart_video" in content
     assert "hold_paused_at" in content

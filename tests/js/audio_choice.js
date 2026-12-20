@@ -1,0 +1,479 @@
+// Behaviour harness for what is heard on a video: the rule that chooses by itself (YouTube's own
+// track in the viewer's language, our voices, or the video as it is), the viewer's own choice in
+// the pill, and how the app is told and followed. Loads the page-world scripts and content.js into
+// one fake page. Prints a JSON list of checks: [{ name, ok, detail }].
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { makePage } = require(path.join(__dirname, "fake_page.js"));
+const { ENGLISH, SPANISH, AUDIO, caption, givePlayer } = require(path.join(__dirname, "fake_player.js"));
+
+const contentSource = fs.readFileSync(process.argv[2], "utf-8");
+const tracksSource = fs.readFileSync(process.argv[3], "utf-8");
+const captionsSource = fs.readFileSync(process.argv[4], "utf-8");
+
+const checks = [];
+function check(name, ok, detail) {
+  checks.push({ name, ok: Boolean(ok), detail: ok ? "" : String(detail === undefined ? "" : detail) });
+}
+
+function reply(sessionState, extra) {
+  return Object.assign(
+    {
+      session_state: sessionState,
+      controlling: sessionState === "active",
+      owner: true,
+      direction: "en_to_es",
+      voice_id: "v-jorge",
+      voice_name: "Jorge",
+      voice_gender: "Male",
+      busy_message: "",
+      voices: [
+        { id: "v-jorge", name: "Jorge", gender: "Male" },
+        { id: "v-dalia", name: "Dalia", gender: "Female" }
+      ]
+    },
+    extra || {}
+  );
+}
+
+// One page with one video. `spec` is the player (see fake_player.js); options: session, reply,
+// offline, at (the video's position), paused.
+function open(spec, options) {
+  const opts = options || {};
+  const clock = { now: 1000000 };
+  const env = makePage(contentSource, { clock, storage: opts.storage || {} });
+  const player = givePlayer(env, spec || {});
+  env.state.reply = reply(opts.session || "idle", opts.reply);
+  env.state.failing = Boolean(opts.offline);
+  env.video.currentTime = opts.at === undefined ? 3 : opts.at;
+  env.video.paused = Boolean(opts.paused);
+  env.run(tracksSource, "audio_tracks.js");
+  env.run(captionsSource, "captions_control.js");
+  env.load();
+  const s = {
+    env,
+    player,
+    clock,
+    // Lets `ms` of time go by, the script ticking as it does in the browser.
+    run(ms) {
+      for (let left = ms; left > 0; left -= 200) {
+        clock.now += 200;
+        env.tick();
+      }
+    },
+    payload() {
+      for (let i = env.sent.length - 1; i >= 0; i -= 1) {
+        if (env.sent[i] && env.sent[i].payload && env.sent[i].type === "traductor_yt_sync") return env.sent[i].payload;
+      }
+      return {};
+    },
+    wish() {
+      env.tick();
+      return String(s.payload().audio_wish);
+    },
+    node(attr, value) {
+      let hit = null;
+      if (env.hud()) {
+        env.walk(env.hud(), (n) => {
+          if (!hit && n.getAttribute(attr) === value) hit = n;
+        });
+      }
+      return hit;
+    },
+    audioButton: (which) => s.node("data-audio", which),
+    session(state, extra) {
+      env.state.reply = reply(state, extra);
+    },
+    // The viewer opens another video in the same tab.
+    navigate(videoId, nextSpec) {
+      env.location.href = `https://www.youtube.com/watch?v=${videoId}`;
+      player.videoId = videoId;
+      player.tracks = nextSpec.audio;
+      player.current = player.tracks.find((t) => t.getLanguageInfo().id === nextSpec.currentAudio) || player.tracks[0];
+      player.captions = nextSpec.captions || [];
+    }
+  };
+  return s;
+}
+
+const isActive = (btn) => Boolean(btn) && /\bactive\b/.test(String(btn.className));
+const last = (list) => (list.length ? list[list.length - 1] : undefined);
+const englishCaptions = () => [caption("en", true)];
+const spanishCaptions = () => [caption("es", true)];
+
+// --- The rule -------------------------------------------------------------------------------
+
+(function englishVideoWithASpanishTrack() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: ENGLISH }, { at: 75 });
+  s.run(1000);
+  check("english_video_with_a_spanish_track_plays_youtubes_track_by_itself",
+    last(s.player.selected) === SPANISH && s.player.currentId() === SPANISH,
+    `selected=${JSON.stringify(s.player.selected)}`);
+  check("youtubes_track_is_reported_as_chosen_by_the_rule",
+    s.wish() === "youtube" && s.payload().wish_by === "auto",
+    `${s.payload().audio_wish}/${s.payload().wish_by}`);
+  check("the_video_is_not_rewound_nor_stopped_for_youtubes_track",
+    s.env.video.currentTime === 75 && !s.env.video.paused && !s.env.video.muted,
+    `t=${s.env.video.currentTime} paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+  check("youtube_is_marked_in_the_audio_switch",
+    isActive(s.audioButton("youtube")) && !isActive(s.audioButton("original")) && !isActive(s.audioButton("ours")));
+  s.run(8000);
+  check("youtubes_track_is_selected_once", s.player.selected.length === 1, JSON.stringify(s.player.selected));
+})();
+
+(function spanishTrackAlreadyPlaying() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(3000);
+  check("spanish_track_already_playing_is_left_alone",
+    s.player.selected.length === 0 && s.wish() === "youtube", JSON.stringify(s.player.selected));
+  check("the_video_language_is_reported", s.payload().video_lang === "en", s.payload().video_lang);
+})();
+
+(function englishVideoWithoutASpanishTrack() {
+  const early = open({ audio: AUDIO.englishWithFrench() });
+  early.run(1200);
+  check("our_voices_are_not_asked_before_the_player_settles", early.wish() !== "ours", early.payload().audio_wish);
+
+  const s = open({ audio: AUDIO.englishWithFrench() }, { at: 3 });
+  s.run(3000);
+  check("english_video_without_a_spanish_track_asks_for_our_voices",
+    s.wish() === "ours" && s.payload().wish_by === "auto" && s.payload().dub_direction === "en_to_es",
+    `${s.payload().audio_wish}/${s.payload().wish_by}/${s.payload().dub_direction}`);
+  check("our_voices_start_from_the_beginning_on_a_video_that_just_began",
+    s.env.video.paused && s.env.video.muted && s.env.video.currentTime === 0 && s.payload().dub_from === 0,
+    `t=${s.env.video.currentTime} paused=${s.env.video.paused} muted=${s.env.video.muted} from=${s.payload().dub_from}`);
+  check("our_voices_are_marked_in_the_audio_switch", isActive(s.audioButton("ours")));
+  check("no_track_is_touched_for_our_voices_on_the_original_track", s.player.selected.length === 0);
+
+  const late = open({ audio: AUDIO.englishWithFrench() }, { at: 75 });
+  late.run(3000);
+  check("our_voices_start_from_where_the_video_is",
+    late.env.video.paused && late.env.video.muted && late.env.video.currentTime === 75 && late.wish() === "ours" &&
+      late.payload().dub_from === 75,
+    `t=${late.env.video.currentTime} from=${late.payload().dub_from}`);
+
+  const single = open({ audio: AUDIO.single(), captions: englishCaptions() });
+  single.run(3000);
+  check("video_with_one_audio_is_known_as_english_by_its_automatic_captions",
+    single.wish() === "ours" && single.payload().video_lang === "en",
+    `${single.payload().audio_wish}/${single.payload().video_lang}`);
+})();
+
+(function videosLeftAsTheyAre() {
+  const music = open({ audio: AUDIO.englishWithFrench(), category: "Music" });
+  music.run(3000);
+  check("music_video_is_left_with_its_own_audio",
+    music.wish() === "original" && !music.env.video.paused && !music.env.video.muted, music.payload().audio_wish);
+  check("music_video_can_still_be_dubbed_by_hand", music.audioButton("ours") && !music.audioButton("ours").disabled);
+
+  const live = open({ audio: AUDIO.englishWithFrench(), live: true });
+  live.run(3000);
+  check("live_stream_is_left_with_its_own_audio", live.wish() === "original", live.payload().audio_wish);
+  check("live_stream_cannot_be_dubbed", live.audioButton("ours") && live.audioButton("ours").disabled);
+
+  const spanish = open({ audio: AUDIO.single(), captions: spanishCaptions() });
+  spanish.run(3000);
+  check("spanish_video_is_left_as_it_is",
+    spanish.wish() === "original" && spanish.payload().video_lang === "es" && spanish.player.selected.length === 0 &&
+      !spanish.env.video.paused,
+    `${spanish.payload().audio_wish}/${spanish.payload().video_lang}`);
+
+  const french = open({ audio: AUDIO.single(), captions: [caption("fr", true)] });
+  french.run(3000);
+  check("video_in_another_language_is_left_as_it_is", french.wish() === "original", french.payload().audio_wish);
+  check("video_in_another_language_cannot_be_dubbed", french.audioButton("ours") && french.audioButton("ours").disabled);
+
+  const unknown = open({ audio: AUDIO.single() });
+  unknown.run(3000);
+  check("video_whose_language_is_not_told_is_not_dubbed_by_itself", unknown.wish() === "original", unknown.payload().audio_wish);
+  unknown.audioButton("ours").click();
+  check("video_whose_language_is_not_told_is_dubbed_as_english_by_hand",
+    unknown.wish() === "ours" && unknown.payload().dub_direction === "en_to_es",
+    `${unknown.payload().audio_wish}/${unknown.payload().dub_direction}`);
+
+  const ad = open({ audio: AUDIO.englishWithSpanish(), currentAudio: ENGLISH, ad: true });
+  ad.run(8000);
+  check("nothing_is_decided_during_an_advertisement",
+    ad.player.selected.length === 0 && ad.wish() === "", `${JSON.stringify(ad.player.selected)}/${ad.payload().audio_wish}`);
+  ad.player.setAd(false);
+  ad.run(1000);
+  check("the_rule_applies_once_the_advertisement_ends", ad.wish() === "youtube", ad.payload().audio_wish);
+})();
+
+(function appNotRunning() {
+  const s = open({ audio: AUDIO.englishWithFrench() }, { offline: true });
+  s.run(5000);
+  check("app_not_running_never_asks_for_our_voices",
+    s.wish() !== "ours" && !s.env.video.paused && !s.env.video.muted, s.payload().audio_wish);
+  check("app_not_running_disables_our_voices", s.audioButton("ours") && s.audioButton("ours").disabled);
+  s.env.state.failing = false;
+  s.run(1000);
+  check("our_voices_are_asked_once_the_app_runs", s.wish() === "ours", s.payload().audio_wish);
+
+  const withTrack = open({ audio: AUDIO.englishWithSpanish(), currentAudio: ENGLISH }, { offline: true });
+  withTrack.run(3000);
+  check("app_not_running_still_plays_youtubes_track", withTrack.player.currentId() === SPANISH,
+    JSON.stringify(withTrack.player.selected));
+
+  const other = open({ audio: AUDIO.englishWithFrench() }, { reply: { owner: false } });
+  other.run(5000);
+  check("tab_the_app_does_not_follow_never_asks_for_our_voices_by_itself",
+    other.wish() === "original" && !other.env.video.paused, other.payload().audio_wish);
+})();
+
+// --- The viewer's own choice ------------------------------------------------------------------
+
+(function choosingByHand() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  s.run(1000);
+  const before = s.env.sent.length;
+  s.audioButton("ours").click();
+  const told = s.env.sent.slice(before).map((m) => m.payload).find((p) => p && p.audio_wish === "ours");
+  check("choosing_our_voices_tells_the_app_at_once",
+    told && told.wish_by === "hand" && told.event === "audio_choice" && told.dub_direction === "en_to_es",
+    JSON.stringify(told || {}));
+  check("choosing_our_voices_moves_the_video_to_its_original_track", last(s.player.selected) === ENGLISH,
+    JSON.stringify(s.player.selected));
+  check("choosing_our_voices_freezes_the_video_where_it_is",
+    s.env.video.paused && s.env.video.muted && s.env.video.currentTime === 75);
+  s.session("preparing", { hold_paused_at: 75, busy_message: "Preparando..." });
+  s.run(600);
+  s.session("active");
+  s.run(8000);
+  check("our_voices_stay_chosen_while_the_app_dubs", s.wish() === "ours" && isActive(s.audioButton("ours")),
+    s.payload().audio_wish);
+  check("our_voices_never_go_back_to_youtubes_track_by_themselves", s.player.currentId() === ENGLISH);
+
+  s.audioButton("youtube").click();
+  check("going_back_to_youtube_selects_youtubes_track_again",
+    last(s.player.selected) === SPANISH && s.wish() === "youtube" && s.payload().wish_by === "hand",
+    `${JSON.stringify(s.player.selected)}/${s.payload().audio_wish}`);
+  s.session("idle");
+  s.run(1000);
+
+  s.audioButton("original").click();
+  check("original_selects_the_videos_original_track",
+    last(s.player.selected) === ENGLISH && s.wish() === "original" && s.payload().wish_by === "hand",
+    `${JSON.stringify(s.player.selected)}/${s.payload().audio_wish}`);
+  s.run(10000);
+  check("a_choice_made_by_hand_is_kept_against_the_rule",
+    s.wish() === "original" && s.player.currentId() === ENGLISH, s.payload().audio_wish);
+
+  s.navigate("def45678901", { audio: AUDIO.englishWithSpanish(), currentAudio: ENGLISH });
+  s.run(1500);
+  check("a_new_video_starts_from_the_rule_again",
+    s.wish() === "youtube" && s.payload().wish_by === "auto" && s.player.currentId() === SPANISH,
+    `${s.payload().audio_wish}/${s.payload().wish_by}`);
+})();
+
+(function stopButton() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  const stop = s.node("data-action", "stop");
+  check("stop_is_enabled_while_something_else_than_the_original_is_heard", stop && !stop.disabled);
+  stop.click();
+  check("stop_goes_back_to_the_original_audio",
+    s.wish() === "original" && last(s.player.selected) === ENGLISH && isActive(s.audioButton("original")),
+    s.payload().audio_wish);
+  s.env.tick();
+  check("stop_is_disabled_on_the_original_audio", stop.disabled);
+})();
+
+(function youtubesOwnMenu() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  s.audioButton("ours").click();
+  s.session("active");
+  s.run(1000);
+  const selections = s.player.selected.length;
+  s.player.choose(SPANISH); // the viewer, in YouTube's own menu
+  s.run(1000);
+  check("youtubes_track_picked_in_youtubes_own_menu_is_followed",
+    s.wish() === "youtube" && s.payload().wish_by === "hand" && isActive(s.audioButton("youtube")),
+    s.payload().audio_wish);
+  check("a_track_picked_in_youtubes_own_menu_is_never_fought",
+    s.player.selected.length === selections && s.player.currentId() === SPANISH, JSON.stringify(s.player.selected));
+  s.session("idle");
+  s.run(1000);
+  s.player.choose(ENGLISH);
+  s.run(1000);
+  check("the_original_picked_in_youtubes_own_menu_is_followed",
+    s.wish() === "original" && s.player.selected.length === selections, s.payload().audio_wish);
+
+  const deaf = open({ audio: AUDIO.englishWithSpanish(), currentAudio: ENGLISH, deafToAudio: true });
+  deaf.run(12000);
+  check("a_track_the_player_never_applies_is_asked_once", deaf.player.selected.length === 1,
+    JSON.stringify(deaf.player.selected));
+  check("a_track_the_player_never_applies_is_not_claimed", deaf.wish() === "original", deaf.payload().audio_wish);
+})();
+
+(function voicesChooseOurDub() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  const female = s.node("data-gender", "Female");
+  check("voice_controls_can_be_used_while_youtubes_track_plays", female && !female.disabled);
+  const before = s.env.sent.length;
+  female.click();
+  const told = s.env.sent.slice(before).map((m) => m.payload).find((p) => p && p.gender_switch);
+  check("choosing_a_gender_sends_it_and_chooses_our_voices",
+    told && told.gender_switch === "Female" && told.audio_wish === "ours", JSON.stringify(told || {}));
+
+  const v = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  v.run(1000);
+  v.node("data-action", "toggle_voices").click();
+  let item = null;
+  v.env.walk(v.env.player, (n) => {
+    if (!item && n.getAttribute("data-voice-id") === "v-jorge") item = n;
+  });
+  const sentBefore = v.env.sent.length;
+  if (item) item.click();
+  const voiceTold = v.env.sent.slice(sentBefore).map((m) => m.payload).find((p) => p && p.voice_select);
+  check("choosing_a_voice_sends_it_and_chooses_our_voices",
+    voiceTold && voiceTold.voice_select === "v-jorge" && voiceTold.audio_wish === "ours", JSON.stringify(voiceTold || {}));
+
+  const none = open({ audio: AUDIO.englishWithFrench() }, { offline: true });
+  none.run(3000);
+  check("youtube_is_disabled_without_a_track_in_the_language", none.audioButton("youtube") && none.audioButton("youtube").disabled);
+  check("original_is_always_within_reach", none.audioButton("original") && !none.audioButton("original").disabled);
+})();
+
+// --- A video in Spanish -----------------------------------------------------------------------
+
+(function spanishVideo() {
+  const english = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  english.run(1000);
+  const hidden = english.node("data-lang", "en");
+  check("language_switch_is_hidden_on_a_video_that_is_not_in_spanish",
+    hidden && hidden.parentElement.style.display === "none", hidden ? hidden.parentElement.style.display : "not built");
+
+  const s = open({ audio: AUDIO.spanishWithEnglish() });
+  s.run(3000);
+  const toEnglish = s.node("data-lang", "en");
+  const toSpanish = s.node("data-lang", "es");
+  check("language_switch_is_shown_on_a_video_in_spanish",
+    toEnglish && toEnglish.parentElement.style.display !== "none" && isActive(toSpanish) && !isActive(toEnglish));
+  check("language_switch_reads_espanol_and_english",
+    toSpanish && toSpanish.textContent === "Español" && toEnglish.textContent === "English",
+    `${toSpanish && toSpanish.textContent}/${toEnglish && toEnglish.textContent}`);
+  check("nothing_starts_by_itself_on_a_video_in_spanish", s.wish() === "original" && s.player.selected.length === 0);
+  toEnglish.click();
+  check("english_on_a_spanish_video_plays_youtubes_english_track",
+    last(s.player.selected) === "en-US.7" && s.wish() === "youtube" && isActive(toEnglish),
+    `${JSON.stringify(s.player.selected)}/${s.payload().audio_wish}`);
+  s.audioButton("ours").click();
+  check("our_english_voices_can_be_chosen_over_youtubes_english_track",
+    s.wish() === "ours" && s.payload().dub_direction === "es_to_en" && last(s.player.selected) === "es-419.2",
+    `${s.payload().audio_wish}/${s.payload().dub_direction}`);
+  s.session("active");
+  s.run(600);
+  toSpanish.click();
+  check("back_to_spanish_gives_the_video_back",
+    s.wish() === "original" && s.player.currentId() === "es-419.2" && isActive(toSpanish), s.payload().audio_wish);
+
+  const plain = open({ audio: AUDIO.single(), captions: spanishCaptions() });
+  plain.run(3000);
+  plain.node("data-lang", "en").click();
+  check("english_on_a_spanish_video_without_a_track_asks_for_our_english_voices",
+    plain.wish() === "ours" && plain.payload().dub_direction === "es_to_en" && plain.payload().wish_by === "hand",
+    `${plain.payload().audio_wish}/${plain.payload().dub_direction}`);
+
+  const same = open({ audio: AUDIO.single(), captions: spanishCaptions() });
+  same.run(3000);
+  same.audioButton("ours").click();
+  check("our_spanish_voice_can_replace_the_real_one_on_a_spanish_video",
+    same.wish() === "ours" && same.payload().dub_direction === "es_to_es" && same.env.video.muted,
+    `${same.payload().audio_wish}/${same.payload().dub_direction}`);
+})();
+
+// --- The app is followed ------------------------------------------------------------------------
+
+(function appIsFollowed() {
+  const never = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  never.run(1000);
+  never.audioButton("ours").click();
+  never.run(1000);
+  check("the_video_stays_frozen_while_the_app_is_on_its_way",
+    never.env.video.paused && never.env.video.muted && never.wish() === "ours");
+  never.run(7000);
+  check("an_app_that_never_starts_gives_the_choice_back", never.wish() === "original", never.payload().audio_wish);
+  check("an_app_that_never_starts_lets_the_video_go_on",
+    !never.env.video.muted && !never.env.video.paused, `muted=${never.env.video.muted} paused=${never.env.video.paused}`);
+  never.run(10000);
+  check("an_app_that_never_starts_is_not_asked_again", never.wish() === "original", never.payload().audio_wish);
+
+  const stops = open({ audio: AUDIO.englishWithFrench() });
+  stops.run(3000);
+  stops.session("active");
+  stops.run(1000);
+  stops.session("idle");
+  stops.run(600);
+  check("the_app_stopping_by_itself_is_followed", stops.wish() === "original" && stops.payload().wish_by === "app",
+    `${stops.payload().audio_wish}/${stops.payload().wish_by}`);
+  stops.run(10000);
+  check("the_app_stopping_by_itself_is_not_started_again", stops.wish() === "original", stops.payload().audio_wish);
+
+  const starts = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  starts.run(8000);
+  starts.session("active");
+  starts.run(600);
+  check("the_app_starting_by_itself_is_followed",
+    starts.wish() === "ours" && starts.payload().wish_by === "app" && isActive(starts.audioButton("ours")),
+    `${starts.payload().audio_wish}/${starts.payload().wish_by}`);
+
+  const next = open({ audio: AUDIO.englishWithFrench() });
+  next.run(3000);
+  next.session("active");
+  next.run(1000);
+  next.navigate("def45678901", { audio: AUDIO.englishWithFrench() });
+  next.env.tick();
+  check("the_next_video_keeps_our_voices_going", next.wish() === "ours", next.payload().audio_wish);
+  next.run(4000);
+  check("the_next_video_without_a_spanish_track_stays_on_our_voices", next.wish() === "ours", next.payload().audio_wish);
+  next.navigate("ghi45678901", { audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  next.run(1500);
+  check("the_next_video_with_a_spanish_track_goes_to_youtubes_track", next.wish() === "youtube", next.payload().audio_wish);
+
+  const back = open({ audio: AUDIO.englishWithFrench() }, { at: 75 });
+  back.run(3000);
+  back.session("active");
+  back.run(1000);
+  // The viewer looks at another tab: this one is paused and stops reporting; the app moves on.
+  back.env.doc.visibilityState = "hidden";
+  back.env.fireDocument("visibilitychange");
+  back.run(3000);
+  back.session("idle");
+  back.env.video.currentTime = 120;
+  back.env.doc.visibilityState = "visible";
+  back.env.fireDocument("visibilitychange");
+  back.run(1000);
+  check("coming_back_to_the_tab_asks_for_our_voices_again_from_where_it_is",
+    back.wish() === "ours" && back.payload().dub_from === 120, `${back.payload().audio_wish}/${back.payload().dub_from}`);
+})();
+
+// --- The pill -----------------------------------------------------------------------------------
+
+(function pillCopy() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  const texts = ["original", "youtube", "ours"].map((k) => (s.audioButton(k) ? s.audioButton(k).textContent : ""));
+  check("audio_switch_reads_original_youtube_nuestra_voz",
+    texts.join("|") === "Original|YouTube|Nuestra voz", texts.join("|"));
+  const male = s.node("data-gender", "Male");
+  const female = s.node("data-gender", "Female");
+  check("gender_switch_reads_voz_masculina_voz_femenina",
+    male && female && male.textContent === "Voz masculina" && female.textContent === "Voz femenina");
+  check("the_old_direction_switch_is_gone", s.node("data-dir", "en_to_es") === null && s.node("data-dir", "es_to_en") === null);
+  const power = s.node("data-action", "play_pause");
+  power.click();
+  check("play_pause_is_youtubes_own_whatever_is_heard", s.env.video.paused === true && power.textContent === "▶",
+    `paused=${s.env.video.paused} text=${power.textContent}`);
+  power.click();
+  check("play_pause_plays_again", s.env.video.paused === false && power.textContent === "⏸");
+  const status = s.node("data-role", "status");
+  check("status_names_youtubes_track", status && /YouTube/.test(status.textContent) && /Español/.test(status.textContent),
+    status ? status.textContent : "no status");
+})();
+
+process.stdout.write(JSON.stringify(checks));
