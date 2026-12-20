@@ -1,17 +1,37 @@
 # Traductor — Local Headset Live Audio Dubbing (EN ⇄ ES)
 
-A consumer-friendly, **100% local/offline** cross-platform toolbar application (**Windows** & **macOS**) that translates incoming YouTube, browser, or screen audio between **English ⇄ Spanish** directly into your headset while muting the original audio to your ears.
+A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**) that translates incoming YouTube, browser, or screen audio between **English ⇄ Spanish** directly into your headset while muting the original audio to your ears. Speech recognition and translation run on your machine; the voices are online neural voices, with local voices taking over when there is no connection.
 
 ## Key Capabilities
 
-- **Bidirectional Dubbing (`EN → ES` & `ES → EN`)**: Flip translation direction in one click with human-named offline neural voices in both **Spanish** (`David`, `Daniela HD`, `Claudia HD`, `Pedro`, `Natalia`) and **English** (`Ryan HD`, `Lessac HD`, `Amy`, `Joe`, `Alba`).
+- **Spanish first on YouTube**: on every video the pill picks what you hear by itself: YouTube's own Spanish audio track when the video has one, our voices when it has none. See [On YouTube: the pill](#on-youtube-the-pill).
+- **Dubbing both ways (`EN → ES` & `ES → EN`)**, plus Spanish over a Spanish video (`ES → ES`), with online neural voices (Microsoft, through `edge-tts`: `Jorge`, `Dalia`, `Alonso`, `Paloma`, `Tomás`, `Elena`, `Álvaro`, `Elvira`; in English `Andrew`, `Ava`, `Guy`, `Jenny`) and local Piper voices that take over without a connection.
+- **A man's or a woman's voice after the speaker**: the app listens to the start of the video and picks a male or a female voice by itself; a voice you pick by hand is remembered for each language and gender.
 - **Instant Pause, Resume & Timeline Seek (`< 40 ms`)**: Pressing Pause or scrubbing the YouTube timeline cuts dubbed audio immediately, resumes from the exact pause point, and jumps straight to any seeked scene.
-- **Dynamic ~90% Video Speed Bridge**: Coordinates YouTube HTML5 playback inside an imperceptible `86%–100%` band via the local `youtube_speed_bridge/` extension so voices speak calmly and naturally without drifting.
+- **On the video's own clock**: the `youtube_speed_bridge/` extension reports the video's position, speed and pauses to the app, so each sentence is spoken when it is said on screen. The video's speed is yours: the extension never changes it.
 - **Simple 2-Tab UI + Built-in System Doctor**:
   - **Start**: Language direction, Headset, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`version: yyyy.mmdd.hhss`).
   - **Config & Doctor**: Real-time system readiness check (Headset, Silent Audio Driver, Browser Extension, Offline AI Cache) with 1-click fix buttons.
 - **Automatic `yyyy.mmdd.hhss` Versioning**: Tracked `.githooks/pre-commit` and `.githooks/pre-push` automatically stamp `src/traductor/_version.py` and `youtube_speed_bridge/manifest.json` on every commit and push.
 - **One-Click Installers**: Double-click `install-windows.bat` on Windows or `install-macos.command` on macOS (sets up Python 3.12 via `uv`, BlackHole 2ch on Mac, and creates a Desktop launcher).
+
+## On YouTube: the pill
+
+The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config & Doctor** tab checks it) draws a small pill on every YouTube video. It reloads itself when the app is newer than it.
+
+**What you hear** — `Original | YouTube | Nuestra voz`, chosen by itself on each video:
+
+1. **English video with a Spanish audio track**: YouTube's Spanish track is selected as the video loads, where the video is.
+2. **English video without one**: our voices start by themselves from where the video is (from 0:00 on a video that has just begun), with a man's or a woman's voice after the speaker.
+3. **Spanish video**: left as it is. The `Español | English` switch appears: `English` selects YouTube's English track when there is one, and `Nuestra voz` dubs it into English with our voices. With `Español`, `Nuestra voz` says the video again in Spanish with our voice and the real one silenced.
+
+Music and live videos are left alone. A choice you make by hand stays for that video, and you can go from YouTube's track to our voices and back at any time.
+
+**Voice** — `Voz masculina | Voz femenina` and a menu with every voice of that language.
+
+**Subtitles** — always YouTube's own, in Spanish: the video's Spanish subtitles when it has them, YouTube's automatic translation when it does not. The `Subtítulos` switch only turns them on or off. The app draws no subtitles of its own over a YouTube dub.
+
+**Play, pause, stop** — the first button is YouTube's own play/pause (either one moves the other); `■` ends our dub and leaves the video playing as it was; `↻` starts the video again.
 
 ## Architecture
 

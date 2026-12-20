@@ -168,6 +168,27 @@ def test_the_videos_direction_is_told_once_and_before_a_voice_asked_for_in_the_s
     assert len(heard) == 3  # a video that cannot be dubbed changes nothing
 
 
+def test_a_tab_that_is_not_followed_never_changes_the_videos_direction(bridge) -> None:
+    heard: list[tuple[str, str]] = []
+    bridge.set_hud_command_listener(lambda kind, value: heard.append((kind, value)))
+    _sync(bridge, audio_wish="youtube", wish_by="auto", dub_direction="en_to_es")
+    for _ in range(3):
+        background = _sync(
+            bridge,
+            tab_id=8,
+            tab_active=False,
+            visible=False,
+            paused=True,
+            url="https://www.youtube.com/watch?v=BBB22222222",
+            audio_wish="original",
+            wish_by="auto",
+            dub_direction="es_to_es",
+        )
+        assert background["owner"] is False
+        _sync(bridge, audio_wish="youtube", wish_by="auto", dub_direction="en_to_es")
+    assert heard == [("video_direction", "en_to_es")]
+
+
 def test_the_reply_carries_no_subtitles_of_ours_and_no_track_mode(bridge) -> None:
     reply = _sync(bridge)
     assert "subtitle_orig" not in reply and "subtitle_trans" not in reply
@@ -579,6 +600,21 @@ def test_a_dub_of_a_youtube_video_shows_none_of_our_floating_subtitles() -> None
 
     tray._subtitle_overlay.show.assert_not_called()
     tray._subtitle_overlay.update_subtitles.assert_not_called()
+
+
+def test_a_start_that_ends_up_listening_to_the_sound_shows_our_floating_subtitles_again() -> None:
+    tray = _make_tray()
+    tray._window.selected_headset.return_value = HEADSET
+    tray._model_manager = MagicMock()
+    tray._yt_orchestrator.start.side_effect = RuntimeError("No YouTube URL found in the browser.")
+
+    tray._start_dubbing()
+    tray._launch_thread.join(timeout=2.0)
+    tray._orchestrator.start.assert_called_once()  # the sound is listened to instead
+    assert tray._floating_subtitles_wanted() is True
+    tray._on_status_changed_ui(SessionStatus.ACTIVE)
+    tray._on_translation_ui(MagicMock())
+    tray._subtitle_overlay.update_subtitles.assert_called_once()
 
 
 def test_sound_that_is_listened_to_keeps_our_floating_subtitles() -> None:

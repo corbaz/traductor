@@ -321,22 +321,32 @@ class YoutubePreBufferOrchestrator:
                 return i
         return len(self._segments)
 
-    def _pace_for_speaker(self, session: YouTubeAudioTrackSession, from_sec: float) -> float | None:
+    def _pace_for_speaker(
+        self,
+        session: YouTubeAudioTrackSession,
+        from_sec: float,
+        stopped: Callable[[], bool] | None = None,
+    ) -> float | None:
         """Tell who speaks in this video, if its sound says; the length scale of the voice picked.
 
         None when nobody is to be told, the sound cannot be had or does not say, or the voice in
-        use goes on. Never raises: a dub does not fail over this.
+        use goes on. A dub that is stopped (``stopped()``, the stop event otherwise) tells nobody:
+        the voice picked for a speaker is kept by the app. Never raises: a dub does not fail over
+        this.
         """
         read_audio = getattr(self._audio_transcriber, "read_audio", None)
         if self._speaker_voice is None or not callable(read_audio):
             return None
+        halted = stopped if stopped is not None else self._stop_event.is_set
         try:
             for look_at in (from_sec, from_sec + _SPEAKER_SECOND_LOOK_SEC):
-                if self._stop_event.is_set():
+                if halted():
                     return None
                 if look_at > from_sec and 0.0 < session.duration_sec < look_at + 10.0:
                     break
                 gender = estimate_speaker_gender(read_audio(session, look_at, _SPEAKER_SAMPLE_SEC), 16000)
+                if halted():
+                    return None
                 if gender is not None:
                     pace = self._speaker_voice(gender, session.video_id)
                     return None if pace is None else float(pace)
@@ -791,7 +801,8 @@ class YoutubePreBufferOrchestrator:
                 raise RuntimeError("No readable subtitle lines found in this video.")
 
             if pending_asr_launch is not None:
-                speaker_pace = self._pace_for_speaker(pending_asr_launch[0], start_pos)
+                speaker_pace = self._pace_for_speaker(pending_asr_launch[0], start_pos, _stopped)
+                _leave_if_stopped()
                 if speaker_pace is not None:
                     base_length_scale = speaker_pace
                     self._active_base_scale = speaker_pace

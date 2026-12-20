@@ -161,3 +161,57 @@ def test_orchestrator_mutes_via_sink_translates_and_plays_to_headset(tmp_path: P
     orchestrator.stop()
     assert orchestrator.status == SessionStatus.IDLE
     assert router.default_out == "sys-g432"
+
+
+class _SpanishAsr:
+    def __init__(self) -> None:
+        self.langs: list[str] = []
+
+    def transcribe(self, audio_16k: FloatAudio, source_lang: str = "en") -> str:
+        del audio_16k
+        self.langs.append(source_lang)
+        return "Bienvenidos a nuestro tutorial de arquitectura."
+
+
+class _MtNeverAsked:
+    def translate(self, text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+        raise AssertionError(f"asked to translate {text!r} from {source_lang} to {target_lang}")
+
+    def translate_en_to_es(self, english_text: str) -> str:
+        raise AssertionError(f"asked to translate {english_text!r}")
+
+
+def test_sound_in_spanish_is_said_again_in_spanish_without_translating(tmp_path: Path) -> None:
+    capture = FakeCaptureStream()
+    playback = FakePlaybackStream()
+    asr = _SpanishAsr()
+    tts = FakeTts()
+    events: list[TranslationEvent] = []
+    orchestrator = LiveTranslationOrchestrator(
+        route_guard=AudioRouteGuard(router=FakeRouter(), config_store=JsonConfigStore(config_dir=tmp_path)),
+        capture_stream=capture,
+        playback_stream=playback,
+        vad_factory=AlwaysSpeechThenSilenceVad,
+        asr_provider=lambda: asr,
+        mt_provider=lambda: _MtNeverAsked(),
+        tts_provider=lambda: tts,
+        on_translation=events.append,
+    )
+    orchestrator.start(
+        headset=HeadsetProfile("g432", "G432", "sd:11", "Altavoces", "sd:12", "Mic", system_output_device_id="sys-g432"),
+        sink=CaptureSink("sd:10", "TV", "wpatch:13", "TV [Loopback]", "wasapi_loopback", system_sink_output_id="sys-tv"),
+        base_length_scale=1.0,
+        direction="es_to_es",
+    )
+    try:
+        for _ in range(38):
+            capture.emit(np.full(512, 0.25, dtype=np.float32))
+        assert playback.event.wait(timeout=3.0)
+        time.sleep(0.05)
+    finally:
+        orchestrator.stop()
+
+    assert asr.langs == ["es"]  # heard as Spanish
+    assert len(events) == 1
+    assert events[0].source_text == events[0].translated_text == "Bienvenidos a nuestro tutorial de arquitectura."
+    assert len(tts.scales) == 1  # and spoken once, with our voice

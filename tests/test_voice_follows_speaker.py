@@ -24,7 +24,7 @@ from traductor.application.model_manager import (
     pick_voice_for_gender,
     resolve_voice_profile,
 )
-from traductor.application.youtube_prebuffer_orchestrator import YoutubePreBufferOrchestrator
+from traductor.application.youtube_prebuffer_orchestrator import DubStopped, YoutubePreBufferOrchestrator
 from traductor.domain.models import AppConfig, CaptureSink, HeadsetProfile, MediaClockSnapshot
 
 FIRST_URL = "https://www.youtube.com/watch?v=AAA11111111"
@@ -124,8 +124,16 @@ class _Tts:
         return np.full(16000, 0.2, dtype=np.float32), 16000
 
 
-def _dub(tmp_path: Path, sound, answer: float | None = None, with_speaker: bool = True):
-    events: list = []
+def _dub(
+    tmp_path: Path,
+    sound,
+    answer: float | None = None,
+    with_speaker: bool = True,
+    transcriber: object | None = None,
+    events: list | None = None,
+    **start: object,
+):
+    events = [] if events is None else events
     tts = _Tts(events)
     video = _Video()
 
@@ -144,7 +152,7 @@ def _dub(tmp_path: Path, sound, answer: float | None = None, with_speaker: bool 
         transcript_fetcher=object(),
         mt_provider=_Mt,
         tts_provider=_voice,
-        audio_transcriber=_Transcriber(sound),
+        audio_transcriber=transcriber or _Transcriber(sound),
         asr_provider=lambda: object(),  # type: ignore[arg-type,return-value]
         initial_buffer_seconds=60.0,
         lookahead_buffer_seconds=60.0,
@@ -155,6 +163,7 @@ def _dub(tmp_path: Path, sound, answer: float | None = None, with_speaker: bool 
         headset=HeadsetProfile("h1", "G432", "out", "Out", "m", "Mic"),
         sink=CaptureSink("sink", "CABLE", "in", "In", "virtual_cable"),
         base_length_scale=1.0,
+        **start,  # type: ignore[arg-type]
     )
     return orch, tts, events, video
 
@@ -229,6 +238,23 @@ def test_a_dub_without_the_videos_sound_or_without_anyone_to_tell_starts_as_befo
             assert tts.scale_of
         finally:
             orch.stop()
+
+
+def test_a_start_called_off_while_the_sound_is_read_tells_nobody_who_speaks(tmp_path: Path) -> None:
+    called_off: list[bool] = []
+
+    class _CalledOffWhileReading(_Transcriber):
+        def read_audio(self, session, start_sec: float, window_sec: float) -> np.ndarray:  # type: ignore[no-redef]
+            called_off.append(True)  # the viewer changes their mind while the sound is read
+            return super().read_audio(session, start_sec, window_sec)
+
+    events: list = []
+    transcriber = _CalledOffWhileReading({"AAA11111111": WOMAN})
+    with pytest.raises(DubStopped):
+        _dub(tmp_path, None, transcriber=transcriber, events=events, called_off=lambda: bool(called_off))
+    assert _speakers(events) == []
+    assert ("voice loaded",) not in events
+    assert len(transcriber.asked_sound) == 1  # and the sound is not read a second time
 
 
 def test_who_speaks_is_told_again_for_the_next_video(tmp_path: Path) -> None:
