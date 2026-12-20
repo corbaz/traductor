@@ -23,6 +23,7 @@ from traductor.adapters.youtube.transcript_fetcher import (
     extract_youtube_video_id,
 )
 from traductor.application.audio_route_guard import AudioRouteGuard
+from traductor.application.speaker_gender import estimate_speaker_gender
 from traductor.application.dub_timeline import (
     DEFAULT_CONFIG as TIMELINE,
     SentenceLoad,
@@ -59,6 +60,10 @@ _MAX_VIDEO_SPEED = 4.0
 _PACE_LOOKAHEAD_SEC = 30.0
 # A sentence is spoken a second time only when its real length moves its tempo by more than this.
 _RESPEAK_TEMPO_DELTA = 0.05
+# Who speaks is told from this much of the video's sound, taken where the dub starts; when that
+# cannot tell (music, an opening without speech), from as much again a little further on.
+_SPEAKER_SAMPLE_SEC = 45.0
+_SPEAKER_SECOND_LOOK_SEC = 60.0
 
 
 def _clock_text(seconds: float) -> str:
@@ -117,7 +122,13 @@ class YoutubePreBufferOrchestrator:
         on_error: Callable[[str], None] | None = None,
         on_info: Callable[[str], None] | None = None,
         on_detected_source: Callable[[str], None] | None = None,
+        speaker_voice: Callable[[str, str], float | None] | None = None,
     ) -> None:
+        """``speaker_voice(gender, video_id)`` is called once per video, before its first sentence
+        is spoken, when the video's sound tells whether a man or a woman speaks (``Male`` or
+        ``Female``). It picks the voice ``tts_provider`` gives from then on and returns that
+        voice's length scale, or None to go on with the voice in use.
+        """
         self._route_guard = route_guard
         self._playback = playback_stream
         self._media = media_transport
@@ -138,6 +149,7 @@ class YoutubePreBufferOrchestrator:
         self._on_error = on_error
         self._on_info = on_info
         self._on_detected_source = on_detected_source
+        self._speaker_voice = speaker_voice
 
         self._status = SessionStatus.IDLE
         self._lock = threading.Lock()
@@ -304,6 +316,29 @@ class YoutubePreBufferOrchestrator:
             if s.end_sec >= video_sec + 0.15:
                 return i
         return len(self._segments)
+
+    def _pace_for_speaker(self, session: YouTubeAudioTrackSession, from_sec: float) -> float | None:
+        """Tell who speaks in this video, if its sound says; the length scale of the voice picked.
+
+        None when nobody is to be told, the sound cannot be had or does not say, or the voice in
+        use goes on. Never raises: a dub does not fail over this.
+        """
+        read_audio = getattr(self._audio_transcriber, "read_audio", None)
+        if self._speaker_voice is None or not callable(read_audio):
+            return None
+        try:
+            for look_at in (from_sec, from_sec + _SPEAKER_SECOND_LOOK_SEC):
+                if self._stop_event.is_set():
+                    return None
+                if look_at > from_sec and 0.0 < session.duration_sec < look_at + 10.0:
+                    break
+                gender = estimate_speaker_gender(read_audio(session, look_at, _SPEAKER_SAMPLE_SEC), 16000)
+                if gender is not None:
+                    pace = self._speaker_voice(gender, session.video_id)
+                    return None if pace is None else float(pace)
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def _apply_video_glossary(mt: TextTranslatorPort, protected_terms: list[str]) -> None:
@@ -731,6 +766,12 @@ class YoutubePreBufferOrchestrator:
             )
             if not segments:
                 raise RuntimeError("No readable subtitle lines found in this video.")
+
+            if pending_asr_launch is not None:
+                speaker_pace = self._pace_for_speaker(pending_asr_launch[0], start_pos)
+                if speaker_pace is not None:
+                    base_length_scale = speaker_pace
+                    self._active_base_scale = speaker_pace
 
             if self._on_info:
                 tgt_name = "English" if self._target_lang == "en" else "Spanish"
@@ -1352,6 +1393,16 @@ class YoutubePreBufferOrchestrator:
                 if self._on_info:
                     self._on_info("New video has no captions available.")
                 return False
+
+            if pending_asr_launch is not None:
+                speaker_pace = self._pace_for_speaker(pending_asr_launch[0], 0.0)
+                if speaker_pace is not None:
+                    speaker_tts = self._tts_provider()
+                    with self._buffer_cond:
+                        self._active_tts = speaker_tts
+                        self._active_base_scale = speaker_pace
+                        self._voice_generation += 1
+                        self._forget_voice_pace()
 
             with self._buffer_cond:
                 self._segments = new_segments

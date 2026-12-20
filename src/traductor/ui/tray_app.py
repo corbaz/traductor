@@ -250,6 +250,7 @@ class TraductorTrayApp:
             on_translation=self._bridge.translation_ready.emit,
             on_error=self._bridge.error_message.emit,
             on_info=self._bridge.info_message.emit,
+            speaker_voice=self._voice_for_speaker,
         )
 
         self._window = ControlPanelWindow(
@@ -1043,25 +1044,67 @@ class TraductorTrayApp:
 
         threading.Thread(target=_swap_worker, name="traductor-voice-swap", daemon=True).start()
 
-    def _on_speaker_gender_detected_ui(self, requested_gender: str) -> None:
-        """Triggered immediately when the user clicks Male or Female directly on YouTube's video HUD."""
-        target_lang = "en" if self._config.direction == "es_to_en" else "es"
-        current_vid = self._active_voice_id()
-        matched = pick_voice_for_gender(
-            requested_gender,
-            target_lang=target_lang,
-            current_voice_id=current_vid,
+    # The video for which the viewer chose the voice by hand: its speaker is not followed.
+    _voice_chosen_video = ""
+
+    def _voice_lang(self) -> str:
+        return "en" if self._config.direction == "es_to_en" else "es"
+
+    def _video_on_screen(self) -> str:
+        wish = self._speed_bridge.audio_wish
+        return wish.video_id if isinstance(wish, AudioWish) else ""
+
+    def _voice_of_gender(self, gender: str, lang: str) -> SpanishVoiceProfile:
+        """The voice for a man or a woman: the one in use if it is one, else the viewer's own."""
+        want = "Female" if str(gender).lower().startswith("f") else "Male"
+        current = resolve_voice_profile(self._active_voice_id(), target_lang=lang)
+        if current.language == lang and current.gender == want:
+            return current
+        remembered = self._config.voice_by_gender
+        own = remembered.get(f"{lang}:{want}") if isinstance(remembered, dict) else None
+        for voice in get_voices_for_language(lang):
+            if voice.voice_id == own and voice.gender == want:
+                return voice
+        return pick_voice_for_gender(want, target_lang=lang, current_voice_id=current.voice_id)
+
+    def _use_voice(self, voice_id: str, lang: str) -> None:
+        if lang == "en":
+            self._config = replace(self._config, english_voice=voice_id)
+        else:
+            self._config = replace(self._config, spanish_voice=voice_id)
+        self._config_store.save_config(self._config)
+
+    def _voice_for_speaker(self, gender: str, video_id: str) -> float | None:
+        """Pick the voice after who speaks in the video; its length scale, None to keep the voice.
+
+        Called by the dub, off the UI thread, before a video's first sentence is spoken. A voice
+        the viewer chose by hand for that video is kept.
+        """
+        if video_id and video_id == self._voice_chosen_video:
+            return None
+        lang = self._voice_lang()
+        voice = self._voice_of_gender(gender, lang)
+        if voice.voice_id == self._active_voice_id():
+            return None
+        self._use_voice(voice.voice_id, lang)
+        self._sync_hud_bridge_state()
+        self._bridge.info_message.emit(
+            f"Voice follows the speaker: {voice.persona_name} ({voice.gender})"
         )
+        return voice.natural_length_scale
+
+    def _on_speaker_gender_detected_ui(self, requested_gender: str) -> None:
+        """The viewer asked for a man's or a woman's voice in the pill on the video."""
+        target_lang = self._voice_lang()
+        current_vid = self._active_voice_id()
+        self._voice_chosen_video = self._video_on_screen()
+        matched = self._voice_of_gender(requested_gender, target_lang)
         self._speed_bridge.set_voice_state(gender=matched.gender)
         if matched.voice_id == current_vid:
             self._speed_bridge.set_voice_state(busy_message="")
             return
 
-        if target_lang == "en":
-            self._config = replace(self._config, english_voice=matched.voice_id)
-        else:
-            self._config = replace(self._config, spanish_voice=matched.voice_id)
-        self._config_store.save_config(self._config)
+        self._use_voice(matched.voice_id, target_lang)
 
         if self._active_status() == SessionStatus.ACTIVE:
             self._apply_live_voice_switch(matched.voice_id, manual=True)
@@ -1078,13 +1121,14 @@ class TraductorTrayApp:
             return
 
         if kind == "voice_select" and value:
-            target_lang = "en" if self._config.direction == "es_to_en" else "es"
+            target_lang = self._voice_lang()
             profile = resolve_voice_profile(value, target_lang=target_lang)
-            if target_lang == "en":
-                self._config = replace(self._config, english_voice=profile.voice_id)
-            else:
-                self._config = replace(self._config, spanish_voice=profile.voice_id)
-            self._config_store.save_config(self._config)
+            # Chosen by hand: kept for this video, and from now on the viewer's voice of its kind.
+            self._voice_chosen_video = self._video_on_screen()
+            own = dict(self._config.voice_by_gender)
+            own[f"{target_lang}:{profile.gender}"] = profile.voice_id
+            self._config = replace(self._config, voice_by_gender=own)
+            self._use_voice(profile.voice_id, target_lang)
             self._sync_hud_bridge_state()
             if self._active_status() == SessionStatus.ACTIVE:
                 self._apply_live_voice_switch(profile.voice_id, manual=True)

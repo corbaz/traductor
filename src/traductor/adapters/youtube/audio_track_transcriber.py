@@ -282,6 +282,15 @@ class YoutubeAudioTrackTranscriber:
         except Exception:
             return "", []
 
+    def read_audio(
+        self,
+        session: YouTubeAudioTrackSession,
+        start_sec: float,
+        window_sec: float,
+    ) -> np.ndarray:
+        """The track's sound in [start_sec, start_sec + window_sec]: 16 kHz mono float32."""
+        return decode_audio_slice_16k(session.audio_path, start_sec, window_sec)
+
     def transcribe_window(
         self,
         session: YouTubeAudioTrackSession,
@@ -290,7 +299,7 @@ class YoutubeAudioTrackTranscriber:
         window_sec: float = 28.0,
     ) -> list[RawSubtitleCue]:
         """Transcribe [start_sec, start_sec + window_sec] into full-sentence cues."""
-        audio_16k = decode_audio_slice_16k(session.audio_path, start_sec, window_sec)
+        audio_16k = self.read_audio(session, start_sec, window_sec)
         if audio_16k.size < 3200:
             return []
         if hasattr(asr, "transcribe_window_with_timestamps"):

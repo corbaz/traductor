@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal
 
@@ -123,6 +123,8 @@ class AppConfig:
     direction: TranslationDirection = "en_to_es"
     spanish_voice: str = "es_ES-davefx-medium"
     english_voice: str = "en_US-ryan-high"
+    # The voice the viewer chose by hand for each kind of speaker: {"es:Female": voice id, ...}.
+    voice_by_gender: dict[str, str] = field(default_factory=dict)
     speech_length_scale: float = 1.0
     auto_pause_media: bool = False
     show_floating_subtitles: bool = True
