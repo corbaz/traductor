@@ -625,8 +625,10 @@
     return null;
   }
 
-  // Selects the choice's track once, then follows the viewer: a track picked in YouTube's own menu
-  // becomes the choice, and is never fought.
+  // Selects the choice's track once, then follows the player: a track picked in YouTube's own menu
+  // becomes the choice, and is never fought. So does a dubbed track the video is found playing
+  // with nobody having asked for it here (YouTube keeps the viewer's last pick and starts the
+  // next videos, and this one loaded again, with it): what plays is what the pill says.
   function followAudioChoice(facts) {
     if (!facts.known || !choice.audio || !facts.current) {
       return;
@@ -659,12 +661,16 @@
       }
       return;
     }
-    if (currentId === trackPick.seenId) {
+    const changed = currentId !== trackPick.seenId;
+    if (changed) {
+      // Another track plays and we did not ask for it: the viewer picked it in YouTube's own menu.
+      trackPick.seenId = currentId;
+      reapplySubtitles();
+    } else if (choice.audio !== "original" || !facts.original) {
+      // Nothing changed. Only "Original" said over a track known not to be the video's own is
+      // put right; our voice replaces the video's sound whatever track the player holds.
       return;
     }
-    // Another track plays and we did not ask for it: the viewer picked it in YouTube's own menu.
-    trackPick.seenId = currentId;
-    reapplySubtitles();
     // A dubbed track in any language is "Doblado". Where the video's own audio cannot be told
     // apart, only a track in the language asked for is taken as one.
     const dubbed = !facts.current.original && (Boolean(facts.original) || facts.current.lang === choice.target);

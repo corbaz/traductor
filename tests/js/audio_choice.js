@@ -1097,6 +1097,82 @@ function dubbing(at) {
     plain.wish() === "original" && plain.player.currentId() === ENGLISH, `${plain.payload().audio_wish} ${plain.player.currentId()}`);
 })();
 
+// What plays is what the pill says, however it came to play: a video that starts on a dubbed track
+// nobody asked for here (YouTube keeps the viewer's last pick and starts the next videos with it)
+// is "Doblado" from the start, not only when the pill sees the track change.
+(function thePillSaysTheTrackThatPlays() {
+  const EN_DUB = "en-US.7";
+  const ES_OWN = "es-419.2";
+  const said = (s) => (s.node("data-role", "status") || {}).textContent;
+  const state = (s) => `${s.payload().audio_wish}/${s.payload().wish_by} "${said(s)}" plays ${s.player.currentId()} asked ${JSON.stringify(s.player.selected)}`;
+
+  // A video in Spanish that YouTube starts on its English track.
+  const s = open({ audio: AUDIO.spanishWithEnglish(), currentAudio: EN_DUB });
+  s.run(4000);
+  check("a_video_that_starts_on_a_dubbed_track_is_doblado",
+    s.wish() === "youtube" && isActive(s.audioButton("youtube")) && !isActive(s.audioButton("original")) &&
+      said(s) === "Doblado \u00b7 English",
+    state(s));
+  check("a_dubbed_track_the_video_starts_on_is_left_playing",
+    s.player.selected.length === 0 && s.player.currentId() === EN_DUB, state(s));
+  check("the_app_is_told_the_dubbed_track_the_video_started_on",
+    s.payload().wish_by === "hand" && s.payload().audio_track_name === "Ingl\u00e9s (US)",
+    `${s.payload().wish_by} / ${s.payload().audio_track_name}`);
+  s.run(9000);
+  check("a_video_that_started_dubbed_stays_doblado",
+    s.wish() === "youtube" && s.player.selected.length === 0 && s.player.currentId() === EN_DUB, state(s));
+  s.audioButton("original").click();
+  s.run(600);
+  check("original_takes_back_a_video_that_started_dubbed",
+    s.wish() === "original" && s.player.currentId() === ES_OWN && isActive(s.audioButton("original")) && said(s) === "Original",
+    state(s));
+  s.run(9000);
+  check("a_video_taken_back_to_its_own_audio_stays_original",
+    s.wish() === "original" && s.player.currentId() === ES_OWN, state(s));
+
+  // The viewer picks the track in YouTube's own menu as the video opens, before the pill has
+  // had its first look at the player.
+  const early = open({ audio: AUDIO.spanishWithEnglish() });
+  early.run(200);
+  early.player.choose(EN_DUB);
+  early.run(4000);
+  check("a_track_picked_in_youtubes_menu_as_the_video_opens_is_doblado",
+    early.wish() === "youtube" && isActive(early.audioButton("youtube")) && said(early) === "Doblado \u00b7 English",
+    state(early));
+
+  // The next video, opened in the same tab, starts dubbed too.
+  const next = open({ audio: AUDIO.single() });
+  next.run(4000);
+  next.navigate("nextVideo01", { audio: AUDIO.spanishWithEnglish(), currentAudio: EN_DUB });
+  next.run(5000);
+  check("the_next_video_that_starts_on_a_dubbed_track_is_doblado",
+    next.wish() === "youtube" && isActive(next.audioButton("youtube")) && next.player.selected.length === 0,
+    state(next));
+
+  // A video left as it is (nothing in the viewer's language) that starts on its dubbed track.
+  const plain = open({ audio: AUDIO.englishWithFrench(), currentAudio: FRENCH }, { offline: true });
+  plain.run(4000);
+  check("a_video_left_as_it_is_that_starts_dubbed_is_doblado",
+    plain.wish() === "youtube" && said(plain) !== "Original" && plain.player.selected.length === 0, state(plain));
+
+  // The rule still holds: with a track in the viewer's language, that one is played, whatever
+  // track YouTube started the video on.
+  const ruled = open({ audio: AUDIO.englishWithSpanish(), currentAudio: FRENCH });
+  ruled.run(2000);
+  check("the_rule_still_plays_the_viewers_language_on_a_video_started_on_another_dubbed_track",
+    ruled.wish() === "youtube" && ruled.payload().wish_by === "auto" && ruled.player.currentId() === SPANISH &&
+      said(ruled) === "Doblado \u00b7 Espa\u00f1ol",
+    state(ruled));
+
+  // A video on its own audio says Original and nothing is asked of the player.
+  const own = open({ audio: AUDIO.spanishWithEnglish() });
+  own.run(9000);
+  check("a_video_on_its_own_audio_stays_original",
+    own.wish() === "original" && own.payload().wish_by === "auto" && own.player.selected.length === 0 &&
+      isActive(own.audioButton("original")),
+    state(own));
+})();
+
 // "Doblado" lists the dubbed tracks the video brings, the viewer's language first.
 (function dobladoListsTheDubbedTracks() {
   const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
