@@ -17,7 +17,7 @@ A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**)
 
 ## On YouTube: the pill
 
-The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config & Doctor** tab checks it) draws a small pill on every YouTube video. It reloads itself when the app is newer than it.
+The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config & Doctor** tab checks it) draws a small pill on every YouTube video. It reloads itself when the app is newer than it. A page that was open keeps one pill: the copy of the pill that was on it is taken away when the extension loads again.
 
 **Where the pill is** — across the player's top edge, in the middle: half of it above the edge and half inside, also in cinema mode and when the window is made wider. It goes up with the player when the page is scrolled (and passes behind YouTube's top bar), stays inside the window when the player is narrower than it, and on a full screen, where nothing shows above the player, it sits inside at the top. Its lists (`voice ▾`, `Salida ▾`) open right under their own button.
 
