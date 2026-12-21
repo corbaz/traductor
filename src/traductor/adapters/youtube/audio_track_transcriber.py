@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import io
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -180,10 +182,17 @@ def decode_audio_slice_16k(audio_path: Path, start_sec: float, duration_sec: flo
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+# The folder of downloaded tracks is held under this size: those used longest ago go first.
+CACHE_LIMIT_BYTES = 400 * 1024 * 1024
+# A track's file is named after its video and its language; nothing else is ever removed.
+_TRACK_STEM_RE = re.compile(r"^[\w-]{11}_(en|es)$")
+_UNFINISHED_SUFFIXES = (".part", ".ytdl")
+
+
 class YoutubeAudioTrackTranscriber:
     """Downloads YouTube's lightweight original audio track (1s) and transcribes rolling windows."""
 
-    def __init__(self, cache_dir: Path | None = None) -> None:
+    def __init__(self, cache_dir: Path | None = None, cache_limit_bytes: int = CACHE_LIMIT_BYTES) -> None:
         base = cache_dir or (Path(user_cache_dir("traductor", appauthor=False)) / "yt_audio")
         try:
             base.mkdir(parents=True, exist_ok=True)
@@ -191,25 +200,72 @@ class YoutubeAudioTrackTranscriber:
             base = Path(tempfile.gettempdir()) / "traductor_yt_audio"
             base.mkdir(parents=True, exist_ok=True)
         self._cache_dir = base
+        self._cache_limit_bytes = int(cache_limit_bytes)
         self._lock = threading.Lock()
         self._sessions: dict[str, YouTubeAudioTrackSession] = {}
+        # One lock per track: whoever asks for a track that is being downloaded waits for it.
+        self._fetching: dict[str, threading.Lock] = {}
 
     def fetch_metadata_and_audio(
         self,
         youtube_url: str,
         source_lang: str = "en",
     ) -> YouTubeAudioTrackSession:
-        """Download lightweight original-language audio (~5-6 MB in ~1s) and extract metadata glossary."""
+        """Download lightweight original-language audio (~5-6 MB in ~1s) and extract metadata glossary.
+
+        A track is downloaded once: asked for again, or by somebody else while it downloads, the
+        same one is handed over. A download that fails is tried again by whoever asks next.
+        """
         vid = extract_youtube_video_id(youtube_url)
         if not vid:
             raise ValueError(f"Invalid YouTube URL: {youtube_url}")
         norm_lang = "es" if str(source_lang).lower().startswith("es") else "en"
+        key = f"{vid}:{norm_lang}"
 
         with self._lock:
-            existing = self._sessions.get(f"{vid}:{norm_lang}")
+            fetching = self._fetching.setdefault(key, threading.Lock())
+        with fetching:
+            with self._lock:
+                existing = self._sessions.get(key)
             if existing is not None and existing.audio_path.exists():
+                self._used_now(existing.audio_path)
                 return existing
+            session = self._download(vid, norm_lang)
+            with self._lock:
+                self._sessions[key] = session
+            self._used_now(session.audio_path)
+            self._hold_under_size(keep=session.audio_path)
+            return session
 
+    @staticmethod
+    def _used_now(track: Path) -> None:
+        try:
+            os.utime(track, None)
+        except OSError:
+            pass
+
+    def _hold_under_size(self, keep: Path) -> None:
+        """Remove the tracks used longest ago while the folder is over its size; never ``keep``."""
+        tracks: list[tuple[float, int, Path]] = []
+        for path in self._cache_dir.iterdir():
+            if path.suffix.lower() in _UNFINISHED_SUFFIXES or not _TRACK_STEM_RE.match(path.stem):
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            tracks.append((stat.st_mtime, stat.st_size, path))
+        held = 0
+        for _used_at, size, path in sorted(tracks, key=lambda t: t[0], reverse=True):
+            if path == keep or held + size <= self._cache_limit_bytes:
+                held += size
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                pass  # in use right now: it goes another time
+
+    def _download(self, vid: str, norm_lang: str) -> YouTubeAudioTrackSession:
         import yt_dlp
 
         out_tmpl = str(self._cache_dir / f"{vid}_{norm_lang}.%(ext)s")
@@ -245,7 +301,7 @@ class YoutubeAudioTrackTranscriber:
         duration = float((info or {}).get("duration") or 0.0)
         prompt, protected = extract_video_context(title=title, tags=tags, chapters=chapters)
 
-        session = YouTubeAudioTrackSession(
+        return YouTubeAudioTrackSession(
             video_id=vid,
             title=title,
             audio_path=candidates[0],
@@ -254,9 +310,6 @@ class YoutubeAudioTrackTranscriber:
             protected_terms=protected,
             source_lang=norm_lang,
         )
-        with self._lock:
-            self._sessions[f"{vid}:{norm_lang}"] = session
-        return session
 
     def fetch_metadata_only(self, youtube_url: str) -> tuple[str, list[str]]:
         """Lightweight metadata-only lookup (no download) returning (whisper_prompt, protected_terms)."""

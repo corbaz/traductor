@@ -47,6 +47,8 @@ Music and live videos are left alone. A choice you make by hand stays for that v
 
 **Version** — the build stamp (`v: yy.mmdd.hhmm`, Buenos Aires time) is at the right end of the pill.
 
+**How soon our voice starts** — the video is held only until the sentences that begin in its next 5 seconds are ready (about 7 s from the start of a video on the machine it was measured on); the ones after them are prepared while those are heard, and a sentence that is late makes the video wait for it (`Leyendo lo que sigue...`). To get there, the app loads its reader, translator and voice when it opens (only what is already on the machine: nothing is downloaded then), and fetches the audio track of a video our voices can dub as soon as the tab shows it. Those tracks are kept in the app's cache folder (`yt_audio`), held under 400 MB: the ones used longest ago go first.
+
 **Play, pause, stop** — the first button is YouTube's own play/pause (either one moves the other); `■` ends our dub and leaves the video playing as it was; `↻` starts the video again.
 
 ## Architecture
