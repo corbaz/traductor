@@ -241,7 +241,7 @@ def test_the_pill_is_told_in_spanish_that_another_video_is_being_prepared(bridge
 
         told["url"] = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"  # the viewer opens another video
         assert _until(
-            lambda: any(m.startswith("Preparando la voz (") for m in said_to_the_pill[before:]), timeout=10.0
+            lambda: "Preparando la voz..." in said_to_the_pill[before:], timeout=10.0
         ), said_to_the_pill[before:]
         assert not [m for m in said_to_the_pill[before:] if "Buffering" in m]
     finally:

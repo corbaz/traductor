@@ -58,6 +58,11 @@ START_BUFFER_SEC = 5.0
 # A first reading whose first sentence begins later than this after the start is made again.
 _LATE_OPENING_SEC = 6.0
 _STALE_SENTENCE_SEC = 4.0
+# The video's audio is read in windows. A sentence that ends this close to a window's end was cut
+# by it: it is left for the next reading. Where a window ends without speech, the next one begins
+# this long before that end.
+_WINDOW_EDGE_SEC = 1.5
+_WINDOW_LEAD_SEC = 2.5
 # How long a chunk that is not ready yet is waited for before the video is paused.
 _CHUNK_GRACE_SEC = 0.35
 # How long the video waits for a sentence's voice before the dub looks again at what to do.
@@ -482,16 +487,24 @@ class YoutubePreBufferOrchestrator:
         window_end: float,
         duration_sec: float,
     ) -> tuple[list[RawSubtitleCue], float]:
-        """Drop a dangling unpunctuated fragment at an intermediate window edge so the next window completes it."""
-        if len(cues) <= 1:
-            return cues, window_end
+        """What is kept of one reading of the audio, and where the next reading begins.
+
+        The sentence the window's end cuts is left out. The reader gives the part of it that it
+        heard, often closed with a full stop as if it were whole; kept, it would be said and then
+        said again, whole, from the next reading. The next reading begins where the last sentence
+        kept ends, so no word is read twice and none is left unread.
+        """
         if duration_sec > 0.0 and window_end >= duration_sec - 0.5:
-            return cues, window_end
-        last = cues[-1]
-        if not last.text.rstrip().endswith((".", "!", "?")) and last.end_sec >= window_end - 1.5:
-            next_frontier = max(window_start + 6.0, min(window_end, last.start_sec + 1.5))
-            return cues[:-1], next_frontier
-        return cues, window_end
+            return cues, window_end  # the video ends here: nothing follows to complete a sentence
+        if not cues:
+            return cues, window_end - _WINDOW_LEAD_SEC
+        if (
+            len(cues) > 1
+            and cues[-1].end_sec >= window_end - _WINDOW_EDGE_SEC
+            and cues[-2].end_sec >= window_start + 6.0  # the reading still goes forward
+        ):
+            return cues[:-1], cues[-2].end_sec
+        return cues, min(window_end, max(cues[-1].end_sec, window_end - _WINDOW_LEAD_SEC))
 
     def _load_initial_audio_track(
         self,
@@ -565,7 +578,12 @@ class YoutubePreBufferOrchestrator:
                     window_sec=second_window,
                 )
             )
-            frontier = second_start + second_window
+            cues, frontier = self._trim_incomplete_edge_cue(
+                cues,
+                window_start=second_start,
+                window_end=second_start + second_window,
+                duration_sec=session.duration_sec,
+            )
         else:
             cues, frontier = self._trim_incomplete_edge_cue(
                 cues,
@@ -601,7 +619,9 @@ class YoutubePreBufferOrchestrator:
     def _request_audio_seek_if_needed(self, video_sec: float) -> None:
         if self._audio_session is None:
             return
-        if video_sec > self._audio_frontier_sec - 2.0:
+        # Only a video that has gone past what is being read: up to there the reading goes on by
+        # itself, and asking for it again would read the end of a known sentence a second time.
+        if video_sec > self._audio_frontier_sec + 2.0:
             self._audio_seek_request_sec = max(0.0, float(video_sec) - 1.0)
 
     def _rolling_asr_loop(
@@ -614,17 +634,16 @@ class YoutubePreBufferOrchestrator:
         if transcriber is None:
             return
         window_sec = 28.0
-        overlap_sec = 2.5
         empty_streak = 0
         while not self._stop_event.is_set():
             with self._buffer_cond:
                 if video_gen != self._video_generation or self._audio_session is not session:
                     return
                 seek_req = self._audio_seek_request_sec
-                if seek_req is not None:
-                    self._audio_seek_request_sec = None
+                self._audio_seek_request_sec = None
+                if seek_req is not None and seek_req > self._audio_frontier_sec:
                     start_sec = max(0.0, seek_req)
-                    self._audio_frontier_sec = max(self._audio_frontier_sec, start_sec)
+                    self._audio_frontier_sec = start_sec
                 else:
                     frontier = self._audio_frontier_sec
                     if session.duration_sec > 0.0 and frontier >= session.duration_sec - 0.35:
@@ -634,7 +653,7 @@ class YoutubePreBufferOrchestrator:
                     if frontier >= target_horizon:
                         self._buffer_cond.wait(timeout=0.25)
                         continue
-                    start_sec = max(0.0, frontier - overlap_sec)
+                    start_sec = max(0.0, frontier)
 
             if session.duration_sec > 0.0 and start_sec >= session.duration_sec - 0.25:
                 with self._buffer_cond:
@@ -952,7 +971,7 @@ class YoutubePreBufferOrchestrator:
                     )
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_hud_state(
-                        busy_message=f"Preparando la voz ({step_n}/{total_init})...",
+                        busy_message="Preparando la voz...",
                         hold_paused_at=start_pos if bridge_connected else None,
                     )
                 chunk = self._build_chunk(
@@ -1582,7 +1601,7 @@ class YoutubePreBufferOrchestrator:
                 if self._speed_bridge is not None:
                     # The pill speaks Spanish, and says the same as when a dub is started by hand.
                     self._speed_bridge.set_voice_state(
-                        busy_message=f"Preparando la voz ({step_n}/{len(init_indices)})..."
+                        busy_message="Preparando la voz..."
                     )
                 cur_tts = self._active_tts or active_tts
                 cur_scale = self._active_base_scale
@@ -1814,7 +1833,12 @@ class YoutubePreBufferOrchestrator:
             if (
                 video_sec >= next_start
                 and video_sec >= seg.start_sec + _STALE_SENTENCE_SEC
-                and seg_idx + 1 < len(self._segments)
+                and (
+                    seg_idx + 1 < len(self._segments)
+                    # The last sentence known, with the video long past its end: a reading that
+                    # was under way when the viewer jumped ahead brought it.
+                    or video_sec >= seg.end_sec + _STALE_SENTENCE_SEC
+                )
             ):
                 with self._buffer_cond:
                     self._target_seg_idx += 1
