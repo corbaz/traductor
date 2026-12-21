@@ -21,6 +21,10 @@ The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config 
 
 **Where the pill is** — across the player's top edge, in the middle: half of it above the edge and half inside, also in cinema mode and when the window is made wider. It goes up with the player when the page is scrolled (and passes behind YouTube's top bar), stays inside the window when the player is narrower than it, and on a full screen, where nothing shows above the player, it sits inside at the top. Its lists (`voice ▾`, `Salida ▾`) open right under their own button.
 
+**How the video is laid out** — `Cine | Normal | Completa`, at the left of the `↻` button: YouTube's own cinema mode, its normal player and the full screen, switched with YouTube's own buttons (so its saved preference stays in step) and marked after whichever is on, also when YouTube's buttons are used. Every video opens in cinema mode; a layout chosen afterwards is kept for that video, and a video that opens on a full screen stays there.
+
+**Choosing a voice** — `Voz masculina | Voz femenina` and the voice's name only choose the voice: the video goes on as it is, and our dub starts when `Nuestra voz` is pressed. While our voice is the one heard, another voice changes the dub that is running.
+
 **What you hear** — `Original | Doblado | Nuestra voz`, chosen by itself on each video. `Original` is the video as it was uploaded, `Doblado` an audio track the video itself brings (off when it brings none), `Nuestra voz` our own dub. When the video brings several dubbed tracks the button reads `Doblado ▾` and opens their list, Spanish first, with a mark on the one heard; with one only it plays it at once. A track picked in YouTube's own settings menu, in any language, is `Doblado` too: the switch and the status line (`Doblado · Portugués (Brasil)`) follow it, and `Original` takes the video back to its own audio. The rule on each video:
 
 1. **English video with a Spanish audio track**: YouTube's Spanish track is selected as the video loads, where the video is.

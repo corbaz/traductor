@@ -326,7 +326,7 @@ const spanishCaptions = () => [caption("es", true)];
   check("a_track_the_player_never_applies_is_not_claimed", deaf.wish() === "original", deaf.payload().audio_wish);
 })();
 
-(function voicesChooseOurDub() {
+(function voicesAreOnlyChosen() {
   const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
   s.run(1000);
   const female = s.node("data-gender", "Female");
@@ -334,8 +334,15 @@ const spanishCaptions = () => [caption("es", true)];
   const before = s.env.sent.length;
   female.click();
   const told = s.env.sent.slice(before).map((m) => m.payload).find((p) => p && p.gender_switch);
-  check("choosing_a_gender_sends_it_and_chooses_our_voices",
-    told && told.gender_switch === "Female" && told.audio_wish === "ours", JSON.stringify(told || {}));
+  check("choosing_a_gender_sends_it_and_leaves_what_is_heard",
+    told && told.gender_switch === "Female" && told.audio_wish === "youtube", JSON.stringify(told || {}));
+  s.run(1000);
+  check("choosing_a_gender_does_not_stop_the_video",
+    !s.env.video.paused && s.wish() === "youtube" && isActive(s.audioButton("youtube")) &&
+      (s.node("data-role", "status") || {}).textContent === "Doblado \u00b7 Espa\u00f1ol",
+    `paused=${s.env.video.paused} wish=${s.payload().audio_wish} status=${(s.node("data-role", "status") || {}).textContent}`);
+  s.audioButton("ours").click();
+  check("our_voice_starts_only_from_its_own_button", s.wish() === "ours" && s.payload().wish_by === "hand", s.payload().audio_wish);
 
   const v = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
   v.run(1000);
@@ -347,8 +354,23 @@ const spanishCaptions = () => [caption("es", true)];
   const sentBefore = v.env.sent.length;
   if (item) item.click();
   const voiceTold = v.env.sent.slice(sentBefore).map((m) => m.payload).find((p) => p && p.voice_select);
-  check("choosing_a_voice_sends_it_and_chooses_our_voices",
-    voiceTold && voiceTold.voice_select === "v-jorge" && voiceTold.audio_wish === "ours", JSON.stringify(voiceTold || {}));
+  check("choosing_a_voice_sends_it_and_leaves_what_is_heard",
+    voiceTold && voiceTold.voice_select === "v-jorge" && voiceTold.audio_wish === "youtube", JSON.stringify(voiceTold || {}));
+  v.run(1000);
+  check("choosing_a_voice_does_not_stop_the_video", !v.env.video.paused && v.wish() === "youtube",
+    `paused=${v.env.video.paused} wish=${v.payload().audio_wish}`);
+
+  // While our voice is the one heard, another voice is a change in the dub that is running.
+  const d = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 75 });
+  d.run(3000);
+  d.audioButton("ours").click();
+  d.session("active");
+  d.run(1000);
+  const wishBefore = d.wish();
+  d.node("data-gender", "Female").click();
+  const saidNow = (d.node("data-role", "status") || {}).textContent;
+  check("a_gender_chosen_while_our_voice_is_heard_changes_the_running_dub",
+    wishBefore === "ours" && d.wish() === "ours" && saidNow === "Voz femenina...", `${wishBefore} -> ${d.payload().audio_wish} "${saidNow}"`);
 
   const none = open({ audio: AUDIO.single() }, { offline: true });
   none.run(3000);
@@ -1059,6 +1081,135 @@ function dubbing(at) {
   check("the_only_dubbed_track_is_played_from_the_button",
     last(s.player.selected) === FRENCH && s.wish() === "youtube" && s.listed("data-track-id").length === 0,
     `${JSON.stringify(s.player.selected)} ${s.payload().audio_wish}`);
+})();
+
+// --- How the video is laid out: cinema mode, normal, full screen -------------------------------
+
+// YouTube's page and the two buttons of its player that change the layout. `theater` is how the
+// page is found; `deaf` a size button that changes nothing.
+function withLayout(s, options) {
+  const opts = options || {};
+  const doc = s.env.doc;
+  const page = doc.createElement("ytd-watch-flexy");
+  if (opts.theater) page.setAttribute("theater", "");
+  doc.body.appendChild(page);
+  const layout = { page, sizeClicks: 0, fullClicks: 0 };
+  const size = doc.createElement("button");
+  size.className = "ytp-size-button";
+  size.addEventListener("click", () => {
+    layout.sizeClicks += 1;
+    if (opts.deaf) return;
+    if (page.getAttribute("theater") === null) page.setAttribute("theater", "");
+    else page.removeAttribute("theater");
+  });
+  s.env.player.appendChild(size);
+  const full = doc.createElement("button");
+  full.className = "ytp-fullscreen-button";
+  full.addEventListener("click", () => {
+    layout.fullClicks += 1;
+    doc.fullscreenElement = doc.fullscreenElement ? null : s.env.player;
+    s.env.fireDocument("fullscreenchange");
+  });
+  s.env.player.appendChild(full);
+  layout.size = size;
+  layout.wide = () => page.getAttribute("theater") !== null;
+  layout.shown = () =>
+    ["theater", "normal", "full"].filter((v) => isActive(s.node("data-view", v))).join(",");
+  return layout;
+}
+
+// Every video opens in cinema mode.
+(function everyVideoOpensInCinemaMode() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const layout = withLayout(s, { theater: false });
+  s.run(600);
+  check("a_video_opens_in_cinema_mode", layout.wide() && layout.sizeClicks === 1, `wide=${layout.wide()} clicks=${layout.sizeClicks}`);
+  check("the_view_switch_marks_cinema_mode", layout.shown() === "theater", layout.shown());
+  layout.size.click(); // the viewer, with YouTube's own button
+  s.run(8000);
+  check("a_layout_the_viewer_goes_back_to_is_not_fought", !layout.wide() && layout.sizeClicks === 2,
+    `wide=${layout.wide()} clicks=${layout.sizeClicks}`);
+  check("the_view_switch_follows_youtubes_own_button", layout.shown() === "normal", layout.shown());
+  s.navigate("def45678901", { audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  check("the_next_video_opens_in_cinema_mode_again", layout.wide() && layout.sizeClicks === 3,
+    `wide=${layout.wide()} clicks=${layout.sizeClicks}`);
+
+  const already = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const wide = withLayout(already, { theater: true });
+  already.run(8000);
+  check("a_page_already_in_cinema_mode_is_left_alone", wide.wide() && wide.sizeClicks === 0, `clicks=${wide.sizeClicks}`);
+
+  const stuck = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const deaf = withLayout(stuck, { deaf: true });
+  stuck.run(30000);
+  check("a_page_that_does_not_take_cinema_mode_is_not_asked_for_ever", deaf.sizeClicks >= 1 && deaf.sizeClicks <= 3,
+    `clicks=${deaf.sizeClicks}`);
+
+  const big = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const onFull = withLayout(big, { theater: false });
+  big.env.doc.fullscreenElement = big.env.player;
+  big.run(8000);
+  check("a_video_that_opens_on_a_full_screen_is_left_there", onFull.sizeClicks === 0 && onFull.fullClicks === 0,
+    `size=${onFull.sizeClicks} full=${onFull.fullClicks}`);
+})();
+
+// The pill's switch: Cine | Normal | Completa, at the left of the restart button.
+(function theViewSwitch() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const layout = withLayout(s, { theater: true });
+  s.run(600);
+  const button = (view) => s.node("data-view", view);
+  const names = ["theater", "normal", "full"].map((v) => (button(v) ? button(v).textContent : "?")).join("|");
+  check("the_view_switch_reads_cine_normal_completa", names === "Cine|Normal|Completa", names);
+  const row = s.env.hud().children;
+  const restart = s.node("data-action", "restart");
+  const seg = button("theater") ? button("theater").parentElement : null;
+  check("the_view_switch_is_at_the_left_of_the_restart_button",
+    Boolean(seg) && row.indexOf(seg) >= 0 && row.indexOf(seg) === row.indexOf(restart) - 1,
+    `switch at ${row.indexOf(seg)}, restart at ${row.indexOf(restart)}`);
+  if (!button("normal")) {
+    for (const name of ["normal_puts_the_page_back_to_its_normal_player", "cine_puts_the_page_in_cinema_mode",
+      "completa_puts_the_player_on_the_full_screen", "on_the_full_screen_the_switch_marks_completa",
+      "normal_leaves_the_full_screen_for_the_normal_player", "the_view_switch_does_not_change_what_is_heard"]) {
+      check(name, false, "no view switch");
+    }
+    return;
+  }
+  const wishBefore = s.wish();
+  button("normal").click();
+  s.run(400);
+  check("normal_puts_the_page_back_to_its_normal_player", !layout.wide() && layout.shown() === "normal",
+    `wide=${layout.wide()} shown=${layout.shown()}`);
+  button("theater").click();
+  s.run(400);
+  check("cine_puts_the_page_in_cinema_mode", layout.wide() && layout.shown() === "theater", `wide=${layout.wide()} shown=${layout.shown()}`);
+  button("full").click();
+  s.run(400);
+  check("completa_puts_the_player_on_the_full_screen",
+    s.env.doc.fullscreenElement === s.env.player && layout.fullClicks === 1, `full clicks=${layout.fullClicks}`);
+  check("on_the_full_screen_the_switch_marks_completa", layout.shown() === "full", layout.shown());
+  button("normal").click();
+  s.run(600);
+  check("normal_leaves_the_full_screen_for_the_normal_player",
+    !s.env.doc.fullscreenElement && !layout.wide() && layout.shown() === "normal",
+    `full=${Boolean(s.env.doc.fullscreenElement)} wide=${layout.wide()} shown=${layout.shown()}`);
+  check("the_view_switch_does_not_change_what_is_heard", s.wish() === wishBefore, `${wishBefore} -> ${s.payload().audio_wish}`);
+
+  const bare = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }); // a page with no such layout
+  bare.run(600);
+  check("the_view_switch_is_off_where_there_is_no_layout_to_change",
+    ["theater", "normal", "full"].every((v) => bare.node("data-view", v) && bare.node("data-view", v).disabled));
+})();
+
+// What is heard is said in colour, beside the version.
+(function theStatusIsSaidInColour() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  const style = s.env.doc.getElementById("traductor-yt-hud-style");
+  const css = style ? String(style.textContent) : "";
+  const rule = (/\.tr-status-text \{([^}]*)\}/.exec(css) || [])[1] || "";
+  check("what_is_heard_is_said_in_colour", rule.includes("color: #C4B5FD;") && rule.includes("font-weight: 700;"), rule || "(no rule)");
 })();
 
 // --- Where the pill sits ----------------------------------------------------------------------

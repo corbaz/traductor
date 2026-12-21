@@ -1,5 +1,5 @@
 // Content script on youtube.com: the pill over the video.
-// - Controls: [▶ / ⏸] [■] | Audio: [Original | Doblado | Nuestra voz] | [Español | English] (only on
+// - Controls: [▶ / ⏸] [■] | Audio: [Original | Doblado ▾ | Nuestra voz] | [Español | English] (only on
 //   a video in Spanish) | [Voz masculina | Voz femenina] | [voice ▾] | [Salida ▾] | Vol [bar] |
 //   [Subtítulos] | [↻] | [status]
 // - What is heard is chosen here, per video: YouTube's own track in the viewer's language when the
@@ -751,8 +751,98 @@
     }
   }
 
+  // --- How the video is laid out: cinema mode, the page's normal player, the full screen ----
+  const VIEW_RETRY_MS = 1500; // YouTube is given this long to take a layout before it is asked again
+  const VIEW_TRIES = 3;
+  const NO_VIEW_LAUNCH = { videoId: "", clickedAt: 0, tries: 0, done: true };
+  let viewLaunch = NO_VIEW_LAUNCH; // every video opens in cinema mode, once
+  let viewAsked = ""; // a layout asked for on the pill that waits for the full screen to end
+
+  // "theater", "normal", "full", or "" on a page with no such layouts.
+  function currentView() {
+    if (document.fullscreenElement) {
+      return "full";
+    }
+    const page = document.querySelector("ytd-watch-flexy");
+    if (!page) {
+      return "";
+    }
+    return page.getAttribute("theater") !== null ? "theater" : "normal";
+  }
+
+  // YouTube's own buttons do the work, so its page and its saved preference stay in step.
+  function clickPlayerButton(selector) {
+    const button = document.querySelector(selector);
+    if (!button || typeof button.click !== "function") {
+      return false;
+    }
+    button.click();
+    return true;
+  }
+
+  // Cinema mode or the normal player. False while it cannot be done (a full screen, no page yet).
+  function setWide(wide) {
+    const view = currentView();
+    if (view !== "theater" && view !== "normal") {
+      return false;
+    }
+    return (view === "theater") === wide || clickPlayerButton(".ytp-size-button");
+  }
+
+  // The viewer's click on the pill's switch.
+  function askView(view) {
+    viewLaunch = Object.assign({}, viewLaunch, { done: true }); // the layout is theirs now
+    const full = Boolean(document.fullscreenElement);
+    if (view === "full") {
+      viewAsked = "";
+      if (!full) {
+        clickPlayerButton(".ytp-fullscreen-button");
+      }
+      return;
+    }
+    viewAsked = view;
+    if (full) {
+      // Applied once the full screen has ended.
+      if (!clickPlayerButton(".ytp-fullscreen-button") && typeof document.exitFullscreen === "function") {
+        document.exitFullscreen();
+      }
+    }
+    followView();
+  }
+
+  function followView() {
+    const videoId = pageVideoId();
+    if (videoId !== viewLaunch.videoId) {
+      viewLaunch = { videoId, clickedAt: 0, tries: 0, done: !videoId };
+    }
+    if (document.fullscreenElement) {
+      viewLaunch.done = true; // a video that opens on a full screen stays there
+      return;
+    }
+    if (viewAsked) {
+      if (setWide(viewAsked === "theater")) {
+        viewAsked = "";
+      }
+      return;
+    }
+    if (viewLaunch.done) {
+      return;
+    }
+    const view = currentView();
+    if (view === "theater" || viewLaunch.tries >= VIEW_TRIES) {
+      viewLaunch.done = true; // from here on the layout is the viewer's: YouTube's own button is not fought
+      return;
+    }
+    const now = Date.now();
+    if (view === "normal" && now - viewLaunch.clickedAt >= VIEW_RETRY_MS && clickPlayerButton(".ytp-size-button")) {
+      viewLaunch.clickedAt = now;
+      viewLaunch.tries += 1;
+    }
+  }
+
   // One pass over the video on the page: what is heard, what is read. Runs with or without the app.
   function followVideo() {
+    followView();
     queryPlayer();
     const facts = videoFacts();
     decideAudio(facts);
@@ -1029,8 +1119,9 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 11px;
-        color: #94A3B8;
+        font-size: 12px;
+        font-weight: 700;
+        color: #C4B5FD;
       }
       #${HUD_ID} .tr-volume {
         flex-shrink: 0;
@@ -1206,8 +1297,8 @@
         const vname = item.getAttribute("data-voice-name") || "voice";
         closeVoiceMenu();
         if (vid) {
-          const asked = chooseByHand("ours"); // one of our voices was asked for: our dub it is
-          if (!asked) {
+          // Only the voice changes: the video goes on as it is until "Nuestra voz" is asked for.
+          if (choice.audio === "ours") {
             optimisticBusyText = `Cambiando a ${vname}...`;
             optimisticBusyUntil = Date.now() + 3500;
           }
@@ -1376,12 +1467,12 @@
     const langSeg = segment(langSpanish, langEnglish);
     patchStyle(langSeg, "display", "none");
     const male = tagged(
-      makeButton("tr-seg-btn active", "gender", "Nuestra voz masculina", "Voz masculina"),
+      makeButton("tr-seg-btn active", "gender", "Voz masculina para Nuestra voz", "Voz masculina"),
       "data-gender",
       "Male"
     );
     const female = tagged(
-      makeButton("tr-seg-btn", "gender", "Nuestra voz femenina", "Voz femenina"),
+      makeButton("tr-seg-btn", "gender", "Voz femenina para Nuestra voz", "Voz femenina"),
       "data-gender",
       "Female"
     );
@@ -1407,6 +1498,10 @@
       volume.addEventListener(evt, (e) => e.stopPropagation()); // while it is held, keys are the bar's
     }
     const cc = makeButton("tr-chip", "toggle_cc", "", "Subtítulos");
+    // How the video is laid out. It is YouTube's own cinema mode, normal player and full screen.
+    const viewTheater = tagged(makeButton("tr-seg-btn", "set_view", "Modo cine", "Cine"), "data-view", "theater");
+    const viewNormal = tagged(makeButton("tr-seg-btn", "set_view", "Modo normal", "Normal"), "data-view", "normal");
+    const viewFull = tagged(makeButton("tr-seg-btn", "set_view", "Pantalla completa", "Completa"), "data-view", "full");
     const restart = makeButton("tr-icon-btn", "restart", "Volver a empezar desde 0:00", "↻");
 
     const status = makeEl("span", "tr-status");
@@ -1431,6 +1526,7 @@
     hud.appendChild(volumeLabel);
     hud.appendChild(volume);
     hud.appendChild(cc);
+    hud.appendChild(segment(viewTheater, viewNormal, viewFull));
     hud.appendChild(restart);
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(status);
@@ -1451,6 +1547,9 @@
       output,
       volume,
       cc,
+      viewTheater,
+      viewNormal,
+      viewFull,
       restart,
       status,
       statusText,
@@ -1654,6 +1753,13 @@
       }
       return;
     }
+    if (action === "set_view") {
+      closeVoiceMenu();
+      const view = target.getAttribute("data-view");
+      askView(view === "full" || view === "normal" ? view : "theater");
+      paintHud();
+      return;
+    }
     if (action === "toggle_cc") {
       closeVoiceMenu();
       const view = subtitlesView();
@@ -1689,8 +1795,8 @@
       closeVoiceMenu();
       const chosen = target.getAttribute("data-gender");
       if (chosen === "Male" || chosen === "Female") {
-        const asked = chooseByHand("ours"); // one of our voices was asked for: our dub it is
-        if (!asked) {
+        // Only the voice changes: the video goes on as it is until "Nuestra voz" is asked for.
+        if (choice.audio === "ours") {
           optimisticBusyText = chosen === "Female" ? "Voz femenina..." : "Voz masculina...";
           optimisticBusyUntil = Date.now() + 3500;
         }
@@ -1842,7 +1948,7 @@
     patchStyle(p.langSeg, "display", facts.videoLang === "es" ? "inline-flex" : "none");
     patchProp(p.langSpanish, "className", segClass(choice.target !== "en"));
     patchProp(p.langEnglish, "className", segClass(choice.target === "en"));
-    // The voices stay within reach whatever is heard: choosing one chooses our dub.
+    // The voices stay within reach whatever is heard: one is chosen ahead, for when our dub is asked for.
     patchProp(p.male, "className", segClass(gender === "Male"));
     patchProp(p.male, "disabled", voiceLocked);
     patchProp(p.female, "className", segClass(gender === "Female"));
@@ -1873,6 +1979,11 @@
         ? "Quitar los subtítulos de YouTube"
         : "Poner los subtítulos de YouTube en español"
     );
+    const view = currentView();
+    for (const [name, button] of [["theater", p.viewTheater], ["normal", p.viewNormal], ["full", p.viewFull]]) {
+      patchProp(button, "className", segClass(view === name));
+      patchProp(button, "disabled", !view);
+    }
     patchProp(p.restart, "disabled", busy);
 
     const heardText =

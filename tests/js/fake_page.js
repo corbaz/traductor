@@ -218,7 +218,7 @@ function makePage(source, options) {
   }
 
   function matches(node, sel) {
-    const m = /^([a-z0-9]+)?(#[\w-]+)?((?:\.[\w-]+)*)$/i.exec(sel);
+    const m = /^([a-z0-9-]+)?(#[\w-]+)?((?:\.[\w-]+)*)$/i.exec(sel); // a tag may have hyphens (ytd-watch-flexy)
     if (!m) return false;
     if (m[1] && node.tag !== m[1].toLowerCase()) return false;
     if (m[2] && node._id !== m[2].slice(1)) return false;
