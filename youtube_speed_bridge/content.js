@@ -97,7 +97,7 @@
   // What the pill should look like, as last told by a render (never reset by focus/visibility events).
   const hudModel = { visible: false, controlling: false, busyMessage: "" };
   const hudFlags = { visible: false, menuOpen: false, running: false, offline: false, busy: false, under: false };
-  const ui = { hud: null, menu: null, work: null, workText: null };
+  const ui = { hud: null, menu: null, work: null };
 
   // ---------------------------------------------------------------------------
   // Patch-only DOM writes: remember the last value written to each node property.
@@ -1159,33 +1159,67 @@
         animation: traductor-spin 0.75s linear infinite;
       }
       #${HUD_ID} .tr-status.tr-busy .tr-spinner { visibility: visible; }
+      /* The work sign: a ring alone, in the middle of the video. A faint full ring, over it an
+         arc that turns, white at its head and fading to nothing behind it, and under both a
+         soft dark halo with no edge, so the ring reads on a bright frame as on a dark one. */
       #${WORK_ID} {
         position: absolute;
         left: 50%;
         top: 50%;
-        transform: translate(-50%, -50%);
+        width: 84px;
+        height: 84px;
+        margin: -42px 0 0 -42px;
         z-index: 45;
-        display: none;
-        flex-direction: column;
-        align-items: center;
-        gap: 12px;
-        padding: 18px 26px;
-        border-radius: 14px;
-        background: rgba(15, 23, 42, 0.82);
-        color: #F8FAFC;
-        font: 600 15px/1.3 "Segoe UI", Roboto, Arial, sans-serif;
-        white-space: nowrap;
         pointer-events: none;
+        visibility: hidden;
+        opacity: 0;
+        transform: scale(0.86);
+        transition: opacity 180ms ease-out, transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 180ms;
+        filter: drop-shadow(0 0 2px rgba(2, 6, 23, 0.55)) drop-shadow(0 6px 16px rgba(2, 6, 23, 0.4));
       }
-      #${WORK_ID}.tr-on { display: flex; }
-      #${WORK_ID} .tr-work-ring {
-        width: 44px;
-        height: 44px;
-        box-sizing: border-box;
-        border: 4px solid rgba(196, 181, 253, 0.25);
-        border-top-color: #C4B5FD;
+      #${WORK_ID}.tr-on {
+        visibility: visible;
+        opacity: 1;
+        transform: scale(1);
+        transition-delay: 0s;
+      }
+      #${WORK_ID}::after {
+        content: "";
+        position: absolute;
+        inset: -30px;
+        z-index: -1;
         border-radius: 50%;
-        animation: traductor-spin 0.9s linear infinite;
+        background-image: radial-gradient(closest-side, rgba(2, 6, 23, 0.4) 0%, rgba(2, 6, 23, 0.24) 48%, rgba(2, 6, 23, 0) 100%);
+      }
+      #${WORK_ID}::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        box-sizing: border-box;
+        border: 7px solid rgba(255, 255, 255, 0.2);
+        border-radius: 50%;
+      }
+      #${WORK_ID} .tr-work-ring {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background-image: conic-gradient(from 0deg, rgba(196, 181, 253, 0) 0deg, rgba(196, 181, 253, 0) 60deg, #C4B5FD 285deg, #FFFFFF 360deg);
+        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 7.5px), #000 calc(100% - 7px));
+        mask: radial-gradient(farthest-side, transparent calc(100% - 7.5px), #000 calc(100% - 7px));
+        animation: traductor-spin 0.95s linear infinite;
+        animation-play-state: paused;
+      }
+      #${WORK_ID}.tr-on .tr-work-ring { animation-play-state: running; }
+      #${WORK_ID} .tr-work-ring::before {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 0;
+        width: 7px;
+        height: 7px;
+        margin-left: -3.5px;
+        border-radius: 50%;
+        background-color: #FFFFFF;
       }
       #${MENU_ID} {
         position: absolute;
@@ -1596,24 +1630,20 @@
   }
 
   // The sign in the middle of the video while it stands still for our voice: a turning ring and
-  // what the app is doing. Built once and kept in the player, so it also shows on a full screen;
-  // clicks go through it to the player.
-  function paintWorkSign(player, working, text) {
+  // nothing else (what the app is doing is on the pill's line). Built once and kept in the
+  // player, so it also shows on a full screen; clicks go through it to the player.
+  function paintWorkSign(player, working) {
     if (!ui.work) {
       ui.work = makeEl("div", "tr-work");
       ui.work.id = WORK_ID;
+      ui.work.setAttribute("role", "status");
+      ui.work.setAttribute("aria-label", "Preparando nuestra voz");
       const ring = makeEl("span", "tr-work-ring");
       ring.setAttribute("data-role", "work-ring");
-      ui.workText = makeEl("span", "tr-work-text");
-      ui.workText.setAttribute("data-role", "work");
       ui.work.appendChild(ring);
-      ui.work.appendChild(ui.workText);
     }
     if (player && ui.work.parentElement !== player) {
       player.appendChild(ui.work);
-    }
-    if (working) {
-      patchProp(ui.workText, "textContent", text);
     }
     patchProp(ui.work, "className", working ? "tr-work tr-on" : "tr-work");
   }
@@ -1913,7 +1943,7 @@
       closeVoiceMenu();
       hudFlags.visible = false;
       applyHudClass();
-      paintWorkSign(null, false, "");
+      paintWorkSign(null, false);
       return;
     }
 
@@ -2054,7 +2084,7 @@
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
     patchProp(p.statusText, "textContent", statusText);
     // The video stands still while the app works on our voice: say so on the video itself.
-    paintWorkSign(findPlayer(), busy && Boolean(video) && video.paused, activeBusy);
+    paintWorkSign(findPlayer(), busy && Boolean(video) && video.paused);
     patchProp(p.version, "textContent", shownVersion ? `v: ${shownVersion}` : "");
     patchProp(
       p.statusText,
