@@ -326,7 +326,7 @@ const spanishCaptions = () => [caption("es", true)];
   v.run(1000);
   v.node("data-action", "toggle_voices").click();
   let item = null;
-  v.env.walk(v.env.player, (n) => {
+  v.env.walk(v.env.doc.body, (n) => {
     if (!item && n.getAttribute("data-voice-id") === "v-jorge") item = n;
   });
   const sentBefore = v.env.sent.length;
@@ -460,8 +460,8 @@ const spanishCaptions = () => [caption("es", true)];
   const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
   s.run(1000);
   const texts = ["original", "youtube", "ours"].map((k) => (s.audioButton(k) ? s.audioButton(k).textContent : ""));
-  check("audio_switch_reads_original_youtube_nuestra_voz",
-    texts.join("|") === "Original YouTube|YouTube|Nuestra voz", texts.join("|"));
+  check("audio_switch_reads_original_doblado_nuestra_voz",
+    texts.join("|") === "Original|Doblado|Nuestra voz", texts.join("|"));
   const male = s.node("data-gender", "Male");
   const female = s.node("data-gender", "Female");
   check("gender_switch_reads_voz_masculina_voz_femenina",
@@ -474,7 +474,7 @@ const spanishCaptions = () => [caption("es", true)];
   power.click();
   check("play_pause_plays_again", s.env.video.paused === false && power.textContent === "⏸");
   const status = s.node("data-role", "status");
-  check("status_names_youtubes_track", status && /YouTube/.test(status.textContent) && /Español/.test(status.textContent),
+  check("status_names_youtubes_track", status && /Doblado/.test(status.textContent) && /Español/.test(status.textContent),
     status ? status.textContent : "no status");
 })();
 
@@ -673,7 +673,7 @@ function dubbing(at) {
   ];
   const items = (s, attr) => {
     const found = [];
-    s.env.walk(s.env.player, (n) => {
+    s.env.walk(s.env.doc.body, (n) => {
       if (n.getAttribute && n.getAttribute(attr) !== null) found.push(n);
     });
     return found;
@@ -823,10 +823,10 @@ function dubbing(at) {
   s.node("data-action", "stop").click();
   s.session("idle");
   s.run(1000);
-  check("the_pill_says_original_once_our_voice_is_stopped", said() === "Original YouTube", said());
+  check("the_pill_says_original_once_our_voice_is_stopped", said() === "Original", said());
   s.audioButton("youtube").click();
   s.run(1500);
-  check("the_pill_says_youtube_when_its_track_is_heard_again", said() === "YouTube \u00b7 Espa\u00f1ol", said());
+  check("the_pill_says_doblado_when_youtubes_track_is_heard_again", said() === "Doblado \u00b7 Espa\u00f1ol", said());
 })();
 
 // The build version: green, and a size larger than it was.
@@ -839,14 +839,6 @@ function dubbing(at) {
   const rule = at < 0 ? "" : css.slice(at, css.indexOf("}", at));
   check("the_version_is_green", rule.includes("color: #34D399;"), rule || "(no rule)");
   check("the_version_is_larger", rule.includes("font-size: 13px;") && rule.includes("font-weight: 700;"), rule || "(no rule)");
-})();
-
-// The button of the video's own sound is called "Original YouTube".
-(function theOriginalButtonIsCalledOriginalYouTube() {
-  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
-  s.run(600);
-  const names = ["original", "youtube", "ours"].map((a) => s.audioButton(a).textContent).join("|");
-  check("the_audio_buttons_are_named", names === "Original YouTube|YouTube|Nuestra voz", names);
 })();
 
 // The tab tells how loud the player's own volume bar is set, for our voice to follow it.
@@ -959,6 +951,118 @@ function dubbing(at) {
   s.run(3000); // the player's bar never moved
   check("a_volume_the_player_did_not_take_is_not_kept_on_show", slider.value === "60" && s.payload().volume === 0.6,
     `${slider.value} / ${s.payload().volume}`);
+})();
+
+// --- Where the pill sits ----------------------------------------------------------------------
+
+const THEATER = { left: 0, top: 56, width: 1854, height: 1043 }; // the player right under YouTube's top bar
+const PILL = { width: 1100, height: 32 };
+
+// A page whose player and pill have a size, as in the browser. Options: windowWidth, topBar.
+function seated(playerBox, options) {
+  const opts = options || {};
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: opts.reply });
+  s.env.doc.documentElement.clientWidth = opts.windowWidth || 1854;
+  s.env.player._rect = playerBox;
+  if (opts.topBar) {
+    const bar = s.env.doc.createElement("div");
+    bar.id = "masthead-container";
+    bar._rect = { left: 0, top: 0, width: opts.windowWidth || 1854, height: 56 };
+    s.env.doc.body.appendChild(bar);
+  }
+  s.run(400); // the pill is built
+  s.env.hud()._rect = Object.assign({ left: 0, top: 0 }, PILL);
+  s.run(400);
+  return s;
+}
+
+// Where the pill is: what holds it, then its left and top.
+function seat(s) {
+  const hud = s.env.hud();
+  const holder = hud.parentElement === s.env.doc.body ? "page" : hud.parentElement === s.env.player ? "player" : "?";
+  return `${holder} ${hud.style.position} ${hud.style.left} ${hud.style.top}`;
+}
+
+// Half of the pill above the player's top edge and half inside, in the middle of the player.
+(function thePillSitsAcrossThePlayersTopEdge() {
+  const s = seated(THEATER);
+  check("the_pill_sits_across_the_players_top_edge_in_the_middle", seat(s) === "page absolute 377px 40px", seat(s));
+  check("nothing_pins_the_pill_to_the_players_right_side", !s.env.hud().style.right, String(s.env.hud().style.right));
+  const beside = seated({ left: 16, top: 68, width: 1300, height: 731 }); // the player beside the list of videos
+  check("the_pill_is_centred_on_the_player_not_on_the_window", seat(beside) === "page absolute 116px 52px", seat(beside));
+})();
+
+// The window is made wider: the pill is in the middle again at once, not at the next tick.
+(function thePillStaysInTheMiddleOfAWiderWindow() {
+  const s = seated(THEATER);
+  s.env.doc.documentElement.clientWidth = 2400;
+  s.env.player._rect = { left: 0, top: 56, width: 2400, height: 1350 };
+  s.env.fireWindow("resize");
+  check("the_pill_stays_in_the_middle_when_the_window_is_made_wider", seat(s) === "page absolute 650px 40px", seat(s));
+})();
+
+// A player narrower than the pill: the pill keeps its first buttons inside the window.
+(function aNarrowPlayerKeepsThePillInTheWindow() {
+  const s = seated({ left: 16, top: 68, width: 640, height: 360 }, { windowWidth: 1280 });
+  check("a_pill_wider_than_its_player_stays_inside_the_window", seat(s) === "page absolute 4px 52px", seat(s));
+  check("the_pill_is_never_wider_than_the_window", s.env.hud().style.maxWidth === "1272px", String(s.env.hud().style.maxWidth));
+})();
+
+// The page is scrolled: the pill goes up with its player and passes behind YouTube's top bar.
+(function aScrolledPlayerTakesThePillBehindTheTopBar() {
+  const s = seated(THEATER, { topBar: true });
+  const under = () => /\btr-under\b/.test(String(s.env.hud().className));
+  check("at_rest_the_pill_shows_over_youtubes_top_bar", !under(), s.env.hud().className);
+  s.env.win.scrollY = 300;
+  s.env.player._rect = { left: 0, top: -244, width: 1854, height: 1043 };
+  s.env.fireWindow("scroll");
+  check("a_scrolled_pill_keeps_its_place_on_the_player", seat(s) === "page absolute 377px 40px", seat(s));
+  check("a_scrolled_pill_passes_behind_youtubes_top_bar", under(), s.env.hud().className);
+})();
+
+// A full screen has nothing above the player: the pill goes inside, at the top, in the middle.
+(function onAFullScreenThePillGoesInside() {
+  const s = seated(THEATER);
+  s.env.doc.fullscreenElement = s.env.player;
+  s.env.player._rect = { left: 0, top: 0, width: 1920, height: 1080 };
+  s.env.fireDocument("fullscreenchange");
+  check("on_a_full_screen_the_pill_goes_inside_the_player_at_the_top", seat(s) === "player absolute 410px 12px", seat(s));
+  s.env.doc.fullscreenElement = null;
+  s.env.player._rect = THEATER;
+  s.env.fireDocument("fullscreenchange");
+  check("leaving_the_full_screen_puts_the_pill_back_across_the_edge", seat(s) === "page absolute 377px 40px", seat(s));
+})();
+
+// A list opens right under the chip it belongs to, wherever the pill is.
+(function aListOpensUnderItsChip() {
+  const s = seated(THEATER, {
+    reply: { outputs: [{ id: "tv", name: "TV" }, { id: "g432", name: "G432" }], output_id: "tv" }
+  });
+  s.env.hud()._rect = Object.assign({ left: 377, top: 40 }, PILL);
+  const chip = s.node("data-action", "toggle_outputs");
+  chip._rect = { left: 1010, top: 46, width: 62, height: 20 };
+  chip.click();
+  const menu = s.env.doc.getElementById("traductor-yt-voice-menu");
+  const where = menu ? `${menu.parentElement === s.env.doc.body ? "page" : "?"} ${menu.style.left} ${menu.style.top}` : "no list";
+  check("a_list_opens_right_under_its_chip", where === "page 1010px 76px", where);
+})();
+
+// --- What the three sounds are called ----------------------------------------------------------
+
+// "Original" is the video as it was uploaded, "Doblado" a track YouTube brings in the viewer's
+// language, "Nuestra voz" our own dub.
+(function theSoundsAreCalledOriginalDobladoNuestraVoz() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(600);
+  const said = () => (s.node("data-role", "status") || {}).textContent;
+  const names = ["original", "youtube", "ours"].map((a) => s.audioButton(a).textContent).join("|");
+  check("the_audio_buttons_are_named", names === "Original|Doblado|Nuestra voz", names);
+  check("the_pill_says_doblado_while_youtubes_track_is_heard", said() === "Doblado · Español", said());
+  check("the_dubbed_button_says_which_track_it_is",
+    /pista doblada/.test(String(s.audioButton("youtube").title)), s.audioButton("youtube").title);
+  s.audioButton("original").click();
+  s.run(600);
+  check("the_pill_says_original_for_the_videos_own_sound", said() === "Original", said());
 })();
 
 process.stdout.write(JSON.stringify(checks));

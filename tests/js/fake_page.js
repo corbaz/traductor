@@ -404,6 +404,12 @@ function makePage(source, options) {
       const ev = Object.assign({ target: doc, button: 0, preventDefault() {}, stopPropagation() {} }, props || {});
       for (const fn of [...(doc._named[evt] || [])]) fn(ev);
     },
+    // Events the script listens for on the window (resize, scroll).
+    fireWindow(evt, props) {
+      const ev = Object.assign({ target: win, preventDefault() {}, stopPropagation() {} }, props || {});
+      for (const fn of [...(win._named[evt] || [])]) fn(ev);
+    },
+    win,
     location: sandbox.location,
     load() {
       vm.runInContext(source, sandbox, { filename: "content.js" });

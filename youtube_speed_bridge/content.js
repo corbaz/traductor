@@ -1,5 +1,5 @@
 // Content script on youtube.com: the pill over the video.
-// - Controls: [▶ / ⏸] [■] | Audio: [Original YouTube | YouTube | Nuestra voz] | [Español | English] (only on
+// - Controls: [▶ / ⏸] [■] | Audio: [Original | Doblado | Nuestra voz] | [Español | English] (only on
 //   a video in Spanish) | [Voz masculina | Voz femenina] | [voice ▾] | [Salida ▾] | Vol [bar] |
 //   [Subtítulos] | [↻] | [status]
 // - What is heard is chosen here, per video: YouTube's own track in the viewer's language when the
@@ -93,7 +93,7 @@
 
   // What the pill should look like, as last told by a render (never reset by focus/visibility events).
   const hudModel = { visible: false, controlling: false, busyMessage: "" };
-  const hudFlags = { visible: false, menuOpen: false, running: false, offline: false, busy: false };
+  const hudFlags = { visible: false, menuOpen: false, running: false, offline: false, busy: false, under: false };
   const ui = { hud: null, menu: null };
 
   // ---------------------------------------------------------------------------
@@ -559,7 +559,7 @@
   }
 
   // The track the choice needs: YouTube's own for "youtube", the video's original for our dub and
-  // for "Original YouTube" asked by hand. The rule leaving a video as it is touches nothing.
+  // for "Original" asked by hand. The rule leaving a video as it is touches nothing.
   function wantedTrack(facts) {
     if (choice.audio === "youtube") {
       return trackIn(facts, choice.target);
@@ -819,9 +819,17 @@
         display: inline-flex !important;
         visibility: visible !important;
         opacity: 0.88 !important;
-        z-index: 2147483640 !important;
+        z-index: 2021 !important; /* over YouTube's top bar (2020), under its menus and dialogs */
         pointer-events: auto !important;
       }
+      /* A player scrolled under YouTube's top bar takes the pill with it, and a search being
+         typed keeps its list of suggestions on top. */
+      #${HUD_ID}.tr-visible.tr-under,
+      html:has(#masthead-container input:focus) #${HUD_ID}.tr-visible {
+        z-index: 2019 !important;
+      }
+      #${HUD_ID}, #${HUD_ID} button { white-space: nowrap; }
+      #${HUD_ID} > * { flex-shrink: 0; }
       #${HUD_ID}:hover, #${HUD_ID}.menu-open,
       .ytp-autohide #${HUD_ID}:hover, .ytp-autohide #${HUD_ID}.menu-open {
         opacity: 1 !important;
@@ -1015,9 +1023,7 @@
       #${HUD_ID} .tr-status.tr-busy .tr-spinner { visibility: visible; }
       #${MENU_ID} {
         position: absolute;
-        top: 44px;
-        right: 14px;
-        z-index: 80;
+        z-index: 2022;
         min-width: 174px;
         background: rgba(15, 23, 42, 0.97);
         border: 1px solid rgba(52, 211, 153, 0.5);
@@ -1099,6 +1105,7 @@
     if (hudFlags.running) parts.push("tr-running");
     if (hudFlags.offline) parts.push("tr-offline");
     if (hudFlags.busy) parts.push("tr-busy");
+    if (hudFlags.under) parts.push("tr-under");
     patchProp(ui.hud, "className", parts.join(" "));
   }
 
@@ -1159,8 +1166,9 @@
       menu.appendChild(ui.menuHeader);
       ui.menu = menu;
     }
-    if (ui.menu.parentElement !== player) {
-      player.appendChild(ui.menu);
+    const host = (ui.hud && ui.hud.parentElement) || hudHost(player);
+    if (ui.menu.parentElement !== host) {
+      host.appendChild(ui.menu);
     }
     return ui.menu;
   }
@@ -1219,6 +1227,7 @@
     patchStyle(menu, "display", "flex");
     hudFlags.menuOpen = true;
     applyHudClass();
+    placeMenu();
   }
 
   function onDocClick() {
@@ -1236,8 +1245,10 @@
     hud.id = HUD_ID;
     Object.assign(hud.style, {
       position: "absolute",
-      top: "12px",
-      right: "14px",
+      left: "0px",
+      top: "0px",
+      width: "max-content",
+      overflow: "hidden",
       zIndex: "75",
       display: "none",
       alignItems: "center",
@@ -1274,11 +1285,11 @@
     // What is heard. The three stay on show, so it is plain what else there is to pick.
     const audioLabel = makeEl("span", "tr-label", "Audio");
     const audioOriginal = tagged(
-      makeButton("tr-seg-btn active", "set_audio", "El audio original del video", "Original YouTube"),
+      makeButton("tr-seg-btn active", "set_audio", "El audio original del video", "Original"),
       "data-audio",
       "original"
     );
-    const audioYoutube = tagged(makeButton("tr-seg-btn", "set_audio", "", "YouTube"), "data-audio", "youtube");
+    const audioYoutube = tagged(makeButton("tr-seg-btn", "set_audio", "", "Doblado"), "data-audio", "youtube");
     const audioOurs = tagged(makeButton("tr-seg-btn", "set_audio", "", "Nuestra voz"), "data-audio", "ours");
     // Only on a video in Spanish: the language to hear it in.
     const langSpanish = tagged(
@@ -1391,12 +1402,113 @@
     if (!ui.hud) {
       buildHud();
     }
-    // Re-attach (never rebuild) when YouTube replaced #movie_player.
-    if (ui.hud.parentElement !== player) {
-      player.appendChild(ui.hud);
-    }
+    watchPlayerSize(player);
+    placeHud();
     return ui.hud;
   }
+
+  // ---------------------------------------------------------------------------
+  // Where the pill sits: across the player's top edge, in the middle, half of it above the edge
+  // and half inside. The player cuts whatever leaves its box, so the pill lives in the page; on
+  // a full screen nothing shows above the player and the pill goes inside, at the top.
+  // ---------------------------------------------------------------------------
+  const HUD_INSIDE_TOP = 12; // on a full screen: this far below the player's top edge
+  const HUD_WINDOW_MARGIN = 4;
+  const MENU_GAP = 4;
+  let watchedPlayer = null;
+  let playerSizeWatch = null;
+
+  function hudHost(player) {
+    return document.fullscreenElement ? player : document.body;
+  }
+
+  // The window coordinates a host counts the left and top of its children from.
+  function hostOrigin(host) {
+    if (host === document.body) {
+      return { left: -(window.scrollX || 0), top: -(window.scrollY || 0) };
+    }
+    const box = host.getBoundingClientRect();
+    return { left: box.left, top: box.top };
+  }
+
+  // Moved (never rebuilt) when YouTube replaces #movie_player or the screen goes full.
+  function placeHud() {
+    const hud = ui.hud;
+    const player = findPlayer();
+    if (dead || !hud || !player) {
+      return;
+    }
+    const host = hudHost(player);
+    if (hud.parentElement !== host) {
+      host.appendChild(hud);
+    }
+    const inside = host === player;
+    const box = player.getBoundingClientRect();
+    const room = inside ? box.width : document.documentElement.clientWidth || 0;
+    if (room) {
+      patchStyle(hud, "maxWidth", `${Math.round(room - 2 * HUD_WINDOW_MARGIN)}px`);
+    }
+    const size = hud.getBoundingClientRect();
+    if (size.width) {
+      // Not on show yet: there is nothing to measure, the next paint places it.
+      const origin = hostOrigin(host);
+      let left = box.left + (box.width - size.width) / 2;
+      if (!inside && room) {
+        // A pill wider than its player keeps its first buttons inside the window.
+        left = Math.max(HUD_WINDOW_MARGIN, Math.min(left, room - size.width - HUD_WINDOW_MARGIN));
+      }
+      const top = inside ? box.top + HUD_INSIDE_TOP : box.top - size.height / 2;
+      patchStyle(hud, "left", `${Math.round(left - origin.left)}px`);
+      patchStyle(hud, "top", `${Math.round(top - origin.top)}px`);
+    }
+    const topBar = inside ? null : document.querySelector("#masthead-container");
+    const barBox = topBar ? topBar.getBoundingClientRect() : null;
+    const under = Boolean(barBox) && box.top < barBox.top + barBox.height - 1;
+    if (under !== hudFlags.under) {
+      hudFlags.under = under;
+      if (under) {
+        closeVoiceMenu();
+      }
+      applyHudClass();
+    }
+    placeMenu();
+  }
+
+  // An open list sits right under the chip it belongs to.
+  function placeMenu() {
+    const menu = ui.menu;
+    const hud = ui.hud;
+    if (!menu || !hud || !voiceMenuOpen || !hud.parentElement || !ui.parts) {
+      return;
+    }
+    const host = hud.parentElement;
+    if (menu.parentElement !== host) {
+      host.appendChild(menu);
+    }
+    const origin = hostOrigin(host);
+    const chip = (menuMode === "outputs" ? ui.parts.output : ui.parts.voice).getBoundingClientRect();
+    const pill = hud.getBoundingClientRect();
+    patchStyle(menu, "left", `${Math.round(chip.left - origin.left)}px`);
+    patchStyle(menu, "top", `${Math.round(pill.top + pill.height + MENU_GAP - origin.top)}px`);
+  }
+
+  // Cinema mode and back change the player's size between two ticks: the pill follows at once.
+  function watchPlayerSize(player) {
+    if (player === watchedPlayer || typeof ResizeObserver !== "function") {
+      return;
+    }
+    if (!playerSizeWatch) {
+      playerSizeWatch = new ResizeObserver(() => placeHud());
+      disposers.push(() => playerSizeWatch.disconnect());
+    } else {
+      playerSizeWatch.disconnect();
+    }
+    watchedPlayer = player;
+    playerSizeWatch.observe(player);
+  }
+  listen(window, "resize", placeHud);
+  listen(window, "scroll", placeHud, { passive: true });
+  listen(document, "fullscreenchange", placeHud);
 
   // The app hears of a choice made in the pill at once, not at the next tick.
   function tellChoice() {
@@ -1615,8 +1727,8 @@
       p.audioYoutube,
       "title",
       youtubeTrack
-        ? `La pista de audio de YouTube ${inLang}: ${youtubeTrack.name}`
-        : `Este video no trae pista de audio de YouTube ${inLang}`
+        ? `La pista doblada que trae el video ${inLang}: ${youtubeTrack.name}`
+        : `Este video no trae pista doblada ${inLang}`
     );
     patchProp(p.audioOurs, "className", segClass(ours));
     patchProp(p.audioOurs, "disabled", !canDub);
@@ -1669,11 +1781,11 @@
 
     const heardText =
       heard === "youtube"
-        ? `YouTube · ${LANG_NAMES[choice.target] || ""}`
+        ? `Doblado · ${LANG_NAMES[choice.target] || ""}`
         : ours && dubbing
         ? "Nuestra voz"
         : heard === "original"
-        ? "Original YouTube"
+        ? "Original"
         : "";
     const statusText = offline ? "App apagada" : activeBusy || heardText;
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
@@ -1685,7 +1797,7 @@
       offline
         ? "Abre Traductor en tu PC para usar nuestras voces"
         : !busy && heard === "youtube" && youtubeTrack
-        ? `Se oye la pista de audio de YouTube: ${youtubeTrack.name}`
+        ? `Se oye la pista doblada que trae el video: ${youtubeTrack.name}`
         : statusText
     );
 
@@ -2061,6 +2173,9 @@
     disposers.push(() => chrome.runtime.onMessage.removeListener(onRuntimeMessage));
   }
 
-  timerId = setInterval(() => sendSync("tick", false), 180);
+  timerId = setInterval(() => {
+    placeHud(); // the page moved the player (another layout, a banner gone): the pill goes with it
+    sendSync("tick", false);
+  }, 180);
   sendSync("tick", true);
 })();

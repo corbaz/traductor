@@ -230,7 +230,7 @@ function isDisplayed(hud) {
   env.tick();
   const back = statusNode(env);
   check("f_returns_to_normal_on_next_good_reply",
-    isDisplayed(env.hud()) && back && back.textContent === "Original YouTube" && // what is heard again
+    isDisplayed(env.hud()) && back && back.textContent === "Original" && // what is heard again
       // Nothing is being dubbed, this page brings no track of YouTube's and the app has told no
       // output yet: those three have nothing to do.
       buttons(env).every(
@@ -300,7 +300,7 @@ function isDisplayed(hud) {
   }
   voiceBtn.click();
   const items = [];
-  env.walk(env.player, (n) => {
+  env.walk(env.doc.body, (n) => {
     if (n.getAttribute && n.getAttribute("data-voice-id") !== null) items.push(n);
   });
   const texts = items.map((n) => {

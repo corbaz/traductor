@@ -41,6 +41,10 @@ CHECK_NAMES = [
     "f_offline_disables_our_voices_only",
     "f_offline_state_is_steady_no_writes",
     "f_returns_to_normal_on_next_good_reply",
+    "s23_menu_lists_the_voices_of_the_current_gender",
+    "s23_menu_shows_where_each_voice_comes_from",
+    "s23_menu_falls_back_to_the_name_without_a_label",
+    "s23_picking_a_voice_sends_its_id",
 ]
 
 
@@ -66,3 +70,7 @@ def test_hud_stable_render_check(harness_results: dict[str, dict], name: str) ->
     result = harness_results.get(name)
     assert result is not None, f"harness did not run check {name!r}"
     assert result["ok"], result["detail"]
+
+
+def test_every_check_of_the_harness_is_a_test_here(harness_results: dict[str, dict]) -> None:
+    assert sorted(harness_results) == sorted(CHECK_NAMES)
