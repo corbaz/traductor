@@ -321,5 +321,50 @@ function isDisplayed(hud) {
     picked ? JSON.stringify(picked.payload.voice_select) : "nothing sent");
 })();
 
+// ---------------------------------------------------------------------------
+// Scenario: the extension is loaded again while the page is open (the app came back with a new
+// version). The copy of the script already on the page must leave nothing behind: its pill used
+// to stay, still, where it was, and showed as a second pill as soon as the live one moved (another
+// layout, a full screen).
+// ---------------------------------------------------------------------------
+(function extensionLoadedAgain() {
+  const WORK_ID = "traductor-yt-work";
+  const env = makeEnv();
+  env.state.reply = idleReply();
+  env.load();
+  env.tick();
+  env.tick();
+  check("g_one_pill_before_the_extension_is_loaded_again", env.count(HUD_ID) === 1, `${env.count(HUD_ID)} pills`);
+
+  const next = env.reloadExtension();
+  next.tick();
+  env.tick(); // the old copy's timer fires once more before it learns it has no extension left
+  next.tick();
+  next.tick();
+  check("g_one_pill_after_the_extension_is_loaded_again", env.count(HUD_ID) === 1, `${env.count(HUD_ID)} pills`);
+  check("g_the_old_copy_stops_for_good", env.intervals.size === 0, `${env.intervals.size} timers left`);
+
+  // The pill left on the page is the new copy's: it goes on saying what the app says.
+  env.state.reply = Object.assign(idleReply(), { busy_message: "Leyendo lo que sigue..." });
+  next.tick();
+  next.tick();
+  const said = env.hud() ? String(statusNode(env).textContent) : "(no pill)";
+  check("g_the_pill_left_is_the_live_one", said === "Leyendo lo que sigue...", said);
+
+  // What a copy of an earlier version left behind (it never took its own pill away): the live
+  // copy takes it away, wherever it sits.
+  const strayPill = env.doc.createElement("div");
+  strayPill.id = HUD_ID;
+  env.player.appendChild(strayPill);
+  const straySign = env.doc.createElement("div");
+  straySign.id = WORK_ID;
+  env.doc.body.appendChild(straySign);
+  next.tick();
+  check("g_a_pill_left_by_an_earlier_copy_is_taken_away",
+    env.count(HUD_ID) === 1 && strayPill.parentElement === null, `${env.count(HUD_ID)} pills`);
+  check("g_a_work_sign_left_by_an_earlier_copy_is_taken_away",
+    env.count(WORK_ID) <= 1 && straySign.parentElement === null, `${env.count(WORK_ID)} signs`);
+})();
+
 console.log(JSON.stringify(checks));
 process.exit(checks.every((c) => c.ok) ? 0 : 1);

@@ -22,12 +22,18 @@
   const STYLE_ID = "traductor-yt-hud-style";
   const WORK_ID = "traductor-yt-work"; // the sign over the video while the app works on our voice
 
-  for (const oldId of [HUD_ID, MENU_ID, OLD_CC_ID, STYLE_ID, WORK_ID]) {
-    const el = document.getElementById(oldId);
-    if (el && el.parentElement) {
-      el.parentElement.removeChild(el);
+  // Whatever a copy of this script left on the page (an earlier version of the extension, loaded
+  // again while the page was open) is taken away: every element with one of our ids but `keep`.
+  function removeLeftovers(ids, keep) {
+    for (const id of ids) {
+      for (const el of document.querySelectorAll(`#${id}`)) {
+        if (!keep.includes(el) && el.parentElement) {
+          el.parentElement.removeChild(el);
+        }
+      }
     }
   }
+  removeLeftovers([HUD_ID, MENU_ID, OLD_CC_ID, STYLE_ID, WORK_ID], []);
 
   let dubbingThisTab = false;
   let inFlight = false;
@@ -189,10 +195,14 @@
       unbindVideo = null;
     }
     boundVideo = null;
-    if (ui.work) {
-      ui.work.className = "tr-work"; // nobody is left to take the sign away
-      if (ui.work.parentElement) {
-        ui.work.parentElement.setAttribute("data-traductor-work", "off");
+    // A copy that stops draws nothing: its pill, left on the page, would stay where it was and
+    // show as a second pill as soon as the live copy's moved.
+    if (ui.work && ui.work.parentElement) {
+      ui.work.parentElement.setAttribute("data-traductor-work", "off");
+    }
+    for (const el of [ui.hud, ui.menu, ui.work]) {
+      if (el && el.parentElement) {
+        el.parentElement.removeChild(el);
       }
     }
     for (const undo of disposers.splice(0)) {
@@ -1707,6 +1717,12 @@
     if (dead || !hud || !player) {
       return;
     }
+    if (!contextAlive()) {
+      // The extension was loaded again: another copy of this script has the page now, and this
+      // one must not put its pill back beside that copy's.
+      cleanup();
+      return;
+    }
     const host = hudHost(player);
     if (hud.parentElement !== host) {
       host.appendChild(hud);
@@ -2484,6 +2500,9 @@
 
   timerId = setInterval(() => {
     placeHud(); // the page moved the player (another layout, a banner gone): the pill goes with it
+    if (!dead) {
+      removeLeftovers([HUD_ID, MENU_ID, WORK_ID], [ui.hud, ui.menu, ui.work]);
+    }
     sendSync("tick", false);
   }, 180);
   sendSync("tick", true);

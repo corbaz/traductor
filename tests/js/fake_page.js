@@ -302,7 +302,14 @@ function makePage(source, options) {
       });
       return hit;
     },
-    querySelector: (sel) => find(sel)
+    querySelector: (sel) => find(sel),
+    querySelectorAll: (sel) => {
+      const hits = [];
+      walk(root, (n) => {
+        if (n !== root && matches(n, sel)) hits.push(n);
+      });
+      return hits;
+    }
   });
 
   const posted = [];
@@ -318,6 +325,8 @@ function makePage(source, options) {
 
   const state = { failing: false, refuseTabMute: false, reply: null, lastError: null };
   const storage = Object.assign({}, opts.storage || {});
+  // One per copy of the extension: a copy loaded again gets its own, and the old one's dies.
+  function makeRuntime() {
   const runtime = {
     id: "extension-id",
     getManifest: () => ({ version: "1.2.0", version_name: "26.1220.1200" }),
@@ -349,6 +358,9 @@ function makePage(source, options) {
       }
     }
   };
+  return runtime;
+  }
+  const runtime = makeRuntime();
 
   const sandbox = {
     window: win,
@@ -420,6 +432,43 @@ function makePage(source, options) {
     },
     tick() {
       for (const fn of [...intervals.values()]) fn();
+    },
+    // How many elements of the page carry this id (an id is meant to be one; a copy of the
+    // script that left its pill behind makes two).
+    count(id) {
+      let n = 0;
+      walk(root, (node) => {
+        if (node._id === id) n += 1;
+      });
+      return n;
+    },
+    // The extension is loaded again (a new version of it) while the page is open: the script
+    // already on the page loses its extension (its `chrome.runtime` is dead) and a new copy of
+    // it runs in a world of its own, on the same page. `tick()` of what is returned fires the
+    // new copy's timers; `env.tick()` still fires the old copy's.
+    reloadExtension() {
+      runtime.id = undefined;
+      win.__traductorBridgeCleanup = undefined; // a new world does not see the old one's globals
+      const timers = new Map();
+      const world = Object.assign({}, sandbox, {
+        chrome: { runtime: makeRuntime() },
+        setInterval(fn) {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearInterval(id) {
+          timers.delete(id);
+        }
+      });
+      vm.createContext(world);
+      vm.runInContext(source, world, { filename: "content.js" });
+      return {
+        intervals: timers,
+        tick() {
+          for (const fn of [...timers.values()]) fn();
+        }
+      };
     },
     hud() {
       return doc.getElementById(HUD_ID);
