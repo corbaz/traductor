@@ -21,7 +21,7 @@ The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config 
 
 **Where the pill is** — across the player's top edge, in the middle: half of it above the edge and half inside, also in cinema mode and when the window is made wider. It goes up with the player when the page is scrolled (and passes behind YouTube's top bar), stays inside the window when the player is narrower than it, and on a full screen, where nothing shows above the player, it sits inside at the top. Its lists (`voice ▾`, `Salida ▾`) open right under their own button.
 
-**What you hear** — `Original | Doblado | Nuestra voz`, chosen by itself on each video. `Original` is the video as it was uploaded, `Doblado` an audio track the video itself brings in your language (off when it brings none), `Nuestra voz` our own dub:
+**What you hear** — `Original | Doblado | Nuestra voz`, chosen by itself on each video. `Original` is the video as it was uploaded, `Doblado` an audio track the video itself brings (off when it brings none), `Nuestra voz` our own dub. When the video brings several dubbed tracks the button reads `Doblado ▾` and opens their list, Spanish first, with a mark on the one heard; with one only it plays it at once. A track picked in YouTube's own settings menu, in any language, is `Doblado` too: the switch and the status line (`Doblado · Portugués (Brasil)`) follow it, and `Original` takes the video back to its own audio. The rule on each video:
 
 1. **English video with a Spanish audio track**: YouTube's Spanish track is selected as the video loads, where the video is.
 2. **English video without one**: our voices start by themselves from where the video is (from 0:00 on a video that has just begun), with a man's or a woman's voice after the speaker.

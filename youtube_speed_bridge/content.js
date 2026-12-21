@@ -41,7 +41,9 @@
   let lastTriggeredCaptionKey = "";
   let lastTriggeredCaptionAt = 0;
   let voiceMenuOpen = false; // the pill's menu is open, whichever list it shows
-  let menuMode = "voices"; // what the menu lists: our voices, or the outputs our voice can come out of
+  // What the menu lists: our voices, the outputs the sound can come out of, or the dubbed tracks
+  // the video brings.
+  let menuMode = "voices";
   let dead = false;
   let timerId = null;
   const disposers = [];
@@ -362,7 +364,17 @@
   //   by      "auto" the rule (kept up to date until someone chooses) | "hand" the viewer |
   //           "app" the app started or stopped by itself
   //   target  the language asked for: the viewer's, or English on a video in Spanish
-  const NO_CHOICE = { videoId: "", audio: "", by: "auto", target: VIEWER_LANG, at: 0, dubFrom: 0, appSeen: false };
+  //   trackId the dubbed track asked for by name, in whatever language ("" = the one in `target`)
+  const NO_CHOICE = {
+    videoId: "",
+    audio: "",
+    by: "auto",
+    target: VIEWER_LANG,
+    trackId: "",
+    at: 0,
+    dubFrom: 0,
+    appSeen: false
+  };
   let choice = NO_CHOICE;
   // Our own selection of an audio track for one choice: "landed" once the player shows it (or
   // there was nothing to select). From then on a change of track is the viewer's.
@@ -441,6 +453,17 @@
     return facts.tracks.find((t) => t.lang === lang && !t.original) || null;
   }
 
+  // Every track the video brings besides its own audio, the viewer's language first.
+  function dubbedTracks(facts) {
+    const dubbed = facts.tracks.filter((t) => !t.original);
+    return dubbed.filter((t) => t.lang === VIEWER_LANG).concat(dubbed.filter((t) => t.lang !== VIEWER_LANG));
+  }
+
+  // How a dubbed track is called on the pill.
+  function trackLabel(track) {
+    return track ? LANG_NAMES[track.lang] || track.name || "" : "";
+  }
+
   // The direction our dub takes on this video towards `target`; "" when we cannot dub it.
   function dubDirection(facts, target) {
     const from = facts.videoLang;
@@ -474,11 +497,18 @@
     return video && Number.isFinite(video.currentTime) && video.currentTime >= FROM_START_SEC ? video.currentTime : 0;
   }
 
-  function setChoice(audio, by, target) {
+  function setChoice(audio, by, target, trackId) {
     const video = findMainVideo();
     const now = Date.now();
     const wasOurs = choice.audio === "ours";
-    choice = Object.assign({}, choice, { audio, by, target: target || choice.target, at: now, appSeen: false });
+    choice = Object.assign({}, choice, {
+      audio,
+      by,
+      target: target || choice.target,
+      trackId: audio === "youtube" ? trackId || "" : "",
+      at: now,
+      appSeen: false
+    });
     if (audio === "ours" && by !== "app") {
       // Our dub is asked for: nothing of the original is heard while it is prepared, and it
       // starts where the video is (from 0:00 on a video that has just begun).
@@ -497,13 +527,16 @@
   }
 
   // The viewer's own choice, from the pill. False when it changes nothing.
-  function chooseByHand(audio, target) {
+  function chooseByHand(audio, target, trackId) {
     const nextTarget = target || choice.target;
-    if (choice.audio === audio && choice.target === nextTarget) {
+    const nextTrack = audio === "youtube" ? trackId || "" : "";
+    if (choice.audio === audio && choice.target === nextTarget && choice.trackId === nextTrack) {
       choice = Object.assign({}, choice, { by: "hand" }); // theirs now: the rule lets it be
+      trackPick = NO_TRACK_PICK; // asked for again: its track is selected again if another one plays
+      followAudioChoice(videoFacts());
       return false;
     }
-    setChoice(audio, "hand", nextTarget);
+    setChoice(audio, "hand", nextTarget, nextTrack);
     followAudioChoice(videoFacts());
     return true;
   }
@@ -562,7 +595,8 @@
   // for "Original" asked by hand. The rule leaving a video as it is touches nothing.
   function wantedTrack(facts) {
     if (choice.audio === "youtube") {
-      return trackIn(facts, choice.target);
+      const named = choice.trackId ? facts.tracks.find((t) => t.id === choice.trackId) : null;
+      return named || trackIn(facts, choice.target);
     }
     if (choice.audio === "ours" || (choice.audio === "original" && choice.by !== "auto")) {
       return facts.original;
@@ -576,7 +610,8 @@
     if (!facts.known || !choice.audio || !facts.current) {
       return;
     }
-    const key = `${facts.videoId}:${choice.audio}:${choice.target}`;
+    const pickKey = () => `${facts.videoId}:${choice.audio}:${choice.target}:${choice.trackId}`;
+    const key = pickKey();
     const now = Date.now();
     const currentId = facts.current.id;
     if (trackPick.key !== key) {
@@ -598,7 +633,7 @@
         trackPick.seenId = currentId;
         if (choice.audio === "youtube") {
           setChoice("original", "app");
-          trackPick = { key: `${facts.videoId}:original:${choice.target}`, trackId: "", at: now, landed: true, seenId: currentId };
+          trackPick = { key: pickKey(), trackId: "", at: now, landed: true, seenId: currentId };
         }
       }
       return;
@@ -609,12 +644,20 @@
     // Another track plays and we did not ask for it: the viewer picked it in YouTube's own menu.
     trackPick.seenId = currentId;
     reapplySubtitles();
-    const onTarget = facts.current.lang === choice.target && !facts.current.original;
-    const next = onTarget ? "youtube" : choice.audio === "youtube" ? "original" : "";
-    if (next && next !== choice.audio) {
-      setChoice(next, "hand");
-      trackPick = { key: `${facts.videoId}:${next}:${choice.target}`, trackId: "", at: now, landed: true, seenId: currentId };
+    // A dubbed track in any language is "Doblado". Where the video's own audio cannot be told
+    // apart, only a track in the language asked for is taken as one.
+    const dubbed = !facts.current.original && (Boolean(facts.original) || facts.current.lang === choice.target);
+    if (dubbed) {
+      const named = wantedTrack(facts);
+      if (choice.audio !== "youtube" || !named || named.id !== currentId) {
+        setChoice("youtube", "hand", choice.target, currentId);
+      }
+    } else if (choice.audio === "youtube") {
+      setChoice("original", "hand");
+    } else {
+      return;
     }
+    trackPick = { key: pickKey(), trackId: "", at: now, landed: true, seenId: currentId };
   }
 
   // --- Subtitles: YouTube's own, in the viewer's language ---------------------------------
@@ -1147,6 +1190,16 @@
           }
           return;
         }
+        const track = e.target && e.target.closest ? e.target.closest("[data-track-id]") : null;
+        if (track) {
+          const chosen = track.getAttribute("data-track-id");
+          closeVoiceMenu();
+          if (chosen) {
+            chooseByHand("youtube", choice.target, chosen);
+            tellChoice();
+          }
+          return;
+        }
         const item = e.target && e.target.closest ? e.target.closest("[data-voice-id]") : null;
         if (!item) return;
         const vid = item.getAttribute("data-voice-id");
@@ -1181,18 +1234,36 @@
     const menu = ensureMenuElement(player);
 
     const listsOutputs = menuMode === "outputs";
+    const listsTracks = menuMode === "tracks";
+    const facts = listsTracks ? videoFacts() : null;
+    const tracks = listsTracks ? dubbedTracks(facts) : [];
+    if (listsTracks && tracks.length < 2) {
+      closeVoiceMenu(); // another video, with nothing to choose from
+      return;
+    }
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
     const langTag = latestState.direction === "es_to_en" ? "Inglés" : "Español";
     const allVoices = Array.isArray(latestState.voices) ? latestState.voices : [];
     const filtered = allVoices.filter((v) => v && v.gender === gender);
-    const list = listsOutputs ? latestState.outputs.filter((o) => o && o.id) : filtered.length ? filtered : allVoices;
-    const idAttr = listsOutputs ? "data-output-id" : "data-voice-id";
-    const selectedId = listsOutputs ? latestState.output_id : latestState.voice_id;
+    const list = listsTracks
+      ? tracks
+      : listsOutputs
+      ? latestState.outputs.filter((o) => o && o.id)
+      : filtered.length
+      ? filtered
+      : allVoices;
+    const idAttr = listsTracks ? "data-track-id" : listsOutputs ? "data-output-id" : "data-voice-id";
+    const heardTrack = listsTracks && choice.audio === "youtube" ? wantedTrack(facts) : null;
+    const selectedId = listsTracks ? (heardTrack ? heardTrack.id : "") : listsOutputs ? latestState.output_id : latestState.voice_id;
 
     patchProp(
       ui.menuHeader,
       "textContent",
-      listsOutputs ? "El sonido sale por" : `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`
+      listsTracks
+        ? "Pistas dobladas del video"
+        : listsOutputs
+        ? "El sonido sale por"
+        : `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`
     );
 
     const sig = `${menuMode}\u0003${list.map((v) => `${v.id || ""}\u0001${v.label || v.name || v.id || ""}`).join("\u0002")}`;
@@ -1207,7 +1278,7 @@
         const btn = makeEl("button", "tr-menu-item");
         btn.setAttribute("type", "button");
         btn.setAttribute(idAttr, String(v.id || ""));
-        if (!listsOutputs) {
+        if (!listsOutputs && !listsTracks) {
           btn.setAttribute("data-voice-name", name);
         }
         // The label also says where the voice comes from ("Dalia · Mexico", "Claudia · offline").
@@ -1486,7 +1557,8 @@
       host.appendChild(menu);
     }
     const origin = hostOrigin(host);
-    const chip = (menuMode === "outputs" ? ui.parts.output : ui.parts.voice).getBoundingClientRect();
+    const anchor = menuMode === "tracks" ? ui.parts.audioYoutube : menuMode === "outputs" ? ui.parts.output : ui.parts.voice;
+    const chip = anchor.getBoundingClientRect();
     const pill = hud.getBoundingClientRect();
     patchStyle(menu, "left", `${Math.round(chip.left - origin.left)}px`);
     patchStyle(menu, "top", `${Math.round(pill.top + pill.height + MENU_GAP - origin.top)}px`);
@@ -1550,9 +1622,23 @@
       return;
     }
     if (action === "set_audio") {
-      closeVoiceMenu();
       const asked = target.getAttribute("data-audio");
-      chooseByHand(asked === "ours" || asked === "youtube" ? asked : "original");
+      if (asked === "youtube") {
+        // Several dubbed tracks: the button opens their list. One only: it is played at once.
+        const dubbed = dubbedTracks(videoFacts());
+        if (dubbed.length > 1) {
+          toggleMenu("tracks");
+          return;
+        }
+        closeVoiceMenu();
+        if (dubbed.length === 1) {
+          chooseByHand("youtube", choice.target, dubbed[0].id);
+          tellChoice();
+        }
+        return;
+      }
+      closeVoiceMenu();
+      chooseByHand(asked === "ours" ? "ours" : "original");
       tellChoice();
       return;
     }
@@ -1614,15 +1700,19 @@
       return;
     }
     if (action === "toggle_voices" || action === "toggle_outputs") {
-      const wanted = action === "toggle_outputs" ? "outputs" : "voices";
-      if (voiceMenuOpen && menuMode === wanted) {
-        closeVoiceMenu();
-      } else {
-        menuMode = wanted;
-        voiceMenuOpen = true;
-        renderVoiceDropdown();
-      }
+      toggleMenu(action === "toggle_outputs" ? "outputs" : "voices");
     }
+  }
+
+  // Opens the list asked for, or closes it when it is the one already open.
+  function toggleMenu(wanted) {
+    if (voiceMenuOpen && menuMode === wanted) {
+      closeVoiceMenu();
+      return;
+    }
+    menuMode = wanted;
+    voiceMenuOpen = true;
+    renderVoiceDropdown();
   }
 
   // The pill's volume bar was moved: the player's own volume is set (by the page-world script,
@@ -1692,15 +1782,16 @@
     const gender = latestState.voice_gender === "Female" ? "Female" : "Male";
     const direction = dubDirection(facts, choice.target);
     const canDub = !offline && Boolean(direction) && !facts.live;
-    const youtubeTrack = trackIn(facts, choice.target);
+    const dubbed = dubbedTracks(facts);
     const heard = choice.audio || "original";
+    const youtubeTrack = heard === "youtube" ? wantedTrack(facts) : null; // the dubbed track heard
     const subs = subtitlesView();
     const voiceLocked = busy || !canDub;
     const inLang = IN_LANG[choice.target] || "";
     const p = ui.parts;
 
-    if (busy) {
-      closeVoiceMenu();
+    if (busy && menuMode !== "tracks") {
+      closeVoiceMenu(); // the dubbed tracks stay within reach while our voice is prepared
     }
     hudFlags.visible = true;
     hudFlags.running = ours && (dubbing || preparing);
@@ -1722,13 +1813,18 @@
     const segClass = (on) => (on ? "tr-seg-btn active" : "tr-seg-btn");
     patchProp(p.audioOriginal, "className", segClass(heard === "original"));
     patchProp(p.audioYoutube, "className", segClass(heard === "youtube"));
-    patchProp(p.audioYoutube, "disabled", !youtubeTrack);
+    patchProp(p.audioYoutube, "textContent", dubbed.length > 1 ? "Doblado ▾" : "Doblado");
+    patchProp(p.audioYoutube, "disabled", dubbed.length === 0);
     patchProp(
       p.audioYoutube,
       "title",
-      youtubeTrack
-        ? `La pista doblada que trae el video ${inLang}: ${youtubeTrack.name}`
-        : `Este video no trae pista doblada ${inLang}`
+      dubbed.length === 0
+        ? "Este video no trae pistas dobladas"
+        : dubbed.length === 1
+        ? `La pista doblada que trae el video: ${dubbed[0].name}`
+        : youtubeTrack
+        ? `Se oye la pista doblada ${youtubeTrack.name}. Elegir otra de las ${dubbed.length} que trae el video`
+        : `Elegir una de las ${dubbed.length} pistas dobladas que trae el video`
     );
     patchProp(p.audioOurs, "className", segClass(ours));
     patchProp(p.audioOurs, "disabled", !canDub);
@@ -1781,7 +1877,7 @@
 
     const heardText =
       heard === "youtube"
-        ? `Doblado · ${LANG_NAMES[choice.target] || ""}`
+        ? `Doblado${youtubeTrack ? ` · ${trackLabel(youtubeTrack)}` : ""}`
         : ours && dubbing
         ? "Nuestra voz"
         : heard === "original"
@@ -1953,7 +2049,7 @@
       inFlightSince = Date.now();
     }
     const facts = videoFacts();
-    const youtubeTrack = choice.audio === "youtube" ? trackIn(facts, choice.target) : null;
+    const youtubeTrack = choice.audio === "youtube" ? wantedTrack(facts) : null;
     const payload = Object.assign(
       {
         event: effectiveEvent,

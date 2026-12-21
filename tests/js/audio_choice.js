@@ -7,7 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 const { makePage } = require(path.join(__dirname, "fake_page.js"));
-const { ENGLISH, SPANISH, AUDIO, caption, givePlayer } = require(path.join(__dirname, "fake_player.js"));
+const { ENGLISH, SPANISH, FRENCH, AUDIO, caption, givePlayer } = require(path.join(__dirname, "fake_player.js"));
 
 const contentSource = fs.readFileSync(process.argv[2], "utf-8");
 const tracksSource = fs.readFileSync(process.argv[3], "utf-8");
@@ -85,6 +85,21 @@ function open(spec, options) {
       return hit;
     },
     audioButton: (which) => s.node("data-audio", which),
+    // The entries of the list that is open, by the attribute that names them.
+    listed(attr) {
+      const found = [];
+      env.walk(env.doc.body, (n) => {
+        if (n.getAttribute && n.getAttribute(attr) !== null) found.push(n);
+      });
+      return found;
+    },
+    // A dubbed track asked for on the pill: straight from the button, or from its list when the
+    // video brings several.
+    pickDubbed(trackId) {
+      s.audioButton("youtube").click();
+      const entry = s.listed("data-track-id").find((n) => n.getAttribute("data-track-id") === (trackId || SPANISH));
+      if (entry) entry.click();
+    },
     session(state, extra) {
       env.state.reply = reply(state, extra);
     },
@@ -248,7 +263,7 @@ const spanishCaptions = () => [caption("es", true)];
     s.payload().audio_wish);
   check("our_voices_never_go_back_to_youtubes_track_by_themselves", s.player.currentId() === ENGLISH);
 
-  s.audioButton("youtube").click();
+  s.pickDubbed();
   check("going_back_to_youtube_selects_youtubes_track_again",
     last(s.player.selected) === SPANISH && s.wish() === "youtube" && s.payload().wish_by === "hand",
     `${JSON.stringify(s.player.selected)}/${s.payload().audio_wish}`);
@@ -335,9 +350,12 @@ const spanishCaptions = () => [caption("es", true)];
   check("choosing_a_voice_sends_it_and_chooses_our_voices",
     voiceTold && voiceTold.voice_select === "v-jorge" && voiceTold.audio_wish === "ours", JSON.stringify(voiceTold || {}));
 
-  const none = open({ audio: AUDIO.englishWithFrench() }, { offline: true });
+  const none = open({ audio: AUDIO.single() }, { offline: true });
   none.run(3000);
-  check("youtube_is_disabled_without_a_track_in_the_language", none.audioButton("youtube") && none.audioButton("youtube").disabled);
+  check("doblado_is_disabled_on_a_video_with_no_dubbed_track",
+    none.audioButton("youtube") && none.audioButton("youtube").disabled &&
+      none.audioButton("youtube").title === "Este video no trae pistas dobladas",
+    none.audioButton("youtube") && none.audioButton("youtube").title);
   check("original_is_always_within_reach", none.audioButton("original") && !none.audioButton("original").disabled);
 })();
 
@@ -461,7 +479,7 @@ const spanishCaptions = () => [caption("es", true)];
   s.run(1000);
   const texts = ["original", "youtube", "ours"].map((k) => (s.audioButton(k) ? s.audioButton(k).textContent : ""));
   check("audio_switch_reads_original_doblado_nuestra_voz",
-    texts.join("|") === "Original|Doblado|Nuestra voz", texts.join("|"));
+    texts.join("|") === "Original|Doblado \u25be|Nuestra voz", texts.join("|"));
   const male = s.node("data-gender", "Male");
   const female = s.node("data-gender", "Female");
   check("gender_switch_reads_voz_masculina_voz_femenina",
@@ -501,7 +519,7 @@ function dubbing(at) {
   s.session("active", { busy_message: "Leyendo lo que sigue..." });
   s.run(600);
   const pausedByApp = s.env.video.paused;
-  s.audioButton("youtube").click();
+  s.pickDubbed();
   s.session("idle");
   s.run(800);
   check("a_video_the_app_had_paused_plays_on_when_our_dub_is_left",
@@ -513,7 +531,7 @@ function dubbing(at) {
   const s = dubbing(75);
   s.node("data-action", "play_pause").click(); // the viewer's own pause
   s.run(600);
-  s.audioButton("youtube").click();
+  s.pickDubbed();
   s.session("idle");
   s.run(800);
   check("a_video_the_viewer_paused_stays_paused_when_our_dub_is_left", s.env.video.paused && !s.env.video.muted,
@@ -531,7 +549,7 @@ function dubbing(at) {
   s.run(600);
   play.click(); // ...and then pauses: this pause is theirs
   s.run(600);
-  s.audioButton("youtube").click();
+  s.pickDubbed();
   s.session("idle");
   s.run(800);
   check("a_pause_of_the_viewers_after_the_apps_stays_when_our_dub_is_left", s.env.video.paused,
@@ -624,7 +642,7 @@ function dubbing(at) {
   s.session("active", { mute_original: true });
   s.run(3000);
   check("the_tab_is_muted_once_while_our_dub_is_on", mutes(s).join() === "false,true", mutes(s).join());
-  s.audioButton("youtube").click();
+  s.pickDubbed();
   s.session("idle");
   s.run(800);
   check("the_tab_sounds_again_when_our_dub_is_left", mutes(s).join() === "false,true,false", mutes(s).join());
@@ -824,7 +842,7 @@ function dubbing(at) {
   s.session("idle");
   s.run(1000);
   check("the_pill_says_original_once_our_voice_is_stopped", said() === "Original", said());
-  s.audioButton("youtube").click();
+  s.pickDubbed();
   s.run(1500);
   check("the_pill_says_doblado_when_youtubes_track_is_heard_again", said() === "Doblado \u00b7 Espa\u00f1ol", said());
 })();
@@ -953,6 +971,96 @@ function dubbing(at) {
     `${slider.value} / ${s.payload().volume}`);
 })();
 
+// --- A dubbed track in any language --------------------------------------------------------
+
+// The viewer picks another language in YouTube's own menu: that is "Doblado" too, and "Original"
+// takes the video back to its own audio.
+(function anyDubbedTrackPickedInYoutubesMenuIsDoblado() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  const said = () => (s.node("data-role", "status") || {}).textContent;
+  const asked = s.player.selected.length;
+  s.player.choose(FRENCH); // the viewer, in YouTube's own menu
+  s.run(1000);
+  check("another_language_picked_in_youtubes_menu_is_doblado",
+    s.wish() === "youtube" && s.payload().wish_by === "hand" && isActive(s.audioButton("youtube")) &&
+      !isActive(s.audioButton("original")),
+    `${s.payload().audio_wish}/${s.payload().wish_by}`);
+  check("the_pill_names_the_dubbed_track_that_is_heard", said() === "Doblado \u00b7 Franc\u00e9s (FR)", said());
+  check("the_app_is_told_which_dubbed_track_is_heard", s.payload().audio_track_name === "Franc\u00e9s (FR)",
+    s.payload().audio_track_name);
+  check("a_language_picked_in_youtubes_menu_is_never_fought",
+    s.player.selected.length === asked && s.player.currentId() === FRENCH, JSON.stringify(s.player.selected));
+  s.audioButton("original").click();
+  s.run(600);
+  check("original_takes_the_video_back_from_a_language_picked_in_youtubes_menu",
+    s.wish() === "original" && last(s.player.selected) === ENGLISH && s.player.currentId() === ENGLISH &&
+      isActive(s.audioButton("original")),
+    `${s.payload().audio_wish} ${JSON.stringify(s.player.selected)}`);
+
+  // The same from a video left as it is: nothing in Spanish, the viewer picks French.
+  const plain = open({ audio: AUDIO.englishWithFrench() }, { offline: true });
+  plain.run(3000);
+  plain.player.choose(FRENCH);
+  plain.run(1000);
+  check("a_dubbed_track_picked_on_a_video_left_as_it_is_is_doblado",
+    plain.wish() === "youtube" && isActive(plain.audioButton("youtube")), plain.payload().audio_wish);
+  plain.audioButton("original").click();
+  plain.run(600);
+  check("original_is_within_reach_after_a_dubbed_track_was_picked",
+    plain.wish() === "original" && plain.player.currentId() === ENGLISH, `${plain.payload().audio_wish} ${plain.player.currentId()}`);
+})();
+
+// "Doblado" lists the dubbed tracks the video brings, the viewer's language first.
+(function dobladoListsTheDubbedTracks() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  s.run(1000);
+  const said = () => (s.node("data-role", "status") || {}).textContent;
+  const button = s.audioButton("youtube");
+  check("doblado_shows_it_opens_a_list_when_the_video_brings_several_tracks", button.textContent === "Doblado \u25be", button.textContent);
+  const asked = s.player.selected.length;
+  button.click();
+  const entries = s.listed("data-track-id");
+  check("the_list_names_every_dubbed_track_and_marks_the_one_heard",
+    entries.map((n) => n.textContent).join("|") === "Espa\u00f1ol (US)\u2713|Franc\u00e9s (FR)",
+    entries.map((n) => n.textContent).join("|"));
+  check("opening_the_list_changes_nothing_that_is_heard",
+    s.player.selected.length === asked && s.player.currentId() === SPANISH, JSON.stringify(s.player.selected));
+  const french = entries.find((n) => n.getAttribute("data-track-id") === FRENCH);
+  if (!french) {
+    for (const name of ["a_track_chosen_in_the_list_is_played", "the_pill_names_the_track_chosen_in_the_list",
+      "the_list_closes_once_a_track_is_chosen", "a_track_chosen_in_the_list_stays"]) {
+      check(name, false, "no French entry in the list");
+    }
+    return;
+  }
+  french.click();
+  s.run(600);
+  check("a_track_chosen_in_the_list_is_played",
+    last(s.player.selected) === FRENCH && s.player.currentId() === FRENCH && s.wish() === "youtube" &&
+      s.payload().wish_by === "hand",
+    `${JSON.stringify(s.player.selected)} ${s.payload().audio_wish}`);
+  check("the_pill_names_the_track_chosen_in_the_list", said() === "Doblado \u00b7 Franc\u00e9s (FR)", said());
+  const menu = s.env.doc.getElementById("traductor-yt-voice-menu");
+  check("the_list_closes_once_a_track_is_chosen", menu && menu.style.display === "none", menu && menu.style.display);
+  s.run(6000);
+  check("a_track_chosen_in_the_list_stays", s.player.currentId() === FRENCH && s.wish() === "youtube", s.player.currentId());
+})();
+
+// One dubbed track only: the button plays it at once, whatever its language.
+(function oneDubbedTrackIsPlayedFromTheButton() {
+  const s = open({ audio: AUDIO.englishWithFrench() }, { offline: true });
+  s.run(3000);
+  const button = s.audioButton("youtube");
+  check("doblado_is_offered_for_a_track_in_another_language", button && !button.disabled && button.textContent === "Doblado",
+    button && `${button.textContent} disabled=${button.disabled}`);
+  button.click();
+  s.run(600);
+  check("the_only_dubbed_track_is_played_from_the_button",
+    last(s.player.selected) === FRENCH && s.wish() === "youtube" && s.listed("data-track-id").length === 0,
+    `${JSON.stringify(s.player.selected)} ${s.payload().audio_wish}`);
+})();
+
 // --- Where the pill sits ----------------------------------------------------------------------
 
 const THEATER = { left: 0, top: 56, width: 1854, height: 1043 }; // the player right under YouTube's top bar
@@ -1056,7 +1164,7 @@ function seat(s) {
   s.run(600);
   const said = () => (s.node("data-role", "status") || {}).textContent;
   const names = ["original", "youtube", "ours"].map((a) => s.audioButton(a).textContent).join("|");
-  check("the_audio_buttons_are_named", names === "Original|Doblado|Nuestra voz", names);
+  check("the_audio_buttons_are_named", names === "Original|Doblado \u25be|Nuestra voz", names);
   check("the_pill_says_doblado_while_youtubes_track_is_heard", said() === "Doblado · Español", said());
   check("the_dubbed_button_says_which_track_it_is",
     /pista doblada/.test(String(s.audioButton("youtube").title)), s.audioButton("youtube").title);
