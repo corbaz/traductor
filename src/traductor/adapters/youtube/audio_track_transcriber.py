@@ -282,6 +282,9 @@ class YoutubeAudioTrackTranscriber:
             "outtmpl": out_tmpl,
             "overwrites": False,
             "noplaylist": True,
+            # Dated when it was downloaded, not after the server's copy: the folder is held under
+            # its size by removing what was used longest ago.
+            "updatetime": False,
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=True)

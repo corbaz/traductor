@@ -143,6 +143,7 @@ class _YoutubeDl:
 
     def __init__(self, opts: dict) -> None:
         self._opts = opts
+        type(self).asked_with = opts
 
     def __enter__(self) -> "_YoutubeDl":
         return self
@@ -259,6 +260,13 @@ def test_a_track_asked_for_again_counts_as_used_now(tmp_path: Path, youtube) -> 
     tracks.fetch_metadata_and_audio(URL)  # used again: now the most recent of the folder
     tracks.fetch_metadata_and_audio("https://www.youtube.com/watch?v=BBB22222222")
     assert first.exists() and not other.exists()
+
+
+def test_a_track_is_dated_when_it_was_downloaded_not_when_youtube_last_changed_it(tmp_path: Path, youtube) -> None:
+    # yt-dlp dates a file after the server's copy unless told not to; a track just downloaded
+    # would then look like the one used longest ago, and be the first to go.
+    YoutubeAudioTrackTranscriber(cache_dir=tmp_path).fetch_metadata_and_audio(URL)
+    assert youtube.asked_with["updatetime"] is False
 
 
 def test_only_tracks_are_ever_removed_from_the_folder(tmp_path: Path, youtube) -> None:
