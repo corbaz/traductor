@@ -164,6 +164,7 @@ CHECKS = [
     "a_pill_made_smaller_is_not_cut_short_at_the_window",
     "the_pill_takes_its_full_size_back_on_a_wide_player",
     "the_pill_does_not_take_its_names_back_where_they_would_not_fit",
+    "a_pill_a_few_pixels_too_wide_is_not_made_smaller",
     "the_pill_is_never_made_too_small_to_read",
     "the_names_dropped_are_the_groups_names_never_the_mute_mark",
     "a_video_that_starts_on_a_dubbed_track_is_doblado",

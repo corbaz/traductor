@@ -1455,6 +1455,10 @@ function seat(s) {
   narrow.env.fireWindow("resize");
   check("the_pill_does_not_take_its_names_back_where_they_would_not_fit", fit(narrow) === "compact full-size max 1528px", fit(narrow));
 
+  // A pixel or two too wide is not worth a pill made smaller (its letters lose their edge).
+  const almost = sized(seated({ left: 24, top: 80, width: 1305, height: 734 }, { windowWidth: 1536 }), 1390, 1300);
+  check("a_pill_a_few_pixels_too_wide_is_not_made_smaller", fit(almost) === "compact full-size max 1528px", fit(almost));
+
   const tiny = sized(seated({ left: 16, top: 68, width: 640, height: 360 }, { windowWidth: 1280 }), 1390, 1300);
   check("the_pill_is_never_made_too_small_to_read", fit(tiny).startsWith("compact scale(0.75)"), fit(tiny));
 

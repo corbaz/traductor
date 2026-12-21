@@ -1743,7 +1743,9 @@
       hudFit = { compact: false, saved: 0 };
       natural = Number(hud.scrollWidth) || natural;
     }
-    const scale = natural > room ? Math.max(HUD_MIN_SCALE, Math.floor((room / natural) * 1000) / 1000) : 1;
+    // The margin kept at each side takes a few pixels too many: letters made smaller lose their edge.
+    const tooWide = natural - room > HUD_WINDOW_MARGIN;
+    const scale = tooWide ? Math.max(HUD_MIN_SCALE, Math.floor((room / natural) * 1000) / 1000) : 1;
     patchStyle(hud, "transformOrigin", "0 0");
     patchStyle(hud, "transform", scale < 1 ? `scale(${scale})` : "");
     return scale;
