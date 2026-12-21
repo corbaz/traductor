@@ -245,9 +245,16 @@ class YoutubeAudioTrackTranscriber:
             pass
 
     def _hold_under_size(self, keep: Path) -> None:
-        """Remove the tracks used longest ago while the folder is over its size; never ``keep``."""
+        """Remove the tracks used longest ago while the folder is over its size; never ``keep``.
+
+        Tidying up never fails a fetch: a folder that cannot be looked through is left as it is.
+        """
+        try:
+            found = list(self._cache_dir.iterdir())
+        except OSError:
+            return
         tracks: list[tuple[float, int, Path]] = []
-        for path in self._cache_dir.iterdir():
+        for path in found:
             if path.suffix.lower() in _UNFINISHED_SUFFIXES or not _TRACK_STEM_RE.match(path.stem):
                 continue
             try:
@@ -345,6 +352,8 @@ class YoutubeAudioTrackTranscriber:
         window_sec: float,
     ) -> np.ndarray:
         """The track's sound in [start_sec, start_sec + window_sec]: 16 kHz mono float32."""
+        # A dub reads its track for as long as the video lasts: in use, so not one to remove.
+        self._used_now(session.audio_path)
         return decode_audio_slice_16k(session.audio_path, start_sec, window_sec)
 
     def transcribe_window(

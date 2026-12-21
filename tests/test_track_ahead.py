@@ -196,17 +196,28 @@ def test_two_who_ask_for_the_same_track_at_once_download_it_once(tmp_path: Path,
     assert got[0].audio_path.read_bytes() == b"x" * 100
 
 
-def test_tracks_of_different_videos_do_not_wait_for_each_other(tmp_path: Path, youtube) -> None:
-    youtube.delay = 0.4
+def test_tracks_of_different_videos_do_not_wait_for_each_other(tmp_path: Path, youtube, monkeypatch) -> None:
+    both_inside = threading.Barrier(2)
+    met: list[bool] = []
+    real_download = youtube.extract_info
+
+    def _meet_then_download(self, url: str, download: bool = True) -> dict:
+        try:
+            both_inside.wait(timeout=3.0)  # passes only when the two downloads are under way at once
+            met.append(True)
+        except threading.BrokenBarrierError:
+            met.append(False)
+        return real_download(self, url, download)
+
+    monkeypatch.setattr(youtube, "extract_info", _meet_then_download)
     tracks = YoutubeAudioTrackTranscriber(cache_dir=tmp_path)
     urls = [URL, "https://www.youtube.com/watch?v=BBB22222222"]
     askers = [threading.Thread(target=tracks.fetch_metadata_and_audio, args=(url,)) for url in urls]
-    started = time.monotonic()
     for asker in askers:
         asker.start()
     for asker in askers:
-        asker.join(timeout=5.0)
-    assert time.monotonic() - started < 0.7  # side by side, not one after the other
+        asker.join(timeout=8.0)
+    assert met == [True, True]
     assert sorted(youtube.downloads) == sorted(urls)
 
 
@@ -267,6 +278,33 @@ def test_a_track_is_dated_when_it_was_downloaded_not_when_youtube_last_changed_i
     # would then look like the one used longest ago, and be the first to go.
     YoutubeAudioTrackTranscriber(cache_dir=tmp_path).fetch_metadata_and_audio(URL)
     assert youtube.asked_with["updatetime"] is False
+
+
+def test_a_track_a_dub_is_reading_counts_as_used_now(tmp_path: Path, youtube, monkeypatch) -> None:
+    from traductor.adapters.youtube import audio_track_transcriber as module
+
+    monkeypatch.setattr(module, "decode_audio_slice_16k", lambda *_a, **_k: "sound")
+    tracks = YoutubeAudioTrackTranscriber(cache_dir=tmp_path, cache_limit_bytes=250)
+    dubbed = tracks.fetch_metadata_and_audio(URL)
+    long_ago = time.time() - 5 * 86400
+    os.utime(dubbed.audio_path, (long_ago, long_ago))
+    other = _old_track(tmp_path, "OLD11111111_en.m4a", 100, days_ago=1)
+    assert tracks.read_audio(dubbed, 30.0, 22.0) == "sound"  # the dub reads on: its track is in use
+    tracks.fetch_metadata_and_audio("https://www.youtube.com/watch?v=BBB22222222")
+    assert dubbed.audio_path.exists() and not other.exists()
+
+
+def test_a_folder_that_cannot_be_looked_through_does_not_fail_the_fetch(tmp_path: Path, youtube, monkeypatch) -> None:
+    tracks = YoutubeAudioTrackTranscriber(cache_dir=tmp_path, cache_limit_bytes=250)
+    listing = Path.iterdir
+
+    def _refused(self):
+        if self == tmp_path:
+            raise PermissionError("folder locked")
+        return listing(self)
+
+    monkeypatch.setattr(Path, "iterdir", _refused)
+    assert tracks.fetch_metadata_and_audio(URL).audio_path.exists()  # the track is there: the dub starts
 
 
 def test_only_tracks_are_ever_removed_from_the_folder(tmp_path: Path, youtube) -> None:
