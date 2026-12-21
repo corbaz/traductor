@@ -251,6 +251,24 @@ def pick_voice_for_gender(
     return candidates[0]
 
 
+def _whisper_model_for(whisper_model: str, source_lang: str) -> str:
+    """The reader model a language needs: an English-only one cannot read Spanish."""
+    if str(source_lang).lower().startswith("es") and whisper_model.endswith(".en"):
+        return "small" if "medium" in whisper_model or "small" in whisper_model else "base"
+    return whisper_model
+
+
+def _whisper_is_here(whisper_model: str, folder: Path) -> bool:
+    """Whether that reader model is already on this machine; nothing is fetched to find out."""
+    try:
+        from faster_whisper.utils import download_model
+
+        download_model(whisper_model, local_files_only=True, cache_dir=str(folder))
+        return True
+    except Exception:
+        return False
+
+
 class LocalModelManager:
     """Thread-safe lazy loader and local disk cache manager for ASR, MT, and TTS engines."""
 
@@ -297,12 +315,61 @@ class LocalModelManager:
         whisper_model: str = "small.en",
         source_lang: str = "en",
     ) -> FasterWhisperRecognizer:
-        effective = whisper_model
-        if str(source_lang).lower().startswith("es") and effective.endswith(".en"):
-            # Spanish live audio capture requires a multilingual Whisper model
-            effective = "small" if "medium" in effective or "small" in effective else "base"
         with self._lock:
-            return self._ensure_asr_unlocked(effective, None)
+            return self._ensure_asr_unlocked(_whisper_model_for(whisper_model, source_lang), None)
+
+    def load_what_is_here(
+        self,
+        whisper_model: str = "small.en",
+        source_lang: str = "en",
+        voice_id: str = "es_ES-davefx-medium",
+    ) -> list[str]:
+        """Load the reader, the translator and the voice that are already on this machine.
+
+        Meant for when the app opens, so the first dub does not wait for them. Nothing is
+        downloaded: what is missing is fetched when a dub first needs it, as before. Returns what
+        was loaded (``reader``, ``translator``, ``voice``); one that fails is left out, never
+        raised. The lock is taken once per model, so a dub that starts meanwhile waits for one.
+        """
+        reader = _whisper_model_for(whisper_model, source_lang)
+        steps: tuple[tuple[str, Callable[[], bool], Callable[[], object]], ...] = (
+            (
+                "reader",
+                lambda: _whisper_is_here(reader, self._whisper_dir),
+                lambda: self._ensure_asr_unlocked(reader, None),
+            ),
+            (
+                "translator",
+                lambda: (self._nllb_dir / "model.bin").exists(),
+                lambda: self._ensure_mt_unlocked(None),
+            ),
+            (
+                "voice",
+                lambda: self._voice_is_here(voice_id),
+                lambda: self._ensure_tts_unlocked(voice_id, None),
+            ),
+        )
+        loaded: list[str] = []
+        for name, is_here, load in steps:
+            try:
+                if not is_here():
+                    continue
+                with self._lock:
+                    load()
+                loaded.append(name)
+            except Exception:
+                continue
+        return loaded
+
+    def _voice_is_here(self, voice_id: str) -> bool:
+        """Whether a voice needs no download: an online one is as present as its local stand-in."""
+        profile = resolve_voice_profile(voice_id)
+        if profile.online_voice:
+            profile = resolve_voice_profile(profile.fallback_voice_id, target_lang=profile.language)
+        return all(
+            (self._piper_dir / f"{profile.onnx_model_id}{ending}").exists()
+            for ending in (".onnx", ".onnx.json")
+        )
 
     def get_mt(self) -> TextTranslatorPort:
         with self._lock:

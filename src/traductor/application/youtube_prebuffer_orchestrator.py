@@ -51,6 +51,12 @@ from traductor.domain.ports import (
 )
 
 # A sentence the video has left this far behind is not spoken any more (only after a jump).
+# What is ready before the video is let go: every sentence that begins in the next seconds. It
+# covers the time the sentence after them takes to prepare (about 3 s measured); the rest is
+# prepared while those are heard, and a sentence that is late still makes the video wait for it.
+START_BUFFER_SEC = 5.0
+# A first reading whose first sentence begins later than this after the start is made again.
+_LATE_OPENING_SEC = 6.0
 _STALE_SENTENCE_SEC = 4.0
 # How long a chunk that is not ready yet is waited for before the video is paused.
 _CHUNK_GRACE_SEC = 0.35
@@ -530,6 +536,23 @@ class YoutubePreBufferOrchestrator:
                 window_sec=init_window,
             )
         )
+        if cues and session.whisper_prompt and cues[0].start_sec - start_pos > _LATE_OPENING_SEC:
+            # Given the video's title as a hint, the reader now and then skips the opening of a
+            # window that begins in the middle of a sentence, and the video would play that long
+            # with no voice. Read once more without the hint; the reading that begins earlier is
+            # used, so a start that does open in silence keeps what it had.
+            if self._stop_event.is_set():
+                raise DubStopped("Stopped while reading the opening sentences.")
+            unhinted = list(
+                self._audio_transcriber.transcribe_window(  # type: ignore[attr-defined]
+                    replace(session, whisper_prompt=""),
+                    asr,
+                    start_sec=start_pos,
+                    window_sec=init_window,
+                )
+            )
+            if unhinted and unhinted[0].start_sec < cues[0].start_sec:
+                cues = unhinted
         frontier = start_pos + init_window
         if not cues and (session.duration_sec <= 0.0 or frontier < session.duration_sec - 1.0):
             second_start = max(0.0, frontier - 2.0)

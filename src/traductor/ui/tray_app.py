@@ -45,6 +45,7 @@ from traductor.application.model_manager import (
 )
 from traductor.application.session_orchestrator import LiveTranslationOrchestrator
 from traductor.application.youtube_prebuffer_orchestrator import (
+    START_BUFFER_SEC,
     DubStopped,
     YoutubePreBufferOrchestrator,
 )
@@ -247,7 +248,7 @@ class TraductorTrayApp:
                 self._config.whisper_model,
                 source_lang=self._dub_source_lang(),
             ),
-            initial_buffer_seconds=12.0,
+            initial_buffer_seconds=START_BUFFER_SEC,
             lookahead_buffer_seconds=45.0,
             on_status=self._bridge.status_changed.emit,
             on_translation=self._bridge.translation_ready.emit,
@@ -327,9 +328,32 @@ class TraductorTrayApp:
         self._telemetry_timer.start()
         self._refresh_bridge_telemetry()
         self._refresh_doctor_panel()
+        self._warm_models()
 
         if show_panel_on_start:
             self.show_control_panel()
+
+    def _warm_models(self) -> threading.Thread:
+        """Load, in the background, the models this machine already has.
+
+        The first dub then does not wait for them. Nothing is downloaded, and a load that fails
+        changes nothing: a dub loads what it lacks when it starts.
+        """
+        whisper_model = self._config.whisper_model
+        source_lang = self._dub_source_lang()
+        voice_id = self._active_voice_id()
+
+        def _worker() -> None:
+            try:
+                self._model_manager.load_what_is_here(
+                    whisper_model, source_lang=source_lang, voice_id=voice_id
+                )
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=_worker, name="traductor-warm-models", daemon=True)
+        thread.start()
+        return thread
 
     def show_control_panel(self) -> None:
         self._window.show()
@@ -530,6 +554,11 @@ class TraductorTrayApp:
     _abandoned_seq = 0
     # The choice a start is waiting for (the dub before it is still stopping), or None.
     _start_pending: tuple[str, str, str] | None = None
+    # The audio track fetched ahead: (video, language) asked for, the last one fetched, who fetches.
+    _track_ahead_wanted: tuple[str, str] | None = None
+    _track_ahead_done: tuple[str, str] | None = None
+    _track_ahead_thread: threading.Thread | None = None
+    _track_ahead_lock = threading.Lock()
     # How long a start waits for the one called off before it: tries, 120 ms apart.
     _START_WAIT_TRIES = 500
     _config_lock = threading.RLock()
@@ -663,6 +692,9 @@ class TraductorTrayApp:
         if key == self._wish_key:
             return
         self._wish_key = key
+        if wish.direction and wish.audio != "ours":
+            # A video our voices can dub: have its track at hand before our voice is asked for.
+            self._fetch_track_ahead(wish.video_id, "en" if wish.direction == "en_to_es" else "es")
         if wish.by == "app":
             return  # the tab only followed what the app was already doing
         if self._start_pending is not None and self._start_pending != key:
@@ -694,6 +726,45 @@ class TraductorTrayApp:
                 120, lambda: self._start_pending == key and self._start_when_stopped(key, start)
             )
         # Same direction on another video: the running dub moves on to it by itself.
+
+    def _fetch_track_ahead(self, video_id: str, source_lang: str) -> None:
+        """Fetch a video's audio track in the background, before a dub of it is asked for.
+
+        One fetch at a time; of the videos shown while one is fetched, only the last is fetched
+        next. A fetch that fails changes nothing: a dub fetches its track itself when it starts,
+        and a start that comes while the track downloads waits for that same download.
+        """
+        wanted = (video_id, source_lang)
+        if not video_id:
+            return
+        with self._track_ahead_lock:
+            if wanted in (self._track_ahead_done, self._track_ahead_wanted):
+                return
+            self._track_ahead_wanted = wanted
+            if self._track_ahead_thread is not None:
+                return  # the one fetching takes it next
+            thread = threading.Thread(
+                target=self._fetch_tracks_ahead, name="traductor-track-ahead", daemon=True
+            )
+            self._track_ahead_thread = thread
+        thread.start()
+
+    def _fetch_tracks_ahead(self) -> None:
+        while True:
+            with self._track_ahead_lock:
+                wanted = self._track_ahead_wanted
+                if wanted is None or wanted == self._track_ahead_done:
+                    self._track_ahead_wanted = None
+                    self._track_ahead_thread = None
+                    return
+            try:
+                self._yt_audio_transcriber.fetch_metadata_and_audio(
+                    f"https://www.youtube.com/watch?v={wanted[0]}", source_lang=wanted[1]
+                )
+            except Exception:
+                pass
+            with self._track_ahead_lock:
+                self._track_ahead_done = wanted
 
     def _start_refused(self, automatic: bool, title: str, text: str) -> None:
         """A dub cannot start: say why; in a dialog only when the viewer asked for it by hand."""
