@@ -20,8 +20,9 @@
   const MENU_ID = "traductor-yt-voice-menu";
   const OLD_CC_ID = "traductor-yt-captions-box"; // drawn by earlier versions
   const STYLE_ID = "traductor-yt-hud-style";
+  const WORK_ID = "traductor-yt-work"; // the sign over the video while the app works on our voice
 
-  for (const oldId of [HUD_ID, MENU_ID, OLD_CC_ID, STYLE_ID]) {
+  for (const oldId of [HUD_ID, MENU_ID, OLD_CC_ID, STYLE_ID, WORK_ID]) {
     const el = document.getElementById(oldId);
     if (el && el.parentElement) {
       el.parentElement.removeChild(el);
@@ -96,7 +97,7 @@
   // What the pill should look like, as last told by a render (never reset by focus/visibility events).
   const hudModel = { visible: false, controlling: false, busyMessage: "" };
   const hudFlags = { visible: false, menuOpen: false, running: false, offline: false, busy: false, under: false };
-  const ui = { hud: null, menu: null };
+  const ui = { hud: null, menu: null, work: null, workText: null };
 
   // ---------------------------------------------------------------------------
   // Patch-only DOM writes: remember the last value written to each node property.
@@ -188,6 +189,9 @@
       unbindVideo = null;
     }
     boundVideo = null;
+    if (ui.work) {
+      ui.work.className = "tr-work"; // nobody is left to take the sign away
+    }
     for (const undo of disposers.splice(0)) {
       try {
         undo();
@@ -1155,6 +1159,34 @@
         animation: traductor-spin 0.75s linear infinite;
       }
       #${HUD_ID} .tr-status.tr-busy .tr-spinner { visibility: visible; }
+      #${WORK_ID} {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 45;
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        padding: 18px 26px;
+        border-radius: 14px;
+        background: rgba(15, 23, 42, 0.82);
+        color: #F8FAFC;
+        font: 600 15px/1.3 "Segoe UI", Roboto, Arial, sans-serif;
+        white-space: nowrap;
+        pointer-events: none;
+      }
+      #${WORK_ID}.tr-on { display: flex; }
+      #${WORK_ID} .tr-work-ring {
+        width: 44px;
+        height: 44px;
+        box-sizing: border-box;
+        border: 4px solid rgba(196, 181, 253, 0.25);
+        border-top-color: #C4B5FD;
+        border-radius: 50%;
+        animation: traductor-spin 0.9s linear infinite;
+      }
       #${MENU_ID} {
         position: absolute;
         z-index: 2022;
@@ -1563,6 +1595,29 @@
     return hud;
   }
 
+  // The sign in the middle of the video while it stands still for our voice: a turning ring and
+  // what the app is doing. Built once and kept in the player, so it also shows on a full screen;
+  // clicks go through it to the player.
+  function paintWorkSign(player, working, text) {
+    if (!ui.work) {
+      ui.work = makeEl("div", "tr-work");
+      ui.work.id = WORK_ID;
+      const ring = makeEl("span", "tr-work-ring");
+      ring.setAttribute("data-role", "work-ring");
+      ui.workText = makeEl("span", "tr-work-text");
+      ui.workText.setAttribute("data-role", "work");
+      ui.work.appendChild(ring);
+      ui.work.appendChild(ui.workText);
+    }
+    if (player && ui.work.parentElement !== player) {
+      player.appendChild(ui.work);
+    }
+    if (working) {
+      patchProp(ui.workText, "textContent", text);
+    }
+    patchProp(ui.work, "className", working ? "tr-work tr-on" : "tr-work");
+  }
+
   function ensureHudElement() {
     ensureHudStyles();
     const player = findPlayer();
@@ -1858,6 +1913,7 @@
       closeVoiceMenu();
       hudFlags.visible = false;
       applyHudClass();
+      paintWorkSign(null, false, "");
       return;
     }
 
@@ -1997,6 +2053,8 @@
     const statusText = offline ? "App apagada" : activeBusy || heardText;
     patchProp(p.status, "className", `tr-status${busy ? " tr-busy" : ""}${offline ? " tr-offline" : ""}`);
     patchProp(p.statusText, "textContent", statusText);
+    // The video stands still while the app works on our voice: say so on the video itself.
+    paintWorkSign(findPlayer(), busy && Boolean(video) && video.paused, activeBusy);
     patchProp(p.version, "textContent", shownVersion ? `v: ${shownVersion}` : "");
     patchProp(
       p.statusText,

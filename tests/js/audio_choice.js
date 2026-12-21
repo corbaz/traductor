@@ -1324,4 +1324,95 @@ function seat(s) {
   check("the_pill_says_original_for_the_videos_own_sound", said() === "Original", said());
 })();
 
+// --- The work sign over the video ---------------------------------------------------------------
+// While our voice is prepared the video stands still. A sign in the middle of it, with a turning
+// ring, says that the app is working and on what; the pill's own line says the same.
+(function theWorkSign() {
+  const WORK = "traductor-yt-work";
+  const sign = (s) => s.env.doc.getElementById(WORK);
+  const shown = (s) => Boolean(sign(s)) && /\btr-on\b/.test(String(sign(s).className));
+  const part = (s, role) => {
+    let hit = null;
+    if (sign(s)) {
+      s.env.walk(sign(s), (n) => {
+        if (!hit && n.getAttribute && n.getAttribute("data-role") === role) hit = n;
+      });
+    }
+    return hit;
+  };
+  const words = (s) => (part(s, "work") ? String(part(s, "work").textContent) : "");
+  const pill = (s) => String((s.node("data-role", "status") || {}).textContent);
+
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40 });
+  s.run(3000);
+  check("the_work_sign_is_not_shown_when_nothing_is_prepared", !shown(s));
+
+  s.audioButton("ours").click();
+  check("the_work_sign_shows_at_once_when_our_voice_is_asked_for",
+    shown(s) && words(s) === "Preparando nuestra voz...", `shown=${shown(s)} "${words(s)}"`);
+  check("the_work_sign_is_inside_the_player", Boolean(sign(s)) && sign(s).parentElement === s.env.player,
+    sign(s) && sign(s).parentElement && sign(s).parentElement.id);
+  check("the_work_sign_has_a_turning_ring", Boolean(part(s, "work-ring")));
+  const first = sign(s);
+
+  s.session("preparing", { hold_paused_at: 40, busy_message: "Descargando el audio..." });
+  s.run(600);
+  const step1 = words(s);
+  s.session("preparing", { hold_paused_at: 40, busy_message: "Leyendo las primeras frases..." });
+  s.run(600);
+  const step2 = words(s);
+  s.session("preparing", { hold_paused_at: 40, busy_message: "Preparando la voz (1/1)..." });
+  s.run(600);
+  check("the_work_sign_says_each_step_the_app_is_at",
+    shown(s) && step1 === "Descargando el audio..." && step2 === "Leyendo las primeras frases..." &&
+      words(s) === "Preparando la voz (1/1)...", `${step1} | ${step2} | ${words(s)}`);
+  check("the_pill_says_the_same_as_the_work_sign", pill(s) === words(s), `${pill(s)} / ${words(s)}`);
+
+  s.session("active", { action: "play" });
+  s.run(200);
+  s.session("active");
+  s.env.video.paused = false;
+  s.run(1000);
+  check("the_work_sign_goes_once_our_voice_is_on", !shown(s) && pill(s) === "Nuestra voz", `shown=${shown(s)} ${pill(s)}`);
+  check("the_work_sign_is_built_once", sign(s) === first);
+
+  // A sentence that is late: the app pauses the video and says it is reading on.
+  s.env.video.paused = true;
+  s.session("active", { busy_message: "Leyendo lo que sigue..." });
+  s.run(600);
+  check("the_work_sign_shows_while_a_late_sentence_is_waited_for",
+    shown(s) && words(s) === "Leyendo lo que sigue...", `shown=${shown(s)} "${words(s)}"`);
+  s.session("active");
+  s.env.video.paused = false;
+  s.run(600);
+  check("the_work_sign_goes_when_the_video_plays_on", !shown(s));
+
+  // The app says it is busy while the video plays (a voice being changed): nothing covers it.
+  s.session("active", { busy_message: "Cambiando a Dalia..." });
+  s.run(600);
+  check("the_work_sign_never_covers_a_video_that_plays", !shown(s) && pill(s) === "Cambiando a Dalia...", `shown=${shown(s)} ${pill(s)}`);
+
+  const style = s.env.doc.getElementById("traductor-yt-hud-style");
+  const css = style ? String(style.textContent) : "";
+  const rule = (/#traductor-yt-work \{([^}]*)\}/.exec(css) || [])[1] || "";
+  check("the_work_sign_lets_clicks_through_to_the_player", rule.includes("pointer-events: none;"), rule || "(no rule)");
+
+  // The app is off: there is nothing at work.
+  const off = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40, offline: true, paused: true });
+  off.run(3000);
+  check("the_work_sign_is_not_shown_when_the_app_is_off", !shown(off));
+
+  // Our voice given up while it was being prepared: the sign goes with it.
+  const back = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40 });
+  back.run(3000);
+  back.audioButton("ours").click();
+  back.session("preparing", { hold_paused_at: 40, busy_message: "Leyendo las primeras frases..." });
+  back.run(600);
+  const wasShown = shown(back);
+  back.pickDubbed(SPANISH);
+  back.session("idle");
+  back.run(1000);
+  check("the_work_sign_goes_when_our_voice_is_given_up", wasShown && !shown(back), `was=${wasShown} now=${shown(back)}`);
+})();
+
 process.stdout.write(JSON.stringify(checks));
