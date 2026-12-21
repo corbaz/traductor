@@ -956,6 +956,70 @@ function dubbing(at) {
   check("keys_pressed_on_the_volume_bar_do_not_reach_the_player", key._stop === true, String(key._stop));
 })();
 
+// Windows itself silenced (its speaker muted, or its volume at nothing): the pill's bar showed a
+// volume nobody could hear. It says so, and gives the sound back.
+(function windowsItselfSilenced() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });
+  const bar = s.env.doc.createElement("div");
+  bar.className = "ytp-volume-panel";
+  bar.setAttribute("aria-valuenow", "70");
+  s.env.doc.body.appendChild(bar);
+  s.run(600);
+  const slider = s.node("data-role", "volume");
+  const label = s.node("data-role", "volume-label");
+  check("the_pills_volume_bar_has_a_name", Boolean(slider && label), "no bar or no name beside it");
+  if (!slider || !label) return;
+  const named = () => `${label.textContent} [${label.className}] ${slider.value} "${slider.title}"`;
+  const marked = () => /\btr-muted\b/.test(String(label.className));
+  const asked = () => s.env.sent.map((m) => (m && m.payload && m.payload.output_sound_on) || "").filter(Boolean);
+  check("a_windows_that_sounds_shows_the_players_volume",
+    slider.value === "70" && label.textContent === "Vol" && !marked(), named());
+
+  s.session("idle", { output_silenced: true });
+  s.run(600);
+  check("a_silenced_windows_shows_no_volume_on_the_pill", slider.value === "0", named());
+  check("a_silenced_windows_is_named_on_the_pill",
+    label.textContent === "Mudo" && marked() && /Windows/.test(slider.title) && /Windows/.test(label.title), named());
+  check("a_silenced_windows_leaves_the_players_own_volume_alone",
+    s.player.volumeCalls.length === 0 && s.payload().volume === 0.7 && asked().length === 0,
+    `${JSON.stringify(s.player.volumeCalls)} / ${s.payload().volume} / ${JSON.stringify(asked())}`);
+
+  // The viewer drags the bar: Windows gets its sound back, and the player the volume asked for.
+  slider.value = "40";
+  slider.fire("input");
+  check("moving_the_bar_of_a_silenced_windows_asks_for_its_sound_back",
+    JSON.stringify(asked()) === '["40"]' && last(s.player.volumeCalls) === 40,
+    `${JSON.stringify(asked())} / ${JSON.stringify(s.player.volumeCalls)}`);
+  slider.value = "45";
+  slider.fire("input"); // still dragging
+  bar.setAttribute("aria-valuenow", "45");
+  check("the_sound_is_asked_back_once_while_the_bar_is_dragged", asked().length === 1, JSON.stringify(asked()));
+  s.run(400); // the app has not read Windows again yet
+  check("the_bar_stays_where_it_was_put_while_windows_gets_its_sound_back",
+    slider.value === "45" && label.textContent === "Vol" && !marked(), named());
+  s.session("idle", { output_silenced: false });
+  s.run(3000);
+  check("once_windows_sounds_the_bar_shows_the_players_volume_again",
+    slider.value === "45" && label.textContent === "Vol" && !marked() && slider.title === "Volumen: 45 %", named());
+
+  // Silenced again: a click on the word gives the sound back too, at the player's volume.
+  s.session("idle", { output_silenced: true });
+  s.run(600);
+  label.click();
+  check("a_click_on_the_mute_mark_asks_for_the_sound_back", JSON.stringify(asked()) === '["40","45"]', JSON.stringify(asked()));
+  s.session("idle", { output_silenced: false });
+  s.run(3000);
+  label.click();
+  check("a_click_on_the_name_of_a_bar_that_sounds_asks_nothing", asked().length === 2, JSON.stringify(asked()));
+
+  // The app is off: what it last said of Windows is not shown as if it were known.
+  s.session("idle", { output_silenced: true });
+  s.run(600);
+  s.env.state.failing = true;
+  s.run(6000);
+  check("a_silenced_windows_is_not_shown_when_the_app_is_off", label.textContent === "Vol" && !marked(), named());
+})();
+
 // A page with more than one player (a preview, the miniplayer): the bar read is the followed video's.
 (function theVolumeIsReadFromTheFollowedVideosPlayer() {
   const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH });

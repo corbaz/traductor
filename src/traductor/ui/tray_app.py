@@ -174,6 +174,8 @@ class _UiBridge(QObject):
 class TraductorTrayApp:
     """Owns the toolbar tray icon, headset menus, and live translation lifecycle."""
 
+    _output_silenced_told: bool | None = None  # what the pill was last told of the system's own silence
+
     def __init__(self, app: QApplication, show_panel_on_start: bool = True) -> None:
         self._app = app
         self._app.setQuitOnLastWindowClosed(False)
@@ -326,6 +328,14 @@ class TraductorTrayApp:
         self._telemetry_timer.setInterval(450)
         self._telemetry_timer.timeout.connect(self._refresh_bridge_telemetry)
         self._telemetry_timer.start()
+
+        # Every 1.5 s: whether Windows itself is silenced, for the pill's volume bar to say so
+        # (one reading takes about 30 ms, too long for the faster timer above).
+        self._output_silence_timer = QTimer(self._app)
+        self._output_silence_timer.setInterval(1500)
+        self._output_silence_timer.timeout.connect(self._follow_output_silence)
+        self._output_silence_timer.start()
+        self._follow_output_silence()
         self._refresh_bridge_telemetry()
         self._refresh_doctor_panel()
         self._warm_models()
@@ -484,6 +494,13 @@ class TraductorTrayApp:
             controlling=self._speed_bridge.is_controlling,
         )
         self._refresh_doctor_panel()
+
+    def _follow_output_silence(self) -> None:
+        """Tell the pill when the system's own output is silenced: its bar would show a volume nobody hears."""
+        silenced = self._router.is_default_output_silenced() is True  # not known: told as sounding
+        if silenced != self._output_silenced_told:
+            self._output_silenced_told = silenced
+            self._speed_bridge.set_hud_state(output_silenced=silenced)
 
     def _poll_audio_hotplug(self) -> None:
         if self._active_status() not in (SessionStatus.IDLE, SessionStatus.ERROR):
@@ -1303,7 +1320,17 @@ class TraductorTrayApp:
         self._sync_hud_bridge_state()
 
     def _on_hud_command_ui(self, kind: str, value: str) -> None:
-        """Handle what the pill on the video tells: video_direction, voice_select, output_select, restart_video."""
+        """Handle what the pill tells: video_direction, voice_select, output_select, output_sound_on, restart_video."""
+        if kind == "output_sound_on":
+            try:
+                wanted_level = float(value) / 100.0  # the pill's bar, 0 to 100
+            except ValueError:
+                wanted_level = 0.0
+            self._router.unsilence_default_output(wanted_level)
+            self._follow_output_silence()  # the pill is told now, not at the next reading
+            self._on_info_ui("Windows' sound given back from YouTube")
+            return
+
         if kind == "output_select":
             chosen = next((p for p in self._profiles if p.profile_id == value), None)
             if chosen is None:

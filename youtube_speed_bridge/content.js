@@ -66,6 +66,9 @@
   let outputAsked = { id: "", until: 0 }; // the output just chosen here, shown until the app has taken it
   let volumeAsked = { value: 0, until: 0 }; // the volume just set on the pill's bar (0 to 100), until the player has it
   const VOLUME_ASKED_MS = 1500;
+  // Windows' own sound just asked back here: shown as given until the app has read Windows again.
+  let soundAsked = { until: 0 };
+  const SOUND_ASKED_MS = 2000;
   let tabMuteAsked = null; // what was last asked of this tab's own mute: true, false, or nothing yet
   let tabMuteFailed = false; // the browser would not mute the tab: the app is told, and uses its own way
   let tabMuteRetryAt = 0; // a request the browser refused is made again, but not on every tick
@@ -91,6 +94,7 @@
     voice_gender: "Male",
     outputs: [], // where our voice can come out: [{ id, name }], told by the app
     output_id: "",
+    output_silenced: false, // Windows itself muted or at no volume: nothing is heard, whatever the bar says
     voices: [
       { id: "es_ES-davefx-medium", name: "David", gender: "Male" },
       { id: "es_ES-sharvard-medium:0", name: "Pedro", gender: "Male" },
@@ -1140,6 +1144,10 @@
         font-weight: 700;
         color: #C4B5FD;
       }
+      #${HUD_ID} .tr-label.tr-muted {
+        color: #F87171;
+        cursor: pointer;
+      }
       #${HUD_ID} .tr-volume {
         flex-shrink: 0;
         width: 64px;
@@ -1566,6 +1574,11 @@
     const output = makeButton("tr-chip", "toggle_outputs", "Elegir por dónde sale el sonido", "Salida ▾");
     // The video's volume: the player's own, set and shown here too. Our voice is as loud as it says.
     const volumeLabel = makeEl("span", "tr-label", "Vol");
+    volumeLabel.setAttribute("data-role", "volume-label");
+    volumeLabel.addEventListener("click", () => {
+      askSoundBack(Math.round(playerVolume(findMainVideo()) * 100));
+      paintHud();
+    });
     const volume = makeEl("input", "tr-volume");
     volume.setAttribute("type", "range");
     volume.setAttribute("min", "0");
@@ -1631,6 +1644,7 @@
       female,
       voice,
       output,
+      volumeLabel,
       volume,
       cc,
       viewTheater,
@@ -1949,7 +1963,23 @@
     const percent = Math.min(100, Math.max(0, wanted));
     volumeAsked = { value: percent, until: Date.now() + VOLUME_ASKED_MS };
     window.postMessage({ type: "TRADUCTOR_VOLUME_SET", volume: percent }, "*");
+    askSoundBack(percent);
     paintHud();
+  }
+
+  // Windows itself plays nothing (the app says so): the bar's volume would be one nobody hears.
+  function windowsSilenced() {
+    return latestState.output_silenced === true && !appOffline && Date.now() >= soundAsked.until;
+  }
+
+  // The viewer asks for sound on a silenced Windows (the bar moved, or the word `Mudo` clicked):
+  // the app takes Windows' mute off. Asked once: the bar goes on being dragged meanwhile.
+  function askSoundBack(percent) {
+    if (dead || !windowsSilenced()) {
+      return;
+    }
+    soundAsked = { until: Date.now() + SOUND_ASKED_MS };
+    sendSync("output_sound_on", true, { output_sound_on: String(Math.min(100, Math.max(0, percent || 0))) });
   }
 
   // Store what the pill should show and paint it. Callers pass server/optimistic state only.
@@ -2079,11 +2109,16 @@
       outputInUse ? `El sonido sale por: ${outputInUse.name}` : "Elegir por dónde sale el sonido"
     );
     // Written only when it differs from what the bar itself shows: a bar being dragged is not fought.
-    const shownVolume = String(Math.round(playerVolume(video) * 100));
+    const silenced = windowsSilenced();
+    const shownVolume = silenced ? "0" : String(Math.round(playerVolume(video) * 100));
     if (p.volume.value !== shownVolume) {
       p.volume.value = shownVolume;
     }
-    patchProp(p.volume, "title", `Volumen: ${shownVolume} %`);
+    const silencedTitle = "Windows está en silencio: mueve la barra o haz clic en Mudo para dar sonido";
+    patchProp(p.volume, "title", silenced ? silencedTitle : `Volumen: ${shownVolume} %`);
+    patchProp(p.volumeLabel, "textContent", silenced ? "Mudo" : "Vol");
+    patchProp(p.volumeLabel, "className", silenced ? "tr-label tr-muted" : "tr-label");
+    patchProp(p.volumeLabel, "title", silenced ? silencedTitle : "");
     patchProp(p.cc, "className", subs.on ? "tr-chip cc-on" : "tr-chip");
     patchProp(p.cc, "disabled", subs.ready && !subs.has);
     patchProp(
@@ -2267,6 +2302,8 @@
       ? "voice_select"
       : extra.output_select
       ? "output_select"
+      : extra.output_sound_on
+      ? "output_sound_on"
       : eventName === "restart_video"
       ? "restart_video"
       : urlChanged
@@ -2285,6 +2322,7 @@
         gender_switch: "",
         voice_select: "",
         output_select: "",
+        output_sound_on: "",
         visible: isVisible,
         // The window in use: of two windows that each play a video, the app follows this one.
         focused: typeof document.hasFocus === "function" ? Boolean(document.hasFocus()) : true,
@@ -2348,7 +2386,8 @@
               ? data.voices
               : latestState.voices,
           outputs: Array.isArray(data.outputs) ? data.outputs : latestState.outputs,
-          output_id: outputAsked.id && Date.now() < outputAsked.until ? outputAsked.id : String(data.output_id || "")
+          output_id: outputAsked.id && Date.now() < outputAsked.until ? outputAsked.id : String(data.output_id || ""),
+          output_silenced: data.output_silenced === true
         };
 
         if (data.need_captions && data.need_captions.video_id) {

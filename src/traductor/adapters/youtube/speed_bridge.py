@@ -115,6 +115,7 @@ class YoutubeSpeedBridgeServer:
         # Where our voice can come out, and where it does: the pill offers the choice.
         self._outputs: list[dict[str, str]] = []
         self._output_id = ""
+        self._output_silenced = False  # the system's own output muted or at no volume
         self._busy_message = ""
         self._hold_paused_at: float | None = None
         self._pending_action = "none"
@@ -356,8 +357,11 @@ class YoutubeSpeedBridgeServer:
         session_state: str | None = None,
         outputs: list[dict[str, str]] | None = None,
         output_id: str | None = None,
+        output_silenced: bool | None = None,
     ) -> None:
         with self._lock:
+            if output_silenced is not None:
+                self._output_silenced = bool(output_silenced)
             if outputs is not None:
                 self._outputs = [dict(o) for o in outputs]
             if output_id is not None:
@@ -385,7 +389,7 @@ class YoutubeSpeedBridgeServer:
         self,
         listener: Callable[[str, str], None] | None,
     ) -> None:
-        """Register callback invoked on the pill's commands (video_direction, voice_select, output_select, restart_video)."""
+        """Register callback invoked on the pill's commands (video_direction, voice_select, output_select, output_sound_on, restart_video)."""
         with self._lock:
             self._hud_command_listener = listener
 
@@ -527,6 +531,9 @@ class YoutubeSpeedBridgeServer:
         raw_output_req = str(data.get("output_select") or "").strip()
         if raw_output_req:
             hud_commands.append(("output_select", raw_output_req[:120]))
+        raw_sound_req = str(data.get("output_sound_on") or "").strip()
+        if raw_sound_req:
+            hud_commands.append(("output_sound_on", raw_sound_req[:8]))
         if event_name == "restart_video":
             hud_commands.append(("restart_video", ""))
         wish_audio = str(data.get("audio_wish") or "").strip().lower()
@@ -602,6 +609,7 @@ class YoutubeSpeedBridgeServer:
                     "voices": list(self._voices),
                     "outputs": list(self._outputs),
                     "output_id": self._output_id,
+                    "output_silenced": self._output_silenced,
                     "busy_message": "",
                     "hold_paused_at": None,
                     "action": "none",
@@ -716,6 +724,7 @@ class YoutubeSpeedBridgeServer:
                 "voices": list(self._voices),
                 "outputs": list(self._outputs),
                 "output_id": self._output_id,
+                "output_silenced": self._output_silenced,
                 "busy_message": self._busy_message,
                 "hold_paused_at": self._hold_paused_at,
                 "action": action,

@@ -245,3 +245,9 @@ class MacOsAudioRouter:
             if dev_name and target in dev_name.strip().lower():
                 return int(dev_id)
         return None
+
+    def is_default_output_silenced(self) -> bool | None:
+        return None  # the system's own mute is not read on macOS: the pill shows the player's volume
+
+    def unsilence_default_output(self, wanted_level: float = 0.0) -> bool:
+        return False

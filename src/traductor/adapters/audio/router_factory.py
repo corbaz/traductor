@@ -30,6 +30,12 @@ class NoOpAudioRouter:
     def set_default_output_device(self, device_id_or_name: str) -> bool:
         return False
 
+    def is_default_output_silenced(self) -> bool | None:
+        return None
+
+    def unsilence_default_output(self, wanted_level: float = 0.0) -> bool:
+        return False
+
 
 def create_os_audio_router() -> OsAudioRouterPort:
     if sys.platform == "win32":

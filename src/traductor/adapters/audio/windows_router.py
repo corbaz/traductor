@@ -108,6 +108,12 @@ if sys.platform == "win32":
         ]
 
 
+# Below this, Windows' volume plays nothing: the same to the ear as its mute.
+_SILENT_LEVEL = 0.005
+# The least volume given to a Windows that had none, when what was asked for is less.
+_LEAST_LEVEL_GIVEN_BACK = 0.1
+
+
 class WindowsAudioRouter:
     """Switches default Windows playback device across Console, Multimedia, and Communications."""
 
@@ -164,6 +170,38 @@ class WindowsAudioRouter:
             # Switch eConsole (0), eMultimedia (1), and eCommunications (2)
             for role in (0, 1, 2):
                 policy.SetDefaultEndpoint(resolved_id, role)
+            return True
+        except Exception:
+            return False
+
+    def _default_endpoint_volume(self):  # noqa: ANN202 - a COM pointer (IAudioEndpointVolume)
+        """Windows' volume control of the output in use by default; None where there is none."""
+        if sys.platform != "win32":
+            return None
+        comtypes.CoInitialize()
+        return AudioUtilities.GetSpeakers().EndpointVolume
+
+    def is_default_output_silenced(self) -> bool | None:
+        """Whether Windows itself plays nothing (muted, or its volume at nothing); None if unknown."""
+        try:
+            endpoint = self._default_endpoint_volume()
+            if endpoint is None:
+                return None
+            return bool(endpoint.GetMute()) or float(endpoint.GetMasterVolumeLevelScalar()) < _SILENT_LEVEL
+        except Exception:
+            return None
+
+    def unsilence_default_output(self, wanted_level: float = 0.0) -> bool:
+        """Take Windows' mute off. Its volume is left as it was, unless it was at nothing."""
+        try:
+            endpoint = self._default_endpoint_volume()
+            if endpoint is None:
+                return False
+            if endpoint.GetMute():
+                endpoint.SetMute(0, None)
+            if float(endpoint.GetMasterVolumeLevelScalar()) < _SILENT_LEVEL:
+                level = min(1.0, max(_LEAST_LEVEL_GIVEN_BACK, float(wanted_level)))
+                endpoint.SetMasterVolumeLevelScalar(level, None)
             return True
         except Exception:
             return False

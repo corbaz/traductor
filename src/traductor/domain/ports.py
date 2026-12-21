@@ -32,6 +32,14 @@ class OsAudioRouterPort(Protocol):
 
     def set_default_output_device(self, device_id_or_name: str) -> bool: ...
 
+    def is_default_output_silenced(self) -> bool | None:
+        """Whether the system's own output is muted or at no volume; None when it cannot be read."""
+        ...
+
+    def unsilence_default_output(self, wanted_level: float = 0.0) -> bool:
+        """Give the system's output its sound back; `wanted_level` (0 to 1) only where it had none."""
+        ...
+
 
 class AudioCaptureStreamPort(Protocol):
     def start(self, sink: CaptureSink, on_frames: Callable[[FloatAudio], None]) -> None: ...
