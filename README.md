@@ -25,6 +25,8 @@ The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config 
 
 **Choosing a voice** — `Voz masculina | Voz femenina` and the voice's name only choose the voice: the video goes on as it is, and our dub starts when `Nuestra voz` is pressed. While our voice is the one heard, another voice changes the dub that is running.
 
+**How wide the pill is** — never wider than its player. Beside the list of videos (`Normal`) the player is narrower than in `Cine`: the pill first drops the names of its groups (`Audio`, `Vol`; `Mudo` stays), then is made smaller as a whole, down to three quarters of its size at most, and takes its full size back as soon as the player is wide again.
+
 **What you hear** — `Original | Doblado | Nuestra voz`, chosen by itself on each video. `Original` is the video as it was uploaded, `Doblado` an audio track the video itself brings (off when it brings none), `Nuestra voz` our own dub. When the video brings several dubbed tracks the button reads `Doblado ▾` and opens their list, Spanish first, with a mark on the one heard; with one only it plays it at once. A track picked in YouTube's own settings menu, in any language, is `Doblado` too: the switch and the status line (`Doblado · Portugués (Brasil)`) follow it, and `Original` takes the video back to its own audio. So is a dubbed track the video is found playing with nobody having asked for it on the pill: YouTube keeps the viewer's last pick and starts the next videos (and the same one loaded again) with it, and the switch says `Doblado` from the start; `Original` takes the video back. The rule on each video:
 
 1. **English video with a Spanish audio track**: YouTube's Spanish track is selected as the video loads, where the video is.

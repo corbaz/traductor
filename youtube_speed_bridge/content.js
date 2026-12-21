@@ -989,6 +989,14 @@
         z-index: 2019 !important;
       }
       #${HUD_ID}, #${HUD_ID} button { white-space: nowrap; }
+      /* A pill wider than its player: the names of its groups go first (never the mute mark). */
+      #${HUD_ID}[data-fit="compact"] {
+        gap: 3px !important;
+        padding: 4px 6px !important;
+      }
+      #${HUD_ID}[data-fit="compact"] .tr-label:not(.tr-muted) {
+        display: none;
+      }
       #${HUD_ID} > * { flex-shrink: 0; }
       #${HUD_ID}:hover, #${HUD_ID}.menu-open,
       .ytp-autohide #${HUD_ID}:hover, .ytp-autohide #${HUD_ID}.menu-open {
@@ -1528,6 +1536,7 @@
       boxShadow: "0 4px 16px rgba(0, 0, 0, 0.5)",
       backdropFilter: "blur(8px)"
     });
+    hud.setAttribute("data-fit", "full");
     ui.hud = hud;
 
     const segment = (...buttons) => {
@@ -1713,6 +1722,32 @@
   // ---------------------------------------------------------------------------
   const HUD_INSIDE_TOP = 12; // on a full screen: this far below the player's top edge
   const HUD_WINDOW_MARGIN = 4;
+  const HUD_MIN_SCALE = 0.75; // smaller than this the pill cannot be read: it is left wider than its player
+  // Whether the pill has dropped the names of its groups, and how much width that saved it.
+  let hudFit = { compact: false, saved: 0 };
+
+  // Makes the pill fit `room`, the width its player leaves it: first without the names of its
+  // groups (`Audio`, `Vol`), then smaller as a whole. Returns how much smaller (1 = full size).
+  function fitHud(hud, room) {
+    let natural = Number(hud.scrollWidth) || 0; // the content's own width, whatever its size on show
+    if (!natural || room <= 0) {
+      return 1;
+    }
+    if (!hudFit.compact && natural > room) {
+      patchAttr(hud, "data-fit", "compact");
+      const short = Number(hud.scrollWidth) || natural;
+      hudFit = { compact: true, saved: Math.max(0, natural - short) };
+      natural = short;
+    } else if (hudFit.compact && natural + hudFit.saved <= room) {
+      patchAttr(hud, "data-fit", "full");
+      hudFit = { compact: false, saved: 0 };
+      natural = Number(hud.scrollWidth) || natural;
+    }
+    const scale = natural > room ? Math.max(HUD_MIN_SCALE, Math.floor((room / natural) * 1000) / 1000) : 1;
+    patchStyle(hud, "transformOrigin", "0 0");
+    patchStyle(hud, "transform", scale < 1 ? `scale(${scale})` : "");
+    return scale;
+  }
   const MENU_GAP = 4;
   let watchedPlayer = null;
   let playerSizeWatch = null;
@@ -1750,8 +1785,11 @@
     const inside = host === player;
     const box = player.getBoundingClientRect();
     const room = inside ? box.width : document.documentElement.clientWidth || 0;
+    // As wide as its player at most, also in the page, where the list of videos is beside it.
+    const scale = fitHud(hud, Math.min(box.width, room || box.width) - 2 * HUD_WINDOW_MARGIN);
     if (room) {
-      patchStyle(hud, "maxWidth", `${Math.round(room - 2 * HUD_WINDOW_MARGIN)}px`);
+      // The window's width, counted before the pill is made smaller, so that none of it is cut.
+      patchStyle(hud, "maxWidth", `${Math.round((room - 2 * HUD_WINDOW_MARGIN) / scale)}px`);
     }
     const size = hud.getBoundingClientRect();
     if (size.width) {

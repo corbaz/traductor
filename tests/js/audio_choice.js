@@ -1407,6 +1407,63 @@ function seat(s) {
   check("the_pill_is_never_wider_than_the_window", s.env.hud().style.maxWidth === "1272px", String(s.env.hud().style.maxWidth));
 })();
 
+// The pill fits its player: beside the list of videos the player is narrower than the window, and
+// a pill as wide as in cinema mode ran past its sides. It first drops the names of its groups
+// (`Audio`, `Vol`), then is made smaller as a whole, and never too small to read.
+(function thePillFitsItsPlayer() {
+  // As wide as the pill's content is, with and without the names of its groups.
+  const sized = (s, full, compact) => {
+    Object.defineProperty(s.env.hud(), "scrollWidth", {
+      configurable: true,
+      get() {
+        return this.getAttribute("data-fit") === "compact" ? compact : full;
+      }
+    });
+    s.run(400);
+    return s;
+  };
+  const fit = (s) => {
+    const hud = s.env.hud();
+    return `${hud.getAttribute("data-fit")} ${hud.style.transform || "full-size"} max ${hud.style.maxWidth}`;
+  };
+  const BESIDE_THE_LIST = { left: 24, top: 80, width: 1260, height: 709 };
+
+  const roomy = sized(seated(THEATER), 1390, 1300);
+  check("a_pill_that_fits_its_player_is_left_as_it_is", fit(roomy) === "full full-size max 1846px", fit(roomy));
+
+  const snug = sized(seated({ left: 24, top: 80, width: 1320, height: 743 }, { windowWidth: 1536 }), 1390, 1300);
+  check("a_pill_wider_than_its_player_drops_the_names_of_its_groups_first",
+    fit(snug) === "compact full-size max 1528px", fit(snug));
+
+  const narrow = sized(seated(BESIDE_THE_LIST, { windowWidth: 1536 }), 1390, 1300);
+  check("a_pill_still_wider_than_its_player_is_made_smaller_to_fit_it",
+    fit(narrow).startsWith("compact scale(0.963)") && narrow.env.hud().style.transformOrigin === "0 0",
+    `${fit(narrow)} origin ${narrow.env.hud().style.transformOrigin}`);
+  check("a_pill_made_smaller_is_not_cut_short_at_the_window", narrow.env.hud().style.maxWidth === "1587px",
+    String(narrow.env.hud().style.maxWidth));
+
+  // The player is made wide again (cinema mode): the pill takes its full size back.
+  narrow.env.player._rect = { left: 0, top: 56, width: 1536, height: 864 };
+  narrow.env.fireWindow("resize");
+  check("the_pill_takes_its_full_size_back_on_a_wide_player", fit(narrow) === "full full-size max 1528px", fit(narrow));
+  // A little more room than the short pill needs, not enough for the full one: it stays short.
+  narrow.env.player._rect = { left: 24, top: 80, width: 1380, height: 776 };
+  narrow.env.fireWindow("resize");
+  narrow.env.player._rect = { left: 24, top: 80, width: 1320, height: 743 };
+  narrow.env.fireWindow("resize");
+  narrow.env.player._rect = { left: 24, top: 80, width: 1380, height: 776 };
+  narrow.env.fireWindow("resize");
+  check("the_pill_does_not_take_its_names_back_where_they_would_not_fit", fit(narrow) === "compact full-size max 1528px", fit(narrow));
+
+  const tiny = sized(seated({ left: 16, top: 68, width: 640, height: 360 }, { windowWidth: 1280 }), 1390, 1300);
+  check("the_pill_is_never_made_too_small_to_read", fit(tiny).startsWith("compact scale(0.75)"), fit(tiny));
+
+  const style = roomy.env.doc.getElementById("traductor-yt-hud-style");
+  const css = style ? String(style.textContent) : "";
+  check("the_names_dropped_are_the_groups_names_never_the_mute_mark",
+    /\[data-fit="compact"\] \.tr-label:not\(\.tr-muted\) \{\s*display: none;/.test(css), "(no such rule)");
+})();
+
 // The page is scrolled: the pill goes up with its player and passes behind YouTube's top bar.
 (function aScrolledPlayerTakesThePillBehindTheTopBar() {
   const s = seated(THEATER, { topBar: true });
