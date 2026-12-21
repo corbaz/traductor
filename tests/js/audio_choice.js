@@ -1353,6 +1353,10 @@ function seat(s) {
     sign(s) && sign(s).parentElement && sign(s).parentElement.id);
   check("the_work_sign_has_a_turning_ring", Boolean(ring(s)));
   const first = sign(s);
+  // YouTube's own spinner and its play and pause mark sit in the same place: while our ring is
+  // on they are not drawn, or two rings would turn one inside the other.
+  const alone = () => s.env.player.getAttribute("data-traductor-work");
+  const whileOn = alone();
 
   const steps = ["Descargando el audio...", "Leyendo las primeras frases...", "Preparando la voz..."];
   const seen = steps.map((step) => {
@@ -1372,6 +1376,11 @@ function seat(s) {
   s.run(1000);
   check("the_work_sign_goes_once_our_voice_is_on", !shown(s) && pill(s) === "Nuestra voz", `shown=${shown(s)} ${pill(s)}`);
   check("the_work_sign_is_built_once", sign(s) === first);
+  const css0 = String((s.env.doc.getElementById("traductor-yt-hud-style") || {}).textContent || "");
+  const hidden = (/\[data-traductor-work="on"\] \.ytp-spinner[^{]*\{([^}]*)\}/.exec(css0) || [])[1] || "";
+  check("youtubes_own_spinner_is_not_drawn_under_the_work_sign",
+    whileOn === "on" && alone() === "off" && /\.ytp-bezel/.test(css0) && hidden.includes("visibility: hidden"),
+    `on=${whileOn} after=${alone()} rule=${hidden || "(none)"}`);
 
   // A sentence that is late: the app pauses the video and says it is reading on.
   s.env.video.paused = true;

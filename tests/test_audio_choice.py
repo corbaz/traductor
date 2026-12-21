@@ -219,6 +219,7 @@ CHECKS = [
     "the_pill_says_each_step_the_app_is_at",
     "the_work_sign_goes_once_our_voice_is_on",
     "the_work_sign_is_built_once",
+    "youtubes_own_spinner_is_not_drawn_under_the_work_sign",
     "the_work_sign_shows_while_a_late_sentence_is_waited_for",
     "the_work_sign_goes_when_the_video_plays_on",
     "the_work_sign_never_covers_a_video_that_plays",

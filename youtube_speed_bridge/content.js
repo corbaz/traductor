@@ -191,6 +191,9 @@
     boundVideo = null;
     if (ui.work) {
       ui.work.className = "tr-work"; // nobody is left to take the sign away
+      if (ui.work.parentElement) {
+        ui.work.parentElement.setAttribute("data-traductor-work", "off");
+      }
     }
     for (const undo of disposers.splice(0)) {
       try {
@@ -1210,6 +1213,13 @@
         animation-play-state: paused;
       }
       #${WORK_ID}.tr-on .tr-work-ring { animation-play-state: running; }
+      /* YouTube's own spinner and its play and pause mark sit in the same place: under our ring
+         they are not drawn, or two rings would turn one inside the other. */
+      .html5-video-player[data-traductor-work="on"] .ytp-spinner,
+      .html5-video-player[data-traductor-work="on"] .ytp-bezel,
+      .html5-video-player[data-traductor-work="on"] .ytp-bezel-text-wrapper {
+        visibility: hidden !important;
+      }
       #${WORK_ID} .tr-work-ring::before {
         content: "";
         position: absolute;
@@ -1646,6 +1656,10 @@
       player.appendChild(ui.work);
     }
     patchProp(ui.work, "className", working ? "tr-work tr-on" : "tr-work");
+    const host = ui.work.parentElement;
+    if (host) {
+      patchAttr(host, "data-traductor-work", working ? "on" : "off");
+    }
   }
 
   function ensureHudElement() {
