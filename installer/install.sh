@@ -24,6 +24,8 @@ is_traductor_tree() {
 main() {
   local install_dir="${TRADUCTOR_DIR:-$HOME/Traductor}"
   install_dir="${install_dir%/}"
+  # The root of the disk, left empty by the line above, is never a folder to install into.
+  [ -n "$install_dir" ] || stop_install "The folder given is not one Traductor can be installed in. Nothing was changed."
   local source="${TRADUCTOR_SOURCE:-https://github.com/corbaz/traductor/archive/refs/heads/main.zip}"
   local skip_setup="${TRADUCTOR_SKIP_SETUP:-}"
   # Written before anything is removed, so an install stopped half way is still known as ours.

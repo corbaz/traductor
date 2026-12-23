@@ -335,3 +335,40 @@ def test_windows_the_one_file_says_so_when_nothing_was_installed(tmp_path):
     assert unreachable.returncode != 0
     assert "could not be downloaded" in unreachable.stdout
     assert not (tmp_path / "Traductor").exists()
+
+
+def _stand_in_pkill(tmp_path: Path, monkeypatch) -> Path:
+    """A pkill that stops nothing and writes down what it was asked to stop."""
+    tools = tmp_path / "process-tools"
+    tools.mkdir()
+    asked = tmp_path / "pkill-asked.txt"
+    (tools / "pkill").write_text('#!/bin/bash\nprintf "%s\\n" "$2" >> "$PKILL_ASKED"\n', newline="\n")
+    (tools / "pkill").chmod(0o755)
+    monkeypatch.setenv("PKILL_ASKED", asked.as_posix())
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    return asked
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_the_root_of_the_disk_is_refused_before_anything_is_stopped(tmp_path, monkeypatch):
+    asked = _stand_in_pkill(tmp_path, monkeypatch)
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+
+    result = _run_macos(Path("/"), source, tmp_path)
+
+    assert result.returncode != 0
+    assert "Nothing was changed" in result.stdout + result.stderr
+    assert not asked.exists()
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_the_running_copy_is_looked_for_by_the_folders_name_as_written(tmp_path, monkeypatch):
+    asked = _stand_in_pkill(tmp_path, monkeypatch)
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    target = tmp_path / "My (old) Mac+1" / "Traductor"
+
+    result = _run_macos(target, source, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    pattern = asked.read_text().strip()
+    assert pattern.endswith(r"/My \(old\) Mac\+1/Traductor/\.venv/")
