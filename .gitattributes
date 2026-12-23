@@ -1,0 +1,7 @@
+# Scripts keep the line endings their own system needs, in a checkout and in a downloaded zip.
+*.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+# Fetched as a single raw file, so its line endings are stored as they must arrive.
+installer/Traductor-Setup-Windows.bat -text

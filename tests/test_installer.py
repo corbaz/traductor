@@ -1,0 +1,182 @@
+"""The installers that fetch Traductor from its repository, run for real against a made-up download."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WINDOWS_INSTALLER = REPO_ROOT / "installer" / "install.ps1"
+MACOS_INSTALLER = REPO_ROOT / "installer" / "install.sh"
+
+PROJECT_FILE = '[project]\nname = "traductor"\nversion = "0.1.0"\n'
+
+
+def _make_download(path: Path, files: dict[str, str], top: str = "traductor-main") -> Path:
+    """A zip shaped like the one GitHub serves: everything under one top folder."""
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(f"{top}/{name}", content)
+    return path
+
+
+def _app_files(marker: str) -> dict[str, str]:
+    return {
+        "pyproject.toml": PROJECT_FILE,
+        "src/traductor/_version.py": f'APP_VERSION = "{marker}"\n',
+        "youtube_speed_bridge/manifest.json": "{}\n",
+        ".githooks/pre-commit": "#!/bin/sh\n",
+    }
+
+
+def _run_windows(install_dir: Path, source: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(WINDOWS_INSTALLER),
+            "-InstallDir",
+            str(install_dir),
+            "-Source",
+            str(source),
+            "-SkipSetup",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def _bash() -> str | None:
+    """The shell the macOS installer is run with; on Windows only one named on purpose."""
+    named = os.environ.get("TRADUCTOR_TEST_BASH")
+    if named:
+        return named
+    return None if sys.platform == "win32" else shutil.which("bash")
+
+
+def _run_macos(install_dir: Path, source: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    bash = _bash()
+    assert bash is not None
+    env = dict(os.environ)
+    env["TRADUCTOR_DIR"] = install_dir.as_posix()
+    env["TRADUCTOR_SOURCE"] = source.as_posix()
+    env["TRADUCTOR_SKIP_SETUP"] = "1"
+    has_unzip = subprocess.run([bash, "-c", "command -v unzip"], capture_output=True).returncode == 0
+    if not has_unzip:
+        # A Windows shell without unzip: stand in for it with the system's own tar, which reads zips.
+        tools = tmp_path / "tools"
+        tools.mkdir(exist_ok=True)
+        (tools / "unzip").write_text(
+            '#!/bin/bash\nexec /c/Windows/System32/tar.exe -xf "$2" -C "$4"\n', newline="\n"
+        )
+        env["TRADUCTOR_TEST_TOOLS"] = tools.as_posix()
+    command = (
+        'if [ -n "${TRADUCTOR_TEST_TOOLS:-}" ]; then PATH="$(cygpath -u "$TRADUCTOR_TEST_TOOLS"):$PATH"; fi; '
+        'exec bash "$0"'
+    )
+    return subprocess.run(
+        [bash, "-c", command, MACOS_INSTALLER.as_posix()],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+
+
+def _runners() -> list:
+    windows = pytest.param(
+        "windows", marks=pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+    )
+    macos = pytest.param("macos", marks=pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer"))
+    return [windows, macos]
+
+
+@pytest.fixture(params=_runners())
+def install(request, tmp_path):
+    def run(install_dir: Path, source: Path) -> subprocess.CompletedProcess[str]:
+        if request.param == "windows":
+            return _run_windows(install_dir, source)
+        return _run_macos(install_dir, source, tmp_path)
+
+    return run
+
+
+def test_a_first_install_puts_the_downloaded_app_in_the_folder(install, tmp_path):
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    target = tmp_path / "Traductor"
+
+    result = install(target, source)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "pyproject.toml").read_text() == PROJECT_FILE
+    assert (target / "youtube_speed_bridge" / "manifest.json").is_file()
+    assert (target / ".githooks" / "pre-commit").is_file()
+    assert not (target / "traductor-main").exists()
+    assert "26.0101.0000" in result.stdout
+
+
+def test_installing_again_brings_the_new_version_and_keeps_the_environment(install, tmp_path):
+    target = tmp_path / "Traductor"
+    first = _app_files("26.0101.0000")
+    first["old_module.py"] = "gone in the next version\n"
+    assert install(target, _make_download(tmp_path / "first.zip", first)).returncode == 0
+    environment = target / ".venv" / "Scripts"
+    environment.mkdir(parents=True)
+    (environment / "pythonw.exe").write_text("the environment built by the first install")
+
+    result = install(target, _make_download(tmp_path / "second.zip", _app_files("26.0202.0000")))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "26.0202.0000" in (target / "src" / "traductor" / "_version.py").read_text()
+    assert not (target / "old_module.py").exists()
+    assert (environment / "pythonw.exe").read_text() == "the environment built by the first install"
+
+
+def test_a_folder_holding_something_else_is_left_alone(install, tmp_path):
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    target = tmp_path / "Documents"
+    target.mkdir()
+    (target / "thesis.txt").write_text("not ours")
+
+    result = install(target, source)
+
+    assert result.returncode != 0
+    assert (target / "thesis.txt").read_text() == "not ours"
+    assert sorted(p.name for p in target.iterdir()) == ["thesis.txt"]
+    assert "not a Traductor install" in result.stdout + result.stderr
+
+
+def test_a_developer_checkout_is_left_alone(install, tmp_path):
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0202.0000"))
+    target = tmp_path / "checkout"
+    (target / ".git").mkdir(parents=True)
+    (target / "pyproject.toml").write_text(PROJECT_FILE)
+    (target / "work_in_progress.py").write_text("not committed yet")
+
+    result = install(target, source)
+
+    assert result.returncode != 0
+    assert (target / "work_in_progress.py").read_text() == "not committed yet"
+    assert "git checkout" in result.stdout + result.stderr
+
+
+def test_a_download_that_is_not_the_app_changes_nothing(install, tmp_path):
+    target = tmp_path / "Traductor"
+    assert install(target, _make_download(tmp_path / "good.zip", _app_files("26.0101.0000"))).returncode == 0
+    wrong = _make_download(tmp_path / "wrong.zip", {"index.html": "<h1>Not Found</h1>"})
+
+    result = install(target, wrong)
+
+    assert result.returncode != 0
+    assert "26.0101.0000" in (target / "src" / "traductor" / "_version.py").read_text()
+    assert "not Traductor" in result.stdout + result.stderr

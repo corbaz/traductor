@@ -13,7 +13,7 @@ A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**)
   - **Start**: Language direction, Output, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`v: yy.mmdd.hhmm`).
   - **Config & Doctor**: Real-time system readiness check (Headset, Silent Audio Driver, Browser Extension, Offline AI Cache) with 1-click fix buttons.
 - **Automatic `yy.mmdd.hhmm` versioning, Buenos Aires time (UTC-3)**: `.githooks/pre-commit` stamps `src/traductor/_version.py` and `youtube_speed_bridge/manifest.json` on every commit (`scripts/bump_version.py`), and `.githooks/pre-push` tags every push `vYY.MMDD.HHMM`. The stamp is shown as `v: 26.1220.1345` on the pill, in the control panel and in the extension's popup.
-- **One-Click Installers**: Double-click `install-windows.bat` on Windows or `install-macos.command` on macOS (sets up Python 3.12 via `uv`, BlackHole 2ch on Mac, and creates a Desktop launcher).
+- **Installers that fetch the app from this repository**: one file to double-click on Windows, one line in Terminal on macOS (see [Install](#install)). They set up Python 3.12 via `uv`, BlackHole 2ch on Mac, and a Desktop launcher; run again, they update the app.
 
 ## On YouTube: the pill
 
@@ -63,7 +63,32 @@ Structured with **Hexagonal Architecture (Ports & Adapters)** under `src/traduct
 - `adapters/ml/`: Local `ONNX Runtime` and `CTranslate2` INT8 engines.
 - `ui/`: `PySide6` System Tray / Menu Bar controller and compact Control Panel.
 
-## Quick Start
+## Install
+
+Nothing has to be installed beforehand (no Git, no Python): the installer downloads the app from this repository into its own folder, builds its Python environment, puts a `Traductor` launcher on the Desktop and starts the app. The first run takes a few minutes and needs the Internet. **Running the installer again updates the app** to the repository's latest version and keeps the environment and your settings.
+
+**Windows**
+
+1. Download [`Traductor-Setup-Windows.bat`](https://github.com/corbaz/traductor/raw/main/installer/Traductor-Setup-Windows.bat) (right click, *Save link as*).
+2. Double-click it. Windows may say it protected your PC, since the file is not signed: *More info*, then *Run anyway*.
+
+The app is installed in `%LOCALAPPDATA%\Programs\Traductor` (its settings live apart, in `%LOCALAPPDATA%\traductor`, and are never touched).
+
+**macOS**
+
+Open Terminal and paste:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/corbaz/traductor/main/installer/install.sh | bash
+```
+
+The app is installed in `~/Traductor` (its settings live apart, in `~/Library/Application Support/traductor`). With Homebrew present, BlackHole 2ch (the silent audio bridge) is installed too.
+
+**The browser extension, once per browser** — Chrome only lets an extension outside its store be added by hand. In the app's window click **Setup Extension** and follow its two steps: open `chrome://extensions`, turn on *Developer mode*, and drag in the `youtube_speed_bridge` folder the app shows. After that the extension updates itself whenever the app does.
+
+**What the installer will not touch** — a folder that is not empty and is not an earlier install of Traductor, and a Git checkout of this repository (there, run `install-windows.bat` or `install-macos.command` inside it). A download that is not the app changes nothing.
+
+## Quick Start (from a checkout)
 
 ### Prerequisites
 
