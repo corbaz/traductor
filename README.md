@@ -86,7 +86,7 @@ The app is installed in `~/Traductor` (its settings live apart, in `~/Library/Ap
 
 **The browser extension, once per browser** — Chrome only lets an extension outside its store be added by hand. In the app's window click **Setup Extension** and follow its two steps: open `chrome://extensions`, turn on *Developer mode*, and drag in the `youtube_speed_bridge` folder the app shows. After that the extension updates itself whenever the app does.
 
-**What the installer will not touch** — a folder that is not empty and is not an earlier install of Traductor, and a Git checkout of this repository (there, run `install-windows.bat` or `install-macos.command` inside it). A download that is not the app changes nothing. An install or update stopped half way (a file in use, a full disk, a closed window) is put right by running the installer again.
+**What the installer will not touch** — a folder that is not empty and was not made by this installer (a copy of the app unzipped by hand included), and a Git checkout of this repository (there, run `install-windows.bat` or `install-macos.command` inside it). A download that is not the app changes nothing. An install or update stopped half way (a file in use, a full disk, a closed window) is put right by running the installer again. An update replaces everything in the install folder except the Python environment, so keep nothing of your own in it.
 
 ## Quick Start (from a checkout)
 

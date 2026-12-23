@@ -33,12 +33,12 @@ $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromP
 # Written before anything is removed, so an install stopped half way is still known as ours.
 $marker = Join-Path $InstallDir '.traductor-install'
 
-# Only an empty folder or an earlier install is written over.
+# Only an empty folder or an earlier install (a folder holding the marker) is written over.
 if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
     if (Test-Path -LiteralPath (Join-Path $InstallDir '.git')) {
         Stop-Install "$InstallDir is a git checkout. Run install-windows.bat inside it instead."
     }
-    if (-not ((Test-Path -LiteralPath $marker) -or (Test-TraductorTree $InstallDir))) {
+    if (-not (Test-Path -LiteralPath $marker)) {
         Stop-Install "$InstallDir is not empty and is not a Traductor install. Nothing was changed."
     }
 }
@@ -64,7 +64,7 @@ try {
     try {
         Expand-Archive -LiteralPath $zip -DestinationPath $tree
     } catch {
-        Stop-Install 'The download is not Traductor (it could not be opened). Nothing was changed.'
+        Stop-Install "The download could not be opened ($($_.Exception.Message)). Nothing was changed."
     }
     $root = $null
     if (Test-TraductorTree $tree) {

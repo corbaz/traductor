@@ -23,6 +23,7 @@ is_traductor_tree() {
 # Everything runs from one function called on the last line, so a download cut short runs nothing.
 main() {
   local install_dir="${TRADUCTOR_DIR:-$HOME/Traductor}"
+  install_dir="${install_dir%/}"
   local source="${TRADUCTOR_SOURCE:-https://github.com/corbaz/traductor/archive/refs/heads/main.zip}"
   local skip_setup="${TRADUCTOR_SKIP_SETUP:-}"
   # Written before anything is removed, so an install stopped half way is still known as ours.
@@ -32,12 +33,12 @@ main() {
   echo "  Traductor - installer for macOS"
   echo "============================================================"
 
-  # Only an empty folder or an earlier install is written over.
+  # Only an empty folder or an earlier install (a folder holding the marker) is written over.
   if [ -d "$install_dir" ] && [ -n "$(ls -A "$install_dir")" ]; then
     if [ -e "$install_dir/.git" ]; then
       stop_install "$install_dir is a git checkout. Run install-macos.command inside it instead."
     fi
-    if [ ! -e "$marker" ] && ! is_traductor_tree "$install_dir"; then
+    if [ ! -e "$marker" ]; then
       stop_install "$install_dir is not empty and is not a Traductor install. Nothing was changed."
     fi
   fi
@@ -48,7 +49,9 @@ main() {
   case "$source" in
     http://* | https://*)
       echo "[1/3] Downloading Traductor..."
-      curl -fsSL "$source" -o "$work/traductor.zip" || stop_install "The download failed. Nothing was changed."
+      # Bounded: gives up on a connection that does not open or stops delivering, after three tries.
+      curl -fsSL --connect-timeout 20 --retry 3 --speed-limit 1024 --speed-time 60 "$source" -o "$work/traductor.zip" \
+        || stop_install "The download failed. Check the Internet connection and run the installer again. Nothing was changed."
       ;;
     *)
       echo "[1/3] Reading Traductor from a local file..."
@@ -75,8 +78,11 @@ main() {
 
   echo "[2/3] Installing into $install_dir ..."
   # A copy of the app running from this folder is stopped before its files are replaced.
+  # The folder's name is matched as written: pkill reads a pattern, so its special characters are escaped.
   if command -v pkill >/dev/null 2>&1; then
-    pkill -f "$install_dir/.venv/" >/dev/null 2>&1 || true
+    local running
+    running="$(printf '%s' "$install_dir/.venv/" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
+    pkill -f "$running" >/dev/null 2>&1 || true
   fi
 
   mkdir -p "$install_dir"

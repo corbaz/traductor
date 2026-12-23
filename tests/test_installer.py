@@ -14,6 +14,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_INSTALLER = REPO_ROOT / "installer" / "install.ps1"
 MACOS_INSTALLER = REPO_ROOT / "installer" / "install.sh"
+WINDOWS_ONE_FILE = REPO_ROOT / "installer" / "Traductor-Setup-Windows.bat"
+
+# Windows' own PowerShell, by its full path: the name alone may find something else first.
+WINDOWS_POWERSHELL = os.path.join(
+    os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"
+)
 
 PROJECT_FILE = '[project]\nname = "traductor"\nversion = "0.1.0"\n'
 
@@ -37,7 +43,7 @@ def _app_files(marker: str) -> dict[str, str]:
 
 def _run_windows(install_dir: Path, source: Path, setup: bool = False) -> subprocess.CompletedProcess[str]:
     command = [
-        "powershell",
+        WINDOWS_POWERSHELL,
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",
@@ -61,13 +67,15 @@ def _bash() -> str | None:
     return None if sys.platform == "win32" else shutil.which("bash")
 
 
-def _run_macos(install_dir: Path, source: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def _run_macos(
+    install_dir: Path, source: Path, tmp_path: Path, setup: bool = False
+) -> subprocess.CompletedProcess[str]:
     bash = _bash()
     assert bash is not None
     env = dict(os.environ)
     env["TRADUCTOR_DIR"] = install_dir.as_posix()
     env["TRADUCTOR_SOURCE"] = source.as_posix()
-    env["TRADUCTOR_SKIP_SETUP"] = "1"
+    env["TRADUCTOR_SKIP_SETUP"] = "" if setup else "1"
     has_unzip = subprocess.run([bash, "-c", "command -v unzip"], capture_output=True).returncode == 0
     if not has_unzip:
         # A Windows shell without unzip: stand in for it with the system's own tar, which reads zips.
@@ -243,3 +251,87 @@ def test_windows_a_setup_that_fails_makes_the_installer_fail(tmp_path):
     result = _run_windows(tmp_path / "Traductor", source, setup=True)
 
     assert result.returncode == 7
+
+
+def test_a_copy_of_the_app_put_there_by_hand_is_left_alone(install, tmp_path):
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0202.0000"))
+    target = tmp_path / "unzipped-by-hand"
+    target.mkdir()
+    (target / "pyproject.toml").write_text(PROJECT_FILE)
+    (target / "my_changes.py").write_text("edited by its owner")
+
+    result = install(target, source)
+
+    assert result.returncode != 0
+    assert (target / "my_changes.py").read_text() == "edited by its owner"
+    assert "not a Traductor install" in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_the_setup_the_app_brings_is_run_and_its_failure_is_the_installers(tmp_path):
+    # The setups here are stand-ins: the real one installs BlackHole and launches the app.
+    working = {**_app_files("26.0101.0000"), "install-macos.command": "#!/bin/bash\necho STAND-IN-SETUP-RAN\n"}
+    target = tmp_path / "Traductor"
+
+    result = _run_macos(target, _make_download(tmp_path / "working.zip", working), tmp_path, setup=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "STAND-IN-SETUP-RAN" in result.stdout
+
+    failing = {**_app_files("26.0101.0000"), "install-macos.command": "#!/bin/bash\nexit 7\n"}
+    result = _run_macos(target, _make_download(tmp_path / "failing.zip", failing), tmp_path, setup=True)
+
+    assert result.returncode == 7
+
+
+def _run_the_one_file(arguments: list[str], installer_url: str) -> subprocess.CompletedProcess[str]:
+    """The file a Windows user double-clicks, fetching the installer from a local address."""
+    env = dict(os.environ)
+    env["TRADUCTOR_INSTALLER_URL"] = installer_url
+    return subprocess.run(
+        ["cmd.exe", "/c", str(WINDOWS_ONE_FILE), *arguments],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=180,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_the_one_file_fetches_the_installer_and_runs_it(tmp_path):
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    target = tmp_path / "Traductor"
+
+    result = _run_the_one_file(
+        ["-InstallDir", str(target), "-Source", str(source), "-SkipSetup"], WINDOWS_INSTALLER.as_uri()
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "pyproject.toml").is_file()
+    assert "26.0101.0000" in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_the_one_file_says_so_when_nothing_was_installed(tmp_path):
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    foreign = tmp_path / "Documents"
+    foreign.mkdir()
+    (foreign / "thesis.txt").write_text("not ours")
+
+    refused = _run_the_one_file(
+        ["-InstallDir", str(foreign), "-Source", str(source), "-SkipSetup"], WINDOWS_INSTALLER.as_uri()
+    )
+
+    assert refused.returncode != 0
+    assert "NOT installed" in refused.stdout
+    assert (foreign / "thesis.txt").read_text() == "not ours"
+
+    unreachable = _run_the_one_file(
+        ["-InstallDir", str(tmp_path / "Traductor"), "-SkipSetup"], (tmp_path / "no-such-installer.ps1").as_uri()
+    )
+
+    assert unreachable.returncode != 0
+    assert "could not be downloaded" in unreachable.stdout
+    assert not (tmp_path / "Traductor").exists()

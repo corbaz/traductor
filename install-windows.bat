@@ -10,7 +10,7 @@ echo.
 where uv >nul 2>nul
 if errorlevel 1 (
     echo [1/4] Installing uv Python package manager...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
+    "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
     set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 ) else (
     echo [1/4] uv is already installed.
@@ -29,7 +29,7 @@ if exist ".git" (
 )
 
 echo [3/4] Creating Desktop shortcut (Traductor with YT icon)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Traductor.lnk'); $s.TargetPath = '%~dp0.venv\Scripts\pythonw.exe'; $s.Arguments = '-m traductor'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0assets\traductor.ico,0'; $s.Description = 'Traductor - Local Live Audio Dubbing'; $s.Save()"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\Traductor.lnk'); $s.TargetPath = '%~dp0.venv\Scripts\pythonw.exe'; $s.Arguments = '-m traductor'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0assets\traductor.ico,0'; $s.Description = 'Traductor - Local Live Audio Dubbing'; $s.Save()"
 
 echo [4/4] Launching Traductor...
 start "" "%~dp0.venv\Scripts\pythonw.exe" -m traductor
