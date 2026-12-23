@@ -35,25 +35,22 @@ def _app_files(marker: str) -> dict[str, str]:
     }
 
 
-def _run_windows(install_dir: Path, source: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(WINDOWS_INSTALLER),
-            "-InstallDir",
-            str(install_dir),
-            "-Source",
-            str(source),
-            "-SkipSetup",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+def _run_windows(install_dir: Path, source: Path, setup: bool = False) -> subprocess.CompletedProcess[str]:
+    command = [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(WINDOWS_INSTALLER),
+        "-InstallDir",
+        str(install_dir),
+        "-Source",
+        str(source),
+    ]
+    if not setup:
+        command.append("-SkipSetup")
+    return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=120)
 
 
 def _bash() -> str | None:
@@ -180,3 +177,69 @@ def test_a_download_that_is_not_the_app_changes_nothing(install, tmp_path):
     assert result.returncode != 0
     assert "26.0101.0000" in (target / "src" / "traductor" / "_version.py").read_text()
     assert "not Traductor" in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps an open file from being removed")
+def test_windows_an_update_stopped_by_a_file_in_use_can_be_run_again(tmp_path):
+    target = tmp_path / "Traductor"
+    files = {**_app_files("26.0101.0000"), "uv.lock": "lock"}
+    source = _make_download(tmp_path / "download.zip", files)
+    assert _run_windows(target, source).returncode == 0
+    (target / ".venv").mkdir()
+    with open(target / "uv.lock"):
+        stopped = _run_windows(target, source)
+    assert stopped.returncode != 0
+    assert "run the installer again" in stopped.stdout + stopped.stderr
+
+    result = _run_windows(target, source)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "pyproject.toml").is_file()
+    assert (target / ".venv").is_dir()
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_an_update_whose_copy_fails_can_be_run_again(tmp_path, monkeypatch):
+    target = tmp_path / "Traductor"
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    assert _run_macos(target, source, tmp_path).returncode == 0
+    (target / ".venv").mkdir()
+    full_disk = tmp_path / "full-disk"
+    full_disk.mkdir()
+    (full_disk / "cp").write_text(
+        '#!/bin/bash\ncase "$2" in */.) echo "cp: No space left on device" >&2; exit 1;; esac\nexec /bin/cp "$@"\n',
+        newline="\n",
+    )
+    (full_disk / "cp").chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", f"{full_disk}{os.pathsep}{os.environ['PATH']}")
+        assert _run_macos(target, source, tmp_path).returncode != 0
+
+    result = _run_macos(target, source, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "pyproject.toml").is_file()
+    assert (target / ".venv").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+@pytest.mark.parametrize("folder", ["Ana & Juan", "Tom(1)", "plain"])
+def test_windows_the_setup_the_app_brings_is_run_whatever_the_folder_is_called(tmp_path, folder):
+    # The setup here is a stand-in that only says it ran: the real one installs and launches.
+    files = {**_app_files("26.0101.0000"), "install-windows.bat": "@echo off\r\necho STAND-IN-SETUP-RAN\r\nexit /b 0\r\n"}
+    source = _make_download(tmp_path / "download.zip", files)
+
+    result = _run_windows(tmp_path / folder / "Traductor", source, setup=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "STAND-IN-SETUP-RAN" in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_a_setup_that_fails_makes_the_installer_fail(tmp_path):
+    files = {**_app_files("26.0101.0000"), "install-windows.bat": "@echo off\r\nexit /b 7\r\n"}
+    source = _make_download(tmp_path / "download.zip", files)
+
+    result = _run_windows(tmp_path / "Traductor", source, setup=True)
+
+    assert result.returncode == 7

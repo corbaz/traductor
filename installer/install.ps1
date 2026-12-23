@@ -28,14 +28,17 @@ Write-Host '============================================================'
 Write-Host '  Traductor - installer for Windows'
 Write-Host '============================================================'
 
-$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+# A relative folder is taken from where PowerShell stands, not from where the process started.
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
+# Written before anything is removed, so an install stopped half way is still known as ours.
+$marker = Join-Path $InstallDir '.traductor-install'
 
 # Only an empty folder or an earlier install is written over.
 if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
     if (Test-Path -LiteralPath (Join-Path $InstallDir '.git')) {
         Stop-Install "$InstallDir is a git checkout. Run install-windows.bat inside it instead."
     }
-    if (-not (Test-TraductorTree $InstallDir)) {
+    if (-not ((Test-Path -LiteralPath $marker) -or (Test-TraductorTree $InstallDir))) {
         Stop-Install "$InstallDir is not empty and is not a Traductor install. Nothing was changed."
     }
 }
@@ -83,12 +86,17 @@ try {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    # Everything of the earlier version goes, except the environment, which takes long to build.
-    Get-ChildItem -LiteralPath $InstallDir -Force |
-        Where-Object { $_.Name -ne '.venv' } |
-        Remove-Item -Recurse -Force
-    Get-ChildItem -LiteralPath $root -Force |
-        Copy-Item -Destination $InstallDir -Recurse -Force
+    Set-Content -LiteralPath $marker -Value 'Traductor is installed in this folder by its installer.' -Encoding ASCII
+    try {
+        # Everything of the earlier version goes, except the environment, which takes long to build.
+        Get-ChildItem -LiteralPath $InstallDir -Force |
+            Where-Object { $_.Name -ne '.venv' -and $_.Name -ne '.traductor-install' } |
+            Remove-Item -Recurse -Force
+        Get-ChildItem -LiteralPath $root -Force |
+            Copy-Item -Destination $InstallDir -Recurse -Force
+    } catch {
+        Stop-Install "The files in $InstallDir could not all be replaced ($($_.Exception.Message)). Close Traductor and any window or program using that folder, then run the installer again."
+    }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -104,5 +112,6 @@ Write-Host "Traductor $version is in $InstallDir"
 if ($SkipSetup) { exit 0 }
 
 Write-Host '[3/3] Setting up (the first time this downloads Python and the libraries; it takes a few minutes)...'
-& cmd.exe /c "`"$(Join-Path $InstallDir 'install-windows.bat')`""
+# Called by PowerShell itself: through "cmd /c" a folder named with & or ( ) loses its quotes.
+& (Join-Path $InstallDir 'install-windows.bat')
 exit $LASTEXITCODE

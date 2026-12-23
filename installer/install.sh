@@ -11,10 +11,6 @@
 # URL), TRADUCTOR_SKIP_SETUP (anything: only put the files in place).
 set -euo pipefail
 
-INSTALL_DIR="${TRADUCTOR_DIR:-$HOME/Traductor}"
-SOURCE="${TRADUCTOR_SOURCE:-https://github.com/corbaz/traductor/archive/refs/heads/main.zip}"
-SKIP_SETUP="${TRADUCTOR_SKIP_SETUP:-}"
-
 stop_install() {
   echo "ERROR: $1" >&2
   exit 1
@@ -24,68 +20,88 @@ is_traductor_tree() {
   [ -f "$1/pyproject.toml" ] && grep -Eq '^name[[:space:]]*=[[:space:]]*"traductor"' "$1/pyproject.toml"
 }
 
-echo "============================================================"
-echo "  Traductor - installer for macOS"
-echo "============================================================"
+# Everything runs from one function called on the last line, so a download cut short runs nothing.
+main() {
+  local install_dir="${TRADUCTOR_DIR:-$HOME/Traductor}"
+  local source="${TRADUCTOR_SOURCE:-https://github.com/corbaz/traductor/archive/refs/heads/main.zip}"
+  local skip_setup="${TRADUCTOR_SKIP_SETUP:-}"
+  # Written before anything is removed, so an install stopped half way is still known as ours.
+  local marker="$install_dir/.traductor-install"
 
-# Only an empty folder or an earlier install is written over.
-if [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR")" ]; then
-  if [ -e "$INSTALL_DIR/.git" ]; then
-    stop_install "$INSTALL_DIR is a git checkout. Run install-macos.command inside it instead."
-  fi
-  if ! is_traductor_tree "$INSTALL_DIR"; then
-    stop_install "$INSTALL_DIR is not empty and is not a Traductor install. Nothing was changed."
-  fi
-fi
+  echo "============================================================"
+  echo "  Traductor - installer for macOS"
+  echo "============================================================"
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-
-case "$SOURCE" in
-  http://* | https://*)
-    echo "[1/3] Downloading Traductor..."
-    curl -fsSL "$SOURCE" -o "$work/traductor.zip" || stop_install "The download failed. Nothing was changed."
-    ;;
-  *)
-    echo "[1/3] Reading Traductor from a local file..."
-    cp "$SOURCE" "$work/traductor.zip"
-    ;;
-esac
-
-mkdir -p "$work/tree"
-unzip -q "$work/traductor.zip" -d "$work/tree" \
-  || stop_install "The download is not Traductor (it could not be opened). Nothing was changed."
-
-root=""
-if is_traductor_tree "$work/tree"; then
-  root="$work/tree"
-else
-  for candidate in "$work/tree"/*/; do
-    if is_traductor_tree "${candidate%/}"; then
-      root="${candidate%/}"
-      break
+  # Only an empty folder or an earlier install is written over.
+  if [ -d "$install_dir" ] && [ -n "$(ls -A "$install_dir")" ]; then
+    if [ -e "$install_dir/.git" ]; then
+      stop_install "$install_dir is a git checkout. Run install-macos.command inside it instead."
     fi
-  done
-fi
-[ -n "$root" ] || stop_install "The download is not Traductor. Nothing was changed."
+    if [ ! -e "$marker" ] && ! is_traductor_tree "$install_dir"; then
+      stop_install "$install_dir is not empty and is not a Traductor install. Nothing was changed."
+    fi
+  fi
 
-echo "[2/3] Installing into $INSTALL_DIR ..."
-# A copy of the app running from this folder is stopped before its files are replaced.
-if command -v pkill >/dev/null 2>&1; then
-  pkill -f "$INSTALL_DIR/.venv/" >/dev/null 2>&1 || true
-fi
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
 
-mkdir -p "$INSTALL_DIR"
-# Everything of the earlier version goes, except the environment, which takes long to build.
-find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} +
-cp -R "$root"/. "$INSTALL_DIR"/
+  case "$source" in
+    http://* | https://*)
+      echo "[1/3] Downloading Traductor..."
+      curl -fsSL "$source" -o "$work/traductor.zip" || stop_install "The download failed. Nothing was changed."
+      ;;
+    *)
+      echo "[1/3] Reading Traductor from a local file..."
+      cp "$source" "$work/traductor.zip" || stop_install "The file could not be read. Nothing was changed."
+      ;;
+  esac
 
-version="$(sed -n 's/^APP_VERSION[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$INSTALL_DIR/src/traductor/_version.py" 2>/dev/null | head -n 1 || true)"
-echo "Traductor ${version:-unknown} is in $INSTALL_DIR"
+  mkdir -p "$work/tree"
+  unzip -q "$work/traductor.zip" -d "$work/tree" \
+    || stop_install "The download is not Traductor (it could not be opened). Nothing was changed."
 
-if [ -n "$SKIP_SETUP" ]; then
-  exit 0
-fi
+  local root="" candidate
+  if is_traductor_tree "$work/tree"; then
+    root="$work/tree"
+  else
+    for candidate in "$work/tree"/*/; do
+      if is_traductor_tree "${candidate%/}"; then
+        root="${candidate%/}"
+        break
+      fi
+    done
+  fi
+  [ -n "$root" ] || stop_install "The download is not Traductor. Nothing was changed."
 
-echo "[3/3] Setting up (the first time this downloads Python and the libraries; it takes a few minutes)..."
-exec bash "$INSTALL_DIR/install-macos.command"
+  echo "[2/3] Installing into $install_dir ..."
+  # A copy of the app running from this folder is stopped before its files are replaced.
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -f "$install_dir/.venv/" >/dev/null 2>&1 || true
+  fi
+
+  mkdir -p "$install_dir"
+  echo "Traductor is installed in this folder by its installer." > "$marker"
+  # Everything of the earlier version goes, except the environment, which takes long to build.
+  # The trailing slash makes a folder reached through a link be emptied too.
+  find "$install_dir/" -mindepth 1 -maxdepth 1 ! -name .venv ! -name .traductor-install -exec rm -rf {} + \
+    || stop_install "The files in $install_dir could not all be removed. Close Traductor and run the installer again."
+  cp -R "$root"/. "$install_dir"/ \
+    || stop_install "The files could not all be copied into $install_dir. Free some space or close Traductor, then run the installer again."
+
+  local version
+  version="$(sed -n 's/^APP_VERSION[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$install_dir/src/traductor/_version.py" 2>/dev/null | head -n 1 || true)"
+  echo "Traductor ${version:-unknown} is in $install_dir"
+
+  # The setup below replaces this shell, so the downloaded files are removed here and not at exit.
+  rm -rf "$work"
+  trap - EXIT
+
+  if [ -n "$skip_setup" ]; then
+    exit 0
+  fi
+
+  echo "[3/3] Setting up (the first time this downloads Python and the libraries; it takes a few minutes)..."
+  exec bash "$install_dir/install-macos.command"
+}
+
+main "$@"
