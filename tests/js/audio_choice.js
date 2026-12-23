@@ -44,7 +44,7 @@ function reply(sessionState, extra) {
 function open(spec, options) {
   const opts = options || {};
   const clock = { now: 1000000 };
-  const env = makePage(contentSource, { clock, storage: opts.storage || {} });
+  const env = makePage(contentSource, { clock, storage: opts.storage || {}, platform: opts.platform });
   const player = givePlayer(env, spec || {});
   env.state.reply = reply(opts.session || "idle", opts.reply);
   env.state.failing = Boolean(opts.offline);
@@ -768,6 +768,9 @@ function dubbing(at) {
     box || "(no rule)");
   const text = rule(".html5-video-player .ytp-caption-segment");
   check("youtubes_subtitles_are_lilac", text.includes("color: #C4B5FD !important"), text || "(no rule)");
+  // Only while the notice is on show: on the next stream it stays in the page, put out, beside a working chat.
+  const noChat = rule('ytd-live-chat-frame:has(> ytd-message-renderer:not([hidden]):not([style*="display: none"]))');
+  check("the_box_of_a_stream_without_chat_is_hidden", noChat.includes("display: none !important"), noChat || "(no rule)");
 })();
 
 // The audio track is never changed in the middle of a seek. Probed on the real player: its
@@ -1357,10 +1360,10 @@ function withLayout(s, options) {
 const THEATER = { left: 0, top: 56, width: 1854, height: 1043 }; // the player right under YouTube's top bar
 const PILL = { width: 1100, height: 32 };
 
-// A page whose player and pill have a size, as in the browser. Options: windowWidth, topBar.
+// A page whose player and pill have a size, as in the browser. Options: windowWidth, topBar, platform.
 function seated(playerBox, options) {
   const opts = options || {};
-  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: opts.reply });
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: opts.reply, platform: opts.platform });
   s.env.doc.documentElement.clientWidth = opts.windowWidth || 1854;
   s.env.player._rect = playerBox;
   if (opts.topBar) {
@@ -1491,6 +1494,16 @@ function seat(s) {
   s.env.player._rect = THEATER;
   s.env.fireDocument("fullscreenchange");
   check("leaving_the_full_screen_puts_the_pill_back_across_the_edge", seat(s) === "page absolute 377px 40px", seat(s));
+})();
+
+// On a Mac the system's menu bar comes down over a full screen, and a pill at the very top is behind it.
+(function onAMacsFullScreenThePillLeavesRoomForTheMenuBar() {
+  const s = seated(THEATER, { platform: "MacIntel" });
+  check("on_a_mac_the_pill_sits_across_the_edge_as_on_windows", seat(s) === "page absolute 377px 40px", seat(s));
+  s.env.doc.fullscreenElement = s.env.player;
+  s.env.player._rect = { left: 0, top: 0, width: 1920, height: 1080 };
+  s.env.fireDocument("fullscreenchange");
+  check("on_a_macs_full_screen_the_pill_clears_the_menu_bar", seat(s) === "player absolute 410px 48px", seat(s));
 })();
 
 // A list opens right under the chip it belongs to, wherever the pill is.

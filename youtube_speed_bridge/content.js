@@ -966,6 +966,11 @@
       .html5-video-player .ytp-caption-segment {
         color: #C4B5FD !important;
       }
+      /* The box that only says a live stream has no chat. YouTube leaves that notice in the page,
+         put out with an inline style, when the next stream does have one: that chat stays. */
+      ytd-live-chat-frame:has(> ytd-message-renderer:not([hidden]):not([style*="display: none"])) {
+        display: none !important;
+      }
       @keyframes traductor-spin {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
@@ -1720,7 +1725,10 @@
   // and half inside. The player cuts whatever leaves its box, so the pill lives in the page; on
   // a full screen nothing shows above the player and the pill goes inside, at the top.
   // ---------------------------------------------------------------------------
-  const HUD_INSIDE_TOP = 12; // on a full screen: this far below the player's top edge
+  // On a full screen: this far below the player's top edge. macOS brings its menu bar down over the
+  // page there (up to 39 px on screens with a notch), so on a Mac the pill sits below that bar.
+  const ON_MAC = typeof navigator !== "undefined" && /^Mac/.test(String(navigator.platform || ""));
+  const HUD_INSIDE_TOP = ON_MAC ? 48 : 12;
   const HUD_WINDOW_MARGIN = 4;
   const HUD_MIN_SCALE = 0.75; // smaller than this the pill cannot be read: it is left wider than its player
   // Whether the pill has dropped the names of its groups, and how much width that saved it.

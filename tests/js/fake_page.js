@@ -366,6 +366,7 @@ function makePage(source, options) {
     window: win,
     document: doc,
     chrome: { runtime },
+    navigator: { platform: opts.platform || "Win32" },
     location: { pathname: "/watch", href: "https://www.youtube.com/watch?v=abc123", origin: "https://www.youtube.com" },
     localStorage: {
       getItem: (key) => (Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : null),
