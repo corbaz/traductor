@@ -372,3 +372,23 @@ def test_macos_the_running_copy_is_looked_for_by_the_folders_name_as_written(tmp
     assert result.returncode == 0, result.stdout + result.stderr
     pattern = asked.read_text().strip()
     assert pattern.endswith(r"/My \(old\) Mac\+1/Traductor/\.venv/")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_the_download_is_opened_without_the_archive_module(tmp_path, monkeypatch):
+    # Started from PowerShell 7, Windows PowerShell finds that one's archive module first and
+    # its Expand-Archive fails there. Stood in for by a module whose Expand-Archive always fails.
+    module = tmp_path / "modules" / "Microsoft.PowerShell.Archive"
+    module.mkdir(parents=True)
+    (module / "Microsoft.PowerShell.Archive.psm1").write_text(
+        "function Expand-Archive { throw 'the archive module of another PowerShell' }\n"
+        "Export-ModuleMember -Function Expand-Archive\n"
+    )
+    monkeypatch.setenv("PSModulePath", f"{module.parent}{os.pathsep}{os.environ.get('PSModulePath', '')}")
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    target = tmp_path / "Traductor"
+
+    result = _run_windows(target, source)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "pyproject.toml").is_file()

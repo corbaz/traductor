@@ -62,7 +62,10 @@ try {
 
     $tree = Join-Path $work 'tree'
     try {
-        Expand-Archive -LiteralPath $zip -DestinationPath $tree
+        # .NET itself, not Expand-Archive: started from PowerShell 7, Windows PowerShell loads that
+        # one's archive module, which cannot work here.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tree)
     } catch {
         Stop-Install "The download could not be opened ($($_.Exception.Message)). Nothing was changed."
     }
