@@ -396,7 +396,7 @@ class LocalModelManager:
             return True, f"Ready ({len(cached_voices)} local voices + NLLB)"
         if has_nllb:
             return False, "Translator ready; download a voice via 'Test Voice'"
-        return False, "Models will download automatically on first start (~650 MB)"
+        return False, "Not downloaded yet (~650 MB)"
 
     def _ensure_asr_unlocked(
         self,

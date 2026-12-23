@@ -79,14 +79,22 @@ def test_window_has_no_invisible_interactive_child() -> None:
     window = _make_window()
     window.populate_devices([HEADSET], AppConfig())
     window.show()
-    hidden = [
-        f"{type(w).__name__}:{w.text() if hasattr(w, 'text') else ''}"
-        for kind in (QPushButton, QComboBox, QCheckBox, QLineEdit, QTabWidget)
-        for w in window.findChildren(kind)
-        if not w.isVisible()
-    ]
+
+    def hidden() -> list[str]:
+        return [
+            f"{type(w).__name__}:{w.text() if hasattr(w, 'text') else ''}"
+            for kind in (QPushButton, QComboBox, QCheckBox, QLineEdit, QTabWidget)
+            for w in window.findChildren(kind)
+            if not w.isVisible()
+        ]
+
+    without_error = hidden()
+    window.show_error("something failed")
+    with_error = hidden()
     window.force_close()
-    assert hidden == []
+    # Only the error box waits out of sight, and it comes whole when something fails.
+    assert without_error == ["QPushButton:Copy", "QPushButton:Close"]
+    assert with_error == []
 
 
 def test_doctor_rows_share_one_look_and_fix_button_is_enabled_only_on_a_problem() -> None:

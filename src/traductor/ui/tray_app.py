@@ -455,7 +455,7 @@ class TraductorTrayApp:
             ver_tag = f"v{ext_ver}" if ext_ver else f"{int(round(self._speed_bridge.last_reported_rate * 100))}% speed"
             bridge_msg = f"Connected ({ver_tag})"
         else:
-            bridge_msg = "Not connected — click 'Setup Extension'"
+            bridge_msg = "Not connected — click 'Connect Browser'"
         checked_at = time.strftime("%H:%M:%S")
         self._window.set_doctor_results(
             headset_ok=headset_ok,
@@ -475,6 +475,7 @@ class TraductorTrayApp:
         if self._active_status() not in (SessionStatus.IDLE, SessionStatus.ERROR):
             return
         voice_id = self._active_voice_id()
+        self._window.clear_error()
         self._on_info_ui("Checking and preloading offline AI & voice...")
 
         def _worker() -> None:
@@ -1381,7 +1382,8 @@ class TraductorTrayApp:
             self._subtitle_overlay.show_preparing_state(f"EN: {message}")
 
     def _on_error_ui(self, message: str) -> None:
-        self._window.update_status(SessionStatus.ERROR, f"Error: {message}")
+        self._window.update_status(SessionStatus.ERROR, "Something failed — see the error details below")
+        self._window.show_error(message)
         self._tray.showMessage(
             "Traductor Warning",
             message,

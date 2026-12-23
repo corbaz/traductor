@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import platform
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QTextOption
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -220,6 +222,7 @@ class ControlPanelWindow(QWidget):
         mc_layout.addWidget(self.en_preview_label)
         mc_layout.addWidget(self.es_preview_label)
         root.addWidget(monitor_card)
+        root.addWidget(self._build_error_card())
 
         # Footer row: the build version (`v: yy.mmdd.hhmm`, Buenos Aires time) + Quit
         footer = QHBoxLayout()
@@ -233,6 +236,36 @@ class ControlPanelWindow(QWidget):
         footer.addStretch()
         footer.addWidget(quit_btn)
         root.addLayout(footer)
+
+    def _build_error_card(self) -> QFrame:
+        """The last error, whole and ready to copy; out of the way until something fails."""
+        self.error_card = QFrame()
+        self.error_card.setObjectName("ErrorCard")
+        layout = QVBoxLayout(self.error_card)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        title = QLabel("Error details")
+        title.setObjectName("DoctorWarn")
+        self.copy_error_btn = self._make_secondary_button("Copy", self._copy_error)
+        self.copy_error_btn.setMinimumWidth(80)  # the same with "Copied"
+        self.close_error_btn = self._make_secondary_button("Close", self.clear_error)
+        header.addWidget(title)
+        header.addStretch()
+        header.addWidget(self.copy_error_btn)
+        header.addWidget(self.close_error_btn)
+        layout.addLayout(header)
+
+        self.error_text = QPlainTextEdit()
+        self.error_text.setObjectName("ErrorText")
+        self.error_text.setReadOnly(True)
+        # An address has no spaces to break at: it is broken anywhere rather than cut.
+        self.error_text.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.error_text.setFixedHeight(120)
+        layout.addWidget(self.error_text)
+        self.error_card.hide()
+        return self.error_card
 
     def _apply_styles(self) -> None:
         self.setStyleSheet(
@@ -289,6 +322,19 @@ class ControlPanelWindow(QWidget):
                 background-color: #151F32;
                 border: 1px solid #2A3950;
                 border-radius: 10px;
+            }
+            #ErrorCard {
+                background-color: #2A1620;
+                border: 1px solid #7F1D1D;
+                border-radius: 10px;
+            }
+            #ErrorText {
+                background-color: #0B1120;
+                color: #FECACA;
+                border: 1px solid #7F1D1D;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 12px;
             }
             #SectionHeader {
                 font-weight: 700;
@@ -485,10 +531,38 @@ class ControlPanelWindow(QWidget):
         if self._on_preload_models is not None:
             self._on_preload_models()
 
+    def show_error(self, message: str) -> None:
+        """Show an error whole; it stays until it is closed or something new is started."""
+        self.error_text.setPlainText(message)
+        self.copy_error_btn.setText("Copy")
+        self.error_card.show()
+        self._fit_height()
+
+    def clear_error(self) -> None:
+        if self.error_card.isHidden():
+            return
+        self.error_card.hide()
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Give or take the room of the error box, leaving the window's width as it is."""
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+            self.resize(self.width(), layout.sizeHint().height())
+
+    def _copy_error(self) -> None:
+        QGuiApplication.clipboard().setText(
+            f"Traductor v{APP_VERSION} on {platform.platform()}\n{self.error_text.toPlainText()}"
+        )
+        self.copy_error_btn.setText("Copied")
+
     def update_status(self, status: SessionStatus, message: str | None = None) -> None:
         controls_enabled = status in (SessionStatus.IDLE, SessionStatus.ERROR)
         self.headset_combo.setEnabled(controls_enabled)
         self.refresh_btn.setEnabled(controls_enabled)
+        if status == SessionStatus.PREPARING:
+            self.clear_error()  # a new start: the last error is no longer what is going on
 
         if message:
             self.status_label.setText(message)
