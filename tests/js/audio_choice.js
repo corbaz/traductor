@@ -1532,6 +1532,8 @@ function seat(s) {
   const next = at >= 0 ? parts[at + 1] : null;
   check("the_button_that_puts_the_pill_away_is_right_after_the_version",
     Boolean(next) && next.getAttribute("data-action") === "shrink", next ? String(next.getAttribute("data-action")) : "nothing");
+  check("the_button_that_puts_the_pill_away_is_called_minimizar",
+    Boolean(next) && next.title === "Minimizar" && next.getAttribute("aria-label") === "Minimizar", next ? next.title : "nothing");
   check("the_pill_starts_whole", size(s) === "full" && seat(s) === "page absolute 377px 40px", `${size(s)} ${seat(s)}`);
 
   press(s, "toggle_outputs");

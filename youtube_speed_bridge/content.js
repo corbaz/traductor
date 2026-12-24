@@ -1686,7 +1686,8 @@
     const version = makeEl("span", "tr-version");
     version.setAttribute("data-role", "version");
     version.setAttribute("title", "Versión de Traductor (hora de Buenos Aires)");
-    const shrink = makeButton("tr-icon-btn", "shrink", "Achicar la barra", "–");
+    const shrink = makeButton("tr-icon-btn", "shrink", "Minimizar", "–");
+    shrink.setAttribute("aria-label", "Minimizar");
     const expand = makeButton("tr-open", "expand", "Abrir la barra de Traductor");
     expand.setAttribute("aria-label", "Abrir la barra de Traductor");
     expand.appendChild(headsetIcon());
