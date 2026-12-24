@@ -31,6 +31,7 @@ needs_a_mac = pytest.mark.skipif(not ON_A_MAC, reason="needs macOS itself")
 STAYS_OPEN = '#!/bin/bash\necho "$$|$*|$PWD|$PATH" > "{seen}"\nexec sleep 60\n'
 FAILS = '#!/bin/bash\necho "No module named traductor" >&2\nexit 1\n'
 FAILS_LATER = '#!/bin/bash\nsleep 3\necho "No audio device" >&2\nexit 1\n'
+KILLED_BY_THE_SYSTEM = '#!/bin/bash\nkill -9 $$\n'
 CLOSED_BY_THE_USER = '#!/bin/bash\nsleep 3\nexit 0\n'
 
 
@@ -270,6 +271,17 @@ def test_a_traductor_that_fails_once_open_says_why_and_only_once(tmp_path):
     assert seen[-1].returncode != 0
     assert "No audio device" in seen[-1].stderr
     assert home.still_open().returncode == 0
+
+
+def test_a_traductor_the_system_kills_is_told_too(tmp_path):
+    # Out of memory, or a library Apple silicon refuses: nothing is written down when that happens.
+    home = Home(tmp_path, KILLED_BY_THE_SYSTEM)
+    assert home.set_up().returncode == 0
+
+    result = home.run(home.launcher)
+
+    assert result.returncode != 0
+    assert "137" in result.stderr
 
 
 def test_a_traductor_closed_by_the_user_says_nothing(tmp_path):

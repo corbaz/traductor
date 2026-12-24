@@ -73,12 +73,13 @@ log="$HOME/Library/Logs/Traductor.log"
 state="${TMPDIR:-/tmp}/traductor-app"
 
 # Says why a Traductor that is no longer there ended, unless it was closed on purpose: by the
-# user (0) or by a signal from outside, as its installer and the end of the session do.
+# user (0) or asked to by a signal, as its installer and the end of the session do.
 fail_unless_closed() {
   case "$1" in
-    0 | 129 | 130 | 137 | 143) return 0 ;;
+    0 | 129 | 130 | 143) return 0 ;;
   esac
   tail -n 5 "$log" >&2
+  echo "Traductor ended with code $1. The whole record is in $log" >&2
   return 1
 }
 
