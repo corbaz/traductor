@@ -908,7 +908,7 @@ class TraductorTrayApp:
                 self._speed_bridge.set_mute_original(False)  # this sound is listened to: it must reach the cable
                 self._route_guard.activate_silent_sink(headset=headset, sink=sink)
                 self._speed_bridge.set_hud_state(
-                    busy_message="Cargando los modelos sin conexión...",
+                    busy_message="Cargando los modelos...",
                     hold_paused_at=start_at,
                     session_state="preparing",
                 )

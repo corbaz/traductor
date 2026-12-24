@@ -536,7 +536,7 @@ class YoutubePreBufferOrchestrator:
             self._on_info("Reading the opening sentences...")
         if self._speed_bridge is not None:
             self._speed_bridge.set_hud_state(
-                busy_message="Leyendo las primeras frases...",
+                busy_message="Leyendo el comienzo...",
                 hold_paused_at=hold_at,
             )
         asr = self._asr_provider()
@@ -735,9 +735,7 @@ class YoutubePreBufferOrchestrator:
         if self._status != SessionStatus.ACTIVE or self._stop_event.is_set():
             return
 
-        label = voice_label or {"Male": "voz masculina", "Female": "voz femenina"}.get(
-            voice_gender or "", "otra voz"
-        )
+        label = voice_label or "otra voz"
         if self._speed_bridge is not None:
             self._speed_bridge.set_voice_state(
                 gender=voice_gender,
@@ -1040,7 +1038,7 @@ class YoutubePreBufferOrchestrator:
                 if self._speed_bridge is not None:
                     self._speed_bridge.set_transport_listener(None)
                     self._speed_bridge.set_hud_state(
-                        busy_message="Preparando el audio sin conexión...",
+                        busy_message="Preparando el audio...",
                         hold_paused_at=start_at,
                         session_state="preparing",
                     )

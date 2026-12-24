@@ -1414,12 +1414,14 @@ function seat(s) {
 // a pill as wide as in cinema mode ran past its sides. It first drops the names of its groups
 // (`Audio`, `Vol`), then is made smaller as a whole, and never too small to read.
 (function thePillFitsItsPlayer() {
-  // As wide as the pill's content is, with and without the names of its groups.
-  const sized = (s, full, compact) => {
+  // As wide as the pill's content is: whole, without the names of its groups, without its version
+  // either, and without what YouTube's own player has buttons for.
+  const sized = (s, full, compact, tight = 1200, bare = 850) => {
+    const widths = { full, compact, "compact tight": tight, "compact tight bare": bare };
     Object.defineProperty(s.env.hud(), "scrollWidth", {
       configurable: true,
       get() {
-        return this.getAttribute("data-fit") === "compact" ? compact : full;
+        return widths[this.getAttribute("data-fit")];
       }
     });
     s.run(400);
@@ -1463,12 +1465,47 @@ function seat(s) {
   check("a_pill_a_few_pixels_too_wide_is_not_made_smaller", fit(almost) === "compact full-size max 1528px", fit(almost));
 
   const tiny = sized(seated({ left: 16, top: 68, width: 640, height: 360 }, { windowWidth: 1280 }), 1390, 1300);
-  check("the_pill_is_never_made_too_small_to_read", fit(tiny).startsWith("compact scale(0.75)"), fit(tiny));
+  check("the_pill_is_never_made_too_small_to_read", fit(tiny).startsWith("compact tight bare scale(0.75)"), fit(tiny));
+
+  // Beside the list of videos in a window that is not wide: 1300px made as small as it may be are
+  // 975. It is the version that goes, not the end of the pill.
+  const half = sized(seated({ left: 24, top: 80, width: 960, height: 540 }, { windowWidth: 1400 }), 1390, 1300);
+  check("a_pill_that_would_be_too_small_to_read_goes_without_its_version",
+    fit(half).startsWith("compact tight scale(0.793)"), fit(half));
+  half.env.player._rect = { left: 24, top: 80, width: 700, height: 394 };
+  half.env.fireWindow("resize");
+  check("a_pill_with_less_room_still_goes_without_what_youtube_has_buttons_for",
+    fit(half).startsWith("compact tight bare scale(0.814)"), fit(half));
+  half.env.player._rect = { left: 24, top: 80, width: 1260, height: 709 };
+  half.env.fireWindow("resize");
+  check("a_pill_takes_back_what_it_went_without", fit(half).startsWith("compact scale(0.963)"), fit(half));
+  half.env.player._rect = { left: 0, top: 56, width: 1400, height: 788 };
+  half.env.fireWindow("resize");
+  const settled = fit(half);
+  half.env.fireWindow("resize");
+  check("a_pill_with_room_again_is_whole", settled === "full full-size max 1392px" && fit(half) === settled, `${settled} | ${fit(half)}`);
 
   const style = roomy.env.doc.getElementById("traductor-yt-hud-style");
   const css = style ? String(style.textContent) : "";
   check("the_names_dropped_are_the_groups_names_never_the_mute_mark",
-    /\[data-fit="compact"\] \.tr-label:not\(\.tr-muted\) \{\s*display: none;/.test(css), "(no such rule)");
+    /\[data-fit~="compact"\] \.tr-label:not\(\.tr-muted\) \{\s*display: none;/.test(css), "(no such rule)");
+  check("what_goes_next_is_the_version_then_youtubes_own_buttons",
+    /\[data-fit~="tight"\] \.tr-version \{\s*display: none;/.test(css) &&
+    /\[data-fit~="bare"\] \[data-role="view"\],\s*#traductor-yt-speed-hud\[data-fit~="bare"\] \[data-action="toggle_cc"\] \{\s*display: none;/.test(css),
+    "(no such rule)");
+  const view = roomy.node("data-role", "view");
+  check("the_group_that_lays_the_video_out_can_go_as_a_whole",
+    Boolean(view) && view.children.length === 3 && view.children.every((n) => n.getAttribute("data-action") === "set_view"),
+    view ? String(view.children.length) : "no group");
+  check("the_status_is_in_line_with_the_buttons_whatever_its_font",
+    /\.tr-status-text \{[^}]*text-box: trim-both cap alphabetic;[^}]*padding: 4px 0;/.test(css), "(no such rule)");
+  const again = roomy.node("data-action", "restart");
+  check("the_button_that_starts_again_has_its_arrow_drawn_and_not_written",
+    Boolean(again) && again.children.some((n) => n.tag === "svg") && !String(again.textContent).trim(), again ? String(again.textContent) : "no button");
+  check("the_whole_pill_is_written_in_one_font", /#traductor-yt-speed-hud button \{\s*font-family: inherit;/.test(css), "(no such rule)");
+  check("the_status_has_room_for_the_longest_thing_the_app_says",
+    /\.tr-status \{[^}]*min-width: 166px;[^}]*max-width: 166px;/.test(css) && /\.tr-spinner \{[^}]*display: none;/.test(css),
+    "(no such rule)");
 })();
 
 // The page is scrolled: the pill goes up with its player and passes behind YouTube's top bar.
@@ -1561,7 +1598,7 @@ function seat(s) {
     /\[data-action="shrink"\] \{[^}]*position: sticky;[^}]*right: 0;/.test(css), "(no such rule)");
   // The gap between any two parts is 5px; with these, 11px: what a line between two groups takes.
   check("the_version_stands_apart_from_the_status_and_from_minimizar",
-    /\.tr-version \{[^}]*margin: 0 6px;[^}]*text-box: trim-both cap alphabetic;/.test(css) && /\[data-fit="compact"\] \.tr-version \{\s*margin: 0 3px;/.test(css), "(no such rule)");
+    /\.tr-version \{[^}]*margin: 0 6px;[^}]*text-box: trim-both cap alphabetic;/.test(css) && /\[data-fit~="compact"\] \.tr-version \{\s*margin: 0 3px;/.test(css), "(no such rule)");
 
   // On a full screen it goes inside, and on a Mac under the menu bar, as the pill does.
   s.env.doc.fullscreenElement = s.env.player;
@@ -1588,7 +1625,7 @@ function seat(s) {
   Object.defineProperty(narrow.env.hud(), "scrollWidth", {
     configurable: true,
     get() {
-      return this.getAttribute("data-size") === "small" ? 28 : this.getAttribute("data-fit") === "compact" ? 1300 : 1390;
+      return this.getAttribute("data-size") === "small" ? 28 : this.getAttribute("data-fit") === "full" ? 1390 : 1300;
     }
   });
   sized(narrow);
@@ -1667,7 +1704,7 @@ function seat(s) {
   const alone = () => s.env.player.getAttribute("data-traductor-work");
   const whileOn = alone();
 
-  const steps = ["Descargando el audio...", "Leyendo las primeras frases...", "Preparando la voz..."];
+  const steps = ["Descargando el audio...", "Leyendo el comienzo...", "Preparando la voz..."];
   const seen = steps.map((step) => {
     s.session("preparing", { hold_paused_at: 40, busy_message: step });
     s.run(600);
@@ -1723,7 +1760,7 @@ function seat(s) {
   const back = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40 });
   back.run(3000);
   back.audioButton("ours").click();
-  back.session("preparing", { hold_paused_at: 40, busy_message: "Leyendo las primeras frases..." });
+  back.session("preparing", { hold_paused_at: 40, busy_message: "Leyendo el comienzo..." });
   back.run(600);
   const wasShown = shown(back);
   back.pickDubbed(SPANISH);

@@ -1,7 +1,7 @@
 // Content script on youtube.com: the pill over the video.
 // - Controls: [▶ / ⏸] [■] | Audio: [Original | Doblado ▾ | Nuestra voz] | [Español | English] (only on
 //   a video in Spanish) | [Voz masculina | Voz femenina] | [voice ▾] | [Salida ▾] | Vol [bar] |
-//   [Subtítulos] | [↻] | [status]
+//   [Subtítulos] | [↺] | [status]
 // - What is heard is chosen here, per video: YouTube's own track in the viewer's language when the
 //   video brings one, our voices otherwise. The app is told the choice and follows it.
 // - Subtitles are YouTube's own, shown in the viewer's language; the pill only turns them on and off.
@@ -1001,12 +1001,15 @@
         z-index: 2019 !important;
       }
       #${HUD_ID}, #${HUD_ID} button { white-space: nowrap; }
+      #${HUD_ID} button {
+        font-family: inherit; /* a button brings a font of its own */
+      }
       /* A pill wider than its player: the names of its groups go first (never the mute mark). */
-      #${HUD_ID}[data-fit="compact"] {
+      #${HUD_ID}[data-fit~="compact"] {
         gap: 3px !important;
         padding: 4px 6px !important;
       }
-      #${HUD_ID}[data-fit="compact"] .tr-label:not(.tr-muted) {
+      #${HUD_ID}[data-fit~="compact"] .tr-label:not(.tr-muted) {
         display: none;
       }
       #${HUD_ID} > * { flex-shrink: 0; }
@@ -1185,8 +1188,8 @@
         align-items: center;
         gap: 6px;
         box-sizing: border-box;
-        min-width: 150px;
-        max-width: 150px;
+        min-width: 166px; /* the longest thing the app says, and its ring: tests/test_pill_texts.py */
+        max-width: 166px;
         overflow: hidden;
         flex-shrink: 0;
       }
@@ -1196,6 +1199,8 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        text-box: trim-both cap alphabetic; /* centred by its letters; what hangs below has the padding */
+        padding: 4px 0;
         font-size: 12px;
         font-weight: 700;
         color: #C4B5FD;
@@ -1224,8 +1229,17 @@
         white-space: nowrap;
         color: #34D399;
       }
-      #${HUD_ID}[data-fit="compact"] .tr-version {
+      #${HUD_ID}[data-fit~="compact"] .tr-version {
         margin: 0 3px;
+      }
+      /* Narrower still, as beside the list of videos in half a screen: its version goes, and then
+         what YouTube's own player has buttons for. */
+      #${HUD_ID}[data-fit~="tight"] .tr-version {
+        display: none;
+      }
+      #${HUD_ID}[data-fit~="bare"] [data-role="view"],
+      #${HUD_ID}[data-fit~="bare"] [data-action="toggle_cc"] {
+        display: none;
       }
       #${HUD_ID} .tr-status.tr-busy .tr-status-text { color: #FDE68A; }
       #${HUD_ID} .tr-status.tr-offline .tr-status-text { color: #FCA5A5; }
@@ -1236,12 +1250,11 @@
         border: 2px solid rgba(251, 191, 36, 0.3);
         border-top-color: #FBBF24;
         border-radius: 50%;
-        display: inline-block;
+        display: none;
         flex-shrink: 0;
-        visibility: hidden;
         animation: traductor-spin 0.75s linear infinite;
       }
-      #${HUD_ID} .tr-status.tr-busy .tr-spinner { visibility: visible; }
+      #${HUD_ID} .tr-status.tr-busy .tr-spinner { display: inline-block; }
       /* The work sign: a ring alone, in the middle of the video. A faint full ring, over it an
          arc that turns, white at its head and fading to nothing behind it, and under both a
          soft dark halo with no edge, so the ring reads on a bright frame as on a dark one. */
@@ -1573,7 +1586,8 @@
   // The band over the head, then the two ear cups.
   const HEADSET =
     "M12 3a9 9 0 0 0-9 9v6a3 3 0 0 0 3 3h1a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H5v-1a7 7 0 0 1 14 0v1h-2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1a3 3 0 0 0 3-3v-6a9 9 0 0 0-9-9z";
-  // Drawn, since a written dash sits below the middle of its circle.
+  // Drawn, since a written arrow or dash sits below the middle of its circle.
+  const AGAIN = "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z";
   const DASH = "M2.75 5.25h6.5a.75.75 0 0 1 0 1.5h-6.5a.75.75 0 0 1 0-1.5z";
 
   function buildHud() {
@@ -1683,7 +1697,8 @@
     const viewTheater = tagged(makeButton("tr-seg-btn", "set_view", "Modo cine", "Cine"), "data-view", "theater");
     const viewNormal = tagged(makeButton("tr-seg-btn", "set_view", "Modo normal", "Normal"), "data-view", "normal");
     const viewFull = tagged(makeButton("tr-seg-btn", "set_view", "Pantalla completa", "Completa"), "data-view", "full");
-    const restart = makeButton("tr-icon-btn", "restart", "Volver a empezar desde 0:00", "↻");
+    const restart = makeButton("tr-icon-btn", "restart", "Volver a empezar desde 0:00");
+    restart.appendChild(drawnIcon(24, "14", AGAIN));
 
     const status = makeEl("span", "tr-status");
     const spinner = makeEl("span", "tr-spinner");
@@ -1713,7 +1728,7 @@
     hud.appendChild(volumeLabel);
     hud.appendChild(volume);
     hud.appendChild(cc);
-    hud.appendChild(segment(viewTheater, viewNormal, viewFull));
+    hud.appendChild(tagged(segment(viewTheater, viewNormal, viewFull), "data-role", "view"));
     hud.appendChild(restart);
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(status);
@@ -1801,11 +1816,15 @@
   const HUD_INSIDE_TOP = ON_MAC ? 48 : 12;
   const HUD_WINDOW_MARGIN = 4;
   const HUD_MIN_SCALE = 0.75; // smaller than this the pill cannot be read: it is left wider than its player
-  // Whether the pill has dropped the names of its groups, and how much width that saved it.
-  let hudFit = { compact: false, saved: 0 };
+  // What the pill goes without where it has too little room, one thing after another: the names of
+  // its groups (`Audio`, `Vol`), its version, and what YouTube's own player has buttons for.
+  const HUD_FITS = ["full", "compact", "compact tight", "compact tight bare"];
+  // Which of them it is at, and how much width each one tried so far saved it.
+  let hudFit = { step: 0, saved: [0] };
 
   // Makes the pill fit `room`, the width its player leaves it: first without the names of its
-  // groups (`Audio`, `Vol`), then smaller as a whole. Returns how much smaller (1 = full size).
+  // groups, then smaller as a whole, and without more of its parts before it is too small to
+  // read. Returns how much smaller (1 = full size).
   function fitHud(hud, room) {
     if (pillSmall) {
       patchStyle(hud, "transform", ""); // the square always fits; the pill's own fit is kept for later
@@ -1815,15 +1834,26 @@
     if (!natural || room <= 0) {
       return 1;
     }
-    if (!hudFit.compact && natural > room) {
-      patchAttr(hud, "data-fit", "compact");
-      const short = Number(hud.scrollWidth) || natural;
-      hudFit = { compact: true, saved: Math.max(0, natural - short) };
-      natural = short;
-    } else if (hudFit.compact && natural + hudFit.saved <= room) {
-      patchAttr(hud, "data-fit", "full");
-      hudFit = { compact: false, saved: 0 };
+    const whole = natural + hudFit.saved[hudFit.step];
+    const goTo = (step) => {
+      patchAttr(hud, "data-fit", HUD_FITS[step]);
       natural = Number(hud.scrollWidth) || natural;
+      hudFit.step = step;
+      hudFit.saved[step] = step ? Math.max(0, whole - natural) : 0;
+    };
+    const fits = (step) => {
+      if (hudFit.saved[step] === undefined) {
+        goTo(step);
+      }
+      const width = whole - hudFit.saved[step];
+      return step ? width * HUD_MIN_SCALE <= room + HUD_WINDOW_MARGIN : width <= room;
+    };
+    let step = 0;
+    while (step < HUD_FITS.length - 1 && !fits(step)) {
+      step += 1;
+    }
+    if (step !== hudFit.step) {
+      goTo(step);
     }
     // The margin kept at each side takes a few pixels too many: letters made smaller lose their edge.
     const tooWide = natural - room > HUD_WINDOW_MARGIN;
