@@ -30,6 +30,8 @@ needs_a_mac = pytest.mark.skipif(not ON_A_MAC, reason="needs macOS itself")
 
 STAYS_OPEN = '#!/bin/bash\necho "$$|$*|$PWD|$PATH" > "{seen}"\nexec sleep 60\n'
 FAILS = '#!/bin/bash\necho "No module named traductor" >&2\nexit 1\n'
+FAILS_LATER = '#!/bin/bash\nsleep 3\necho "No audio device" >&2\nexit 1\n'
+CLOSED_BY_THE_USER = '#!/bin/bash\nsleep 3\nexit 0\n'
 
 
 class Home:
@@ -86,6 +88,22 @@ class Home:
 
     def set_up(self) -> subprocess.CompletedProcess[str]:
         return self.run(self.folder / "install-macos.command")
+
+    def still_open(self) -> subprocess.CompletedProcess[str]:
+        """What the app asks every few seconds while it is open."""
+        return self.run(self.launcher, "running")
+
+    def double_click(self) -> int:
+        """Open the Desktop's link as the Finder does; the process id of the Traductor it started."""
+        self.seen.unlink(missing_ok=True)
+        subprocess.run(["/usr/bin/open", str(self.desktop / "Traductor.app")], check=True, timeout=30)
+        assert _wait(lambda: self.seen.exists() and self.seen.read_text().strip(), 30), "Traductor was not started"
+        return int(self.seen.read_text().split("|")[0])
+
+    def app_pids(self) -> list[int]:
+        inside = str(self.app / "Contents" / "MacOS")
+        found = subprocess.run(["pgrep", "-f", inside], capture_output=True, text=True).stdout
+        return [int(pid) for pid in found.split()]
 
     @property
     def launcher(self) -> Path:
@@ -162,9 +180,59 @@ def test_another_app_with_the_same_name_is_left_alone(home):
     assert "not made by Traductor" in result.stderr
 
 
+def test_another_app_that_also_has_a_launch_script_is_left_alone(home):
+    other = home.app / "Contents" / "Resources" / "launch.sh"
+    other.parent.mkdir(parents=True)
+    other.write_text("someone else's")
+
+    assert home.set_up().returncode != 0
+
+    assert other.read_text() == "someone else's"
+
+
+def test_a_launcher_the_user_changed_stays(home):
+    changed = OLD_LAUNCHER.replace("exec", "say hello\nexec")
+    (home.desktop / "Traductor.command").write_text(changed, newline="\n")
+
+    assert home.set_up().returncode == 0
+
+    assert (home.desktop / "Traductor.command").read_text() == changed
+
+
+def test_something_else_on_the_desktop_with_the_apps_name_stays_and_is_told(home):
+    theirs = home.desktop / "Traductor.app"
+    theirs.mkdir()
+    (theirs / "notes.txt").write_text("mine")
+
+    result = home.set_up()
+
+    assert result.returncode == 0, result.stderr
+    assert [entry.name for entry in theirs.iterdir()] == ["notes.txt"]
+    assert "was left as it is" in result.stdout
+
+
+def test_an_update_cut_short_can_be_run_again(home):
+    assert home.set_up().returncode == 0
+    (home.folder / "assets" / "traductor.icns").write_bytes(b"a new icon")
+    # A deletion of the app stopped half way: part of it is gone, the rest is there.
+    home._tool(
+        "rm",
+        'for last; do :; done\n'
+        'case "$last" in */Applications/Traductor.app) /bin/rm -f "$last/Contents/Resources/launch.sh"; exit 1;; esac\n'
+        'exec /bin/rm "$@"',
+    )
+    home.set_up()
+
+    result = home.set_up()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert home.launcher.exists()
+    assert (home.app / "Contents" / "Resources" / "traductor.icns").read_bytes() == b"a new icon"
+
+
 def test_opening_the_app_starts_traductor_from_its_folder(home):
     assert home.set_up().returncode == 0
-    assert home.run(home.launcher, "running").returncode != 0
+    assert home.still_open().stdout == ""
 
     result = home.run(home.launcher)
 
@@ -174,9 +242,11 @@ def test_opening_the_app_starts_traductor_from_its_folder(home):
     assert folder.endswith("/home/Ana's Traductor")
     # Opened from the Finder there is no Terminal's PATH: ffmpeg and brew are looked for in Homebrew.
     assert path.startswith("/opt/homebrew/bin:/usr/local/bin:")
-    assert home.run(home.launcher, "running").returncode == 0
+    assert home.still_open().stdout.strip() == "yes"
     home.stop_traductor()
-    assert _wait(lambda: home.run(home.launcher, "running").returncode != 0, 10)
+    assert _wait(lambda: home.still_open().stdout == "", 10)
+    # Stopped from outside (its installer does that before an update) is not a failure to tell.
+    assert home.still_open().returncode == 0
 
 
 def test_a_traductor_that_does_not_start_says_why(tmp_path):
@@ -187,6 +257,42 @@ def test_a_traductor_that_does_not_start_says_why(tmp_path):
 
     assert result.returncode != 0
     assert "No module named traductor" in result.stderr
+
+
+def test_a_traductor_that_fails_once_open_says_why_and_only_once(tmp_path):
+    home = Home(tmp_path, FAILS_LATER)
+    assert home.set_up().returncode == 0
+    assert home.run(home.launcher).returncode == 0
+
+    seen = []
+    assert _wait(lambda: seen.append(home.still_open()) or seen[-1].stdout == "", 15)
+
+    assert seen[-1].returncode != 0
+    assert "No audio device" in seen[-1].stderr
+    assert home.still_open().returncode == 0
+
+
+def test_a_traductor_closed_by_the_user_says_nothing(tmp_path):
+    home = Home(tmp_path, CLOSED_BY_THE_USER)
+    assert home.set_up().returncode == 0
+    assert home.run(home.launcher).returncode == 0
+
+    seen = []
+    assert _wait(lambda: seen.append(home.still_open()) or seen[-1].stdout == "", 15)
+
+    assert seen[-1].returncode == 0, seen[-1].stderr
+
+
+def test_opening_it_again_keeps_the_record_of_the_time_before(tmp_path):
+    home = Home(tmp_path, FAILS)
+    assert home.set_up().returncode == 0
+    home.run(home.launcher)
+
+    home.run(home.launcher)
+
+    logs = home.path / "Library" / "Logs"
+    assert "No module named traductor" in (logs / "Traductor.log").read_text()
+    assert "No module named traductor" in (logs / "Traductor.previous.log").read_text()
 
 
 def test_an_app_whose_folder_is_gone_says_so(home):
@@ -243,35 +349,50 @@ def test_an_update_that_changes_nothing_keeps_the_same_app(home):
     assert home.app.stat().st_ino == before
 
 
+@pytest.fixture
+def open_home(home):
+    yield home
+    for pid in home.app_pids():
+        os.kill(pid, signal.SIGKILL)
+
+
 @needs_a_mac
-def test_double_clicked_it_opens_traductor_and_leaves_with_it(home):
+def test_double_clicked_it_opens_traductor_and_leaves_with_it(open_home):
+    home = open_home
     assert home.set_up().returncode == 0
-    executable = str(next((home.app / "Contents" / "MacOS").iterdir()))
 
-    def app_pids() -> list[int]:
-        found = subprocess.run(["pgrep", "-f", executable], capture_output=True, text=True).stdout
-        return [int(pid) for pid in found.split()]
+    first = home.double_click()
 
-    try:
-        subprocess.run(["/usr/bin/open", str(home.desktop / "Traductor.app")], check=True, timeout=30)
-        assert _wait(home.seen.exists, 30), "Traductor was not started"
-        first = int(home.seen.read_text().split("|")[0])
-        assert len(app_pids()) == 1
+    assert len(home.app_pids()) == 1
+    # The permissions Traductor needs (Chrome, the microphone) are asked in the app's name.
+    responsible = getattr(ctypes.CDLL(None), "responsibility_get_pid_responsible_for_pid", None)
+    if responsible is not None:
+        assert responsible(first) == home.app_pids()[0]
 
-        # The permissions Traductor needs (Chrome, the microphone) are asked in the app's name.
-        responsible = getattr(ctypes.CDLL(None), "responsibility_get_pid_responsible_for_pid", None)
-        if responsible is not None:
-            assert responsible(first) == app_pids()[0]
+    # Opened again, Traductor is started again: it takes the place of the one that was open.
+    second = home.double_click()
+    assert second != first
+    assert len(home.app_pids()) == 1
+    os.kill(first, signal.SIGTERM)
 
-        # Opened again, Traductor is started again: it takes the place of the one that was open.
-        home.seen.unlink()
-        subprocess.run(["/usr/bin/open", str(home.desktop / "Traductor.app")], check=True, timeout=30)
-        assert _wait(home.seen.exists, 30), "Traductor was not started again"
-        assert len(app_pids()) == 1
-        os.kill(first, signal.SIGTERM)
+    home.stop_traductor()
+    assert _wait(lambda: not home.app_pids(), 30), "the app stayed open without Traductor"
 
-        home.stop_traductor()
-        assert _wait(lambda: not app_pids(), 30), "the app stayed open without Traductor"
-    finally:
-        for pid in app_pids():
-            os.kill(pid, signal.SIGKILL)
+
+@needs_a_mac
+def test_updated_while_it_is_open_the_new_one_opens(open_home):
+    home = open_home
+    assert home.set_up().returncode == 0
+    before = home.double_click()
+    old_app = home.app_pids()
+    (home.folder / "assets" / "traductor.icns").write_bytes(b"a new icon")
+
+    result = home.set_up()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert home.app_pids() == []
+    assert (home.app / "Contents" / "Resources" / "traductor.icns").read_bytes() == b"a new icon"
+    os.kill(before, signal.SIGTERM)
+    home.double_click()
+    assert len(home.app_pids()) == 1
+    assert home.app_pids() != old_app

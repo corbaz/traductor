@@ -13,7 +13,7 @@ A consumer-friendly cross-platform toolbar application (**Windows** & **macOS**)
   - **Start**: Language direction, Output, Voice + Test button, YouTube Sync & On-Screen Subtitles switches, giant Start/Stop button, and printed build version (`v: yy.mmdd.hhmm`).
   - **Config & Doctor**: Real-time system readiness check (Headset, Silent Audio Driver, Browser Extension, Offline AI Cache) with 1-click fix buttons.
 - **Automatic `yy.mmdd.hhmm` versioning, Buenos Aires time (UTC-3)**: `.githooks/pre-commit` stamps `src/traductor/_version.py` and `youtube_speed_bridge/manifest.json` on every commit (`scripts/bump_version.py`), and `.githooks/pre-push` tags every push `vYY.MMDD.HHMM`. The stamp is shown as `v: 26.1220.1345` on the pill, in the control panel and in the extension's popup.
-- **Installers that fetch the app from this repository**: one file to double-click on Windows, one line in Terminal on macOS (see [Install](#install)). They set up Python 3.12 via `uv`, BlackHole 2ch on Mac, and a Desktop launcher; run again, they update the app.
+- **Installers that fetch the app from this repository**: one file to double-click on Windows, one line in Terminal on macOS (see [Install](#install)). They set up Python 3.12 via `uv`, BlackHole 2ch on Mac, and `Traductor` on the Desktop (an app on macOS); run again, they update it.
 
 ## On YouTube: the pill
 
@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/corbaz/traductor/main/installer/ins
 
 The app is installed in `~/Traductor` (its settings live apart, in `~/Library/Application Support/traductor`). With Homebrew present, BlackHole 2ch (the silent audio bridge) is installed too.
 
-From then on it opens like any other app, with no Terminal: double-click `Traductor` on the Desktop, or press Command + Space and type its name. The app itself is `~/Applications/Traductor.app`; drag it to the Dock to keep it there. The first time, macOS may ask to let Traductor control the browser or use the microphone: the first is how it pauses and resumes the video, the second how it hears the computer's sound when it translates live. If it does not open, what went wrong is in `~/Library/Logs/Traductor.log`.
+From then on it opens like any other app, with no Terminal: double-click `Traductor` on the Desktop, or press Command + Space and type its name. The app itself is `~/Applications/Traductor.app`; drag it to the Dock to keep it there. The first time, macOS may ask to let Traductor control the browser or use the microphone: the first is how it pauses and resumes the video, the second how it hears the computer's sound when it translates live. If it fails it says why; the whole record is in `~/Library/Logs/Traductor.log`, and that of the time before in `Traductor.previous.log`.
 
 **The browser extension, once per browser** — Chrome only lets an extension outside its store be added by hand. In the app's window click **Connect Browser** and follow its two steps: open `chrome://extensions`, turn on *Developer mode*, and drag in the `youtube_speed_bridge` folder the app shows. After that the extension updates itself whenever the app does.
 

@@ -2,8 +2,8 @@
 # Traductor for macOS, installed straight from its repository.
 #
 # Downloads the app, puts it in its own folder and runs the setup it brings (Python environment,
-# BlackHole, Desktop launcher, launch). Run again, it brings the latest version and keeps the
-# environment.
+# BlackHole, Traductor.app with its link on the Desktop, launch). Run again, it brings the latest
+# version and keeps the environment.
 #
 #   curl -fsSL https://raw.githubusercontent.com/corbaz/traductor/main/installer/install.sh | bash
 #
