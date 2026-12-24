@@ -65,7 +65,7 @@ Structured with **Hexagonal Architecture (Ports & Adapters)** under `src/traduct
 
 ## Install
 
-Nothing has to be installed beforehand (no Git, no Python): the installer downloads the app from this repository into its own folder, builds its Python environment, puts a `Traductor` launcher on the Desktop and starts the app. The first run takes a few minutes and needs the Internet. **Running the installer again updates the app** to the repository's latest version and keeps the environment and your settings.
+Nothing has to be installed beforehand (no Git, no Python): the installer downloads the app from this repository into its own folder, builds its Python environment, puts `Traductor` on the Desktop (a shortcut on Windows, a link to the app on macOS) and starts it. The first run takes a few minutes and needs the Internet. **Running the installer again updates the app** to the repository's latest version and keeps the environment and your settings.
 
 **Windows**
 
@@ -83,6 +83,8 @@ curl -fsSL https://raw.githubusercontent.com/corbaz/traductor/main/installer/ins
 ```
 
 The app is installed in `~/Traductor` (its settings live apart, in `~/Library/Application Support/traductor`). With Homebrew present, BlackHole 2ch (the silent audio bridge) is installed too.
+
+From then on it opens like any other app, with no Terminal: double-click `Traductor` on the Desktop, or press Command + Space and type its name. The app itself is `~/Applications/Traductor.app`; drag it to the Dock to keep it there. The first time, macOS may ask to let Traductor control the browser or use the microphone: the first is how it pauses and resumes the video, the second how it hears the computer's sound when it translates live. If it does not open, what went wrong is in `~/Library/Logs/Traductor.log`.
 
 **The browser extension, once per browser** — Chrome only lets an extension outside its store be added by hand. In the app's window click **Connect Browser** and follow its two steps: open `chrome://extensions`, turn on *Developer mode*, and drag in the `youtube_speed_bridge` folder the app shows. After that the extension updates itself whenever the app does.
 
@@ -106,7 +108,7 @@ uv run traductor
 
 Or launch directly via:
 - **Windows**: Double-click `traductor-windows.bat` (starts without keeping a console window open).
-- **macOS**: Double-click `traductor-macos.command`.
+- **macOS**: Double-click `traductor-macos.command` (keeps a Terminal window open), or run `bash installer/make-macos-app.sh .` once to get `Traductor.app`.
 
 ### CLI Diagnostics & Preloading
 

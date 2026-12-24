@@ -32,13 +32,11 @@ if [ -d ".git" ]; then
   git config core.hooksPath .githooks || true
 fi
 
-echo "[4/4] Creating Desktop launcher (Traductor.command)..."
-cat <<EOF > "$HOME/Desktop/Traductor.command"
-#!/bin/bash
-cd "$(pwd)"
-exec uv run traductor
-EOF
-chmod +x "$HOME/Desktop/Traductor.command"
+echo "[4/4] Making Traductor.app, with its link on the Desktop..."
+bash installer/make-macos-app.sh "$(pwd)"
 
-echo "Launching Traductor..."
-exec uv run traductor
+echo "Opening Traductor..."
+open "$HOME/Applications/Traductor.app"
+echo
+echo "Done! Open Traductor from the Desktop, or by its name in Spotlight (Command + Space)."
+echo "This window can be closed."
