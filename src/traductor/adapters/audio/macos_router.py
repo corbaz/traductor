@@ -194,9 +194,10 @@ class MacOsAudioRouter:
         )
         return status == 0 and size.value > 0
 
-    def _ca_find_output_device_by_name(self, name: str) -> int | None:
+    def list_device_ids(self) -> list[int]:
+        """Every audio device macOS has at this moment, by CoreAudio's own number."""
         if self._core_audio is None:
-            return None
+            return []
         addr = _AudioObjectPropertyAddress(
             _K_AUDIO_HARDWARE_PROPERTY_DEVICES,
             _K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
@@ -214,7 +215,7 @@ class MacOsAudioRouter:
             != 0
             or size.value == 0
         ):
-            return None
+            return []
 
         count = size.value // ctypes.sizeof(ctypes.c_uint32)
         arr = (ctypes.c_uint32 * count)()
@@ -229,21 +230,25 @@ class MacOsAudioRouter:
             )
             != 0
         ):
-            return None
+            return []
+        # The list may have become shorter between the two calls: `size` says what was written.
+        return [int(dev_id) for dev_id in arr[: size.value // ctypes.sizeof(ctypes.c_uint32)]]
 
+    def _ca_find_output_device_by_name(self, name: str) -> int | None:
+        device_ids = self.list_device_ids()
         target = name.strip().lower()
-        for dev_id in arr:
-            if not self._ca_has_output_streams(int(dev_id)):
+        for dev_id in device_ids:
+            if not self._ca_has_output_streams(dev_id):
                 continue
-            dev_name = self._ca_get_device_name(int(dev_id))
+            dev_name = self._ca_get_device_name(dev_id)
             if dev_name and dev_name.strip().lower() == target:
-                return int(dev_id)
-        for dev_id in arr:
-            if not self._ca_has_output_streams(int(dev_id)):
+                return dev_id
+        for dev_id in device_ids:
+            if not self._ca_has_output_streams(dev_id):
                 continue
-            dev_name = self._ca_get_device_name(int(dev_id))
+            dev_name = self._ca_get_device_name(dev_id)
             if dev_name and target in dev_name.strip().lower():
-                return int(dev_id)
+                return dev_id
         return None
 
     def is_default_output_silenced(self) -> bool | None:

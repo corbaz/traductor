@@ -7,6 +7,7 @@ import threading
 
 import sounddevice as sd
 
+from traductor.adapters.audio.macos_router import MacOsAudioRouter
 from traductor.application.headset_matcher import is_virtual_audio_device
 from traductor.domain.models import AudioEndpoint
 
@@ -49,11 +50,17 @@ def _load_windows_system_device_map() -> tuple[dict[str, str], dict[str, str]]:
 class SystemAudioDeviceCatalog:
     """Discovers clean native OS audio endpoints and Windows WASAPI Loopback sources."""
 
+    _core_audio: MacOsAudioRouter | None = None  # macOS only, opened when first needed
+
     def get_os_hotplug_fingerprint(self) -> frozenset[str]:
         """Lightweight non-cached OS endpoint fingerprint (<2ms) to detect Bluetooth hot-plugs."""
         if sys.platform == "win32":
             render_guids, capture_guids = _load_windows_system_device_map()
             return frozenset(render_guids.values()) | frozenset(capture_guids.values())
+        if sys.platform == "darwin":
+            if self._core_audio is None:
+                self._core_audio = MacOsAudioRouter()
+            return frozenset(f"ca:{dev_id}" for dev_id in self._core_audio.list_device_ids())
         return frozenset()
 
     @staticmethod

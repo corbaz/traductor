@@ -34,6 +34,7 @@ from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.headset_matcher import (
     detect_newly_connected_profile,
     discover_capture_sinks,
+    is_headset,
     match_headset_profiles,
 )
 from traductor.application.model_manager import (
@@ -527,13 +528,19 @@ class TraductorTrayApp:
 
         # If a brand-new Bluetooth/USB headset just connected, auto-select it cleanly!
         newly_connected = detect_newly_connected_profile(prev_profiles, self._profiles)
-        if newly_connected is not None:
+        if newly_connected and not is_headset(newly_connected) and self._headset_in_use():
+            newly_connected = None  # a screen that is turned on does not take the headset's place
+        picked = newly_connected
+        if not prev_profiles:
+            # The app is starting: a headset may have connected while it was closed.
+            picked = self._headset_the_system_plays_on()
+        if picked is not None:
             self._set_config(
-                selected_profile_id=newly_connected.profile_id,
-                headset_output_id=newly_connected.output_device_id,
-                headset_output_name=newly_connected.output_device_name,
-                headset_mic_id=newly_connected.mic_device_id,
-                headset_mic_name=newly_connected.mic_device_name,
+                selected_profile_id=picked.profile_id,
+                headset_output_id=picked.output_device_id,
+                headset_output_name=picked.output_device_name,
+                headset_mic_id=picked.mic_device_id,
+                headset_mic_name=picked.mic_device_name,
             )
 
         chosen_headset = self._resolve_selected_headset()
@@ -552,8 +559,22 @@ class TraductorTrayApp:
 
         if newly_connected is not None:
             self._on_info_ui(f"New headset connected & selected: {newly_connected.display_name}")
+            if is_headset(newly_connected):
+                self._give_system_sound_to(newly_connected)
         elif force_rescan:
             self._on_info_ui(f"Devices refreshed ({len(self._profiles)} outputs ready)")
+
+    def _headset_in_use(self) -> bool:
+        chosen = self._config.selected_profile_id
+        return any(p.profile_id == chosen and is_headset(p) for p in self._profiles)
+
+    def _headset_the_system_plays_on(self) -> HeadsetProfile | None:
+        """The system's own output when it is a headset; an output chosen by hand is the system's too."""
+        name = str(self._router.get_default_output_device_name() or "").strip()
+        return next(
+            (p for p in self._profiles if p.output_device_name.strip() == name and is_headset(p)),
+            None,
+        )
 
     def _active_status(self) -> SessionStatus:
         if self._yt_orchestrator.status in (SessionStatus.ACTIVE, SessionStatus.PREPARING):
@@ -1027,8 +1048,10 @@ class TraductorTrayApp:
         """An output picked in the window, in the tray or on the pill: ours, and the system's too."""
         self._sync_selection_from_window()
         headset = self._window.selected_headset()
-        if headset is None:
-            return
+        if headset is not None:
+            self._give_system_sound_to(headset)
+
+    def _give_system_sound_to(self, headset: HeadsetProfile) -> None:
         try:
             # The video's own sound is played by the browser on the system's default output.
             followed = self._route_guard.give_system_sound_to(headset)

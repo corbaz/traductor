@@ -26,6 +26,8 @@ _ROLE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_HEADSET_WORDS = ("headset", "headphone", "auricular", "airpods", "buds")
+_SPEAKER_WORDS = ("speaker", "altavoz", "altavoces")
 
 
 def is_virtual_audio_device(endpoint: AudioEndpoint) -> bool:
@@ -59,7 +61,7 @@ def _headset_priority(display_name: str, has_mic: bool) -> tuple[int, str]:
     lowered = display_name.lower()
     headset_hint = any(
         kw in lowered
-        for kw in ("headset", "headphone", "auricular", "airpods", "buds", "usb", "g432", "gaming")
+        for kw in (*_HEADSET_WORDS, "usb", "g432", "gaming")
     )
     score = 0
     if has_mic:
@@ -67,6 +69,17 @@ def _headset_priority(display_name: str, has_mic: bool) -> tuple[int, str]:
     if headset_hint:
         score -= 1
     return (score, lowered)
+
+
+def is_headset(profile: HeadsetProfile) -> bool:
+    """Whether this output is worn, not a speaker or a screen, as its names and microphone tell.
+
+    macOS gives a Bluetooth headset's bare name ("MINISO X15PRO"): only its microphone tells it.
+    """
+    names = f"{profile.display_name} {profile.output_device_name}".lower()
+    if any(word in names for word in _HEADSET_WORDS):
+        return True
+    return profile.has_paired_microphone and not any(word in names for word in _SPEAKER_WORDS)
 
 
 def match_headset_profiles(endpoints: Iterable[AudioEndpoint]) -> list[HeadsetProfile]:
