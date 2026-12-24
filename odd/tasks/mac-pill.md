@@ -21,9 +21,9 @@ Branch: `feat/mac-pill` (from `main` at `d77591f`) | Delivery: `ask-on-risk` (pu
 - [ ] **T3** (S1) | Route: inline | the user compares the pill on the Mac; `Nuestra voz` cannot be tried on that machine (L4).
 - [x] **T4** (S4) | Route: inline | `get_os_hotplug_fingerprint` on macOS, `is_headset`, `refresh_devices`. Evidence: L5. Not seen on a Mac yet.
 - [x] **T5** (S5) | Route: inline | `setPillSmall`, `placeHud`, `fitHud`, `buildHud` in `youtube_speed_bridge/content.js`. Evidence: L6.
-- [x] **T6** (S6) | Route: inline | `buildHud` in `youtube_speed_bridge/content.js`, README. Evidence: L8.
-- [ ] **T7** (S7) | Route: inline | `tests/simulated_video.py`, used by the three tests that ran a video faster than real time. Evidence: L9.
-- [ ] **T8** (S8) | Route: inline | fast-forward `main` to this branch once the CI passes on both systems, push.
+- [x] **T6** (S6) | Route: inline | `buildHud` in `youtube_speed_bridge/content.js`, README. Commit `676eafb`. Evidence: L8.
+- [x] **T7** (S7) | Route: inline | `tests/simulated_video.py`, used by the three tests that ran a video faster than real time. Commit `c3c95a2`. Evidence: L9, L10.
+- [x] **T8** (S8) | Route: inline | fast-forward `main` to this branch once the CI passes on both systems, push. Evidence: L10; this commit being in `main`.
 
 ## Log
 
@@ -36,3 +36,4 @@ Branch: `feat/mac-pill` (from `main` at `d77591f`) | Delivery: `ask-on-risk` (pu
 - **L7** (2026-12-24). CI of `c6d8ca6`: Windows passed; macOS never ran (GitHub had no Mac to give in 15 minutes and cancelled the job). The user's Mac still has the extension of 26.1223.1449, so none of this branch is on it yet.
 - **L8** (2026-12-24, user, verbatim): "si anduvo achicimas barra que se llamae Minimizar, arrelegla la fa falla de mac y documenta luego y pushea a main ya asi queda para multiplataforma". The user tried the button and it worked. The name: RED (1 failed) then GREEN.
 - **L9** (2026-12-24). CI of `0989b34`: Windows passed; macOS 35 passed, 1 failed, `test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segments`; `main` failed there too before this branch, once together with `test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookaheads`. Cause: the tests, not the dub. They ran a real clock at 10 and 25 times its speed, so every moment the machine lost counted as many in the video. Measured on Windows: with 50 ms more per sentence, the video gets 4 s ahead, the dub passes that sentence over (which is right after a jump) and the test waits in vain for ten. That GitHub's Mac loses that much was not measured there; the failure has the same form. Now the video moves only by what the dub waits for and says. With sleeps up to 0.4 s late the tests pass; with the dub's pacing taken out, or one more pause put in, they fail. The drift test went from about 4 s to 0.1 s, and its margin for the timer (0.45 s) is gone.
+- **L10** (2026-12-24). CI of `676eafb` (run 51580071656): macOS 36 passed, 14 skipped; Windows 39 passed, 11 skipped: the first run of this branch that passes on both. The branch goes into `main` by fast-forward. Still open: T3, the user's look at the pill on the Mac.
