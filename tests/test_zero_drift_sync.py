@@ -1,9 +1,9 @@
 import threading
-import time
 from pathlib import Path
 
 import numpy as np
 
+from tests.simulated_video import SimulatedVideo
 from traductor.adapters.audio.dsp import time_stretch_pitch_preserving, trim_audio_silence
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.transcript_fetcher import (
@@ -14,7 +14,7 @@ from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.youtube_prebuffer_orchestrator import (
     YoutubePreBufferOrchestrator,
 )
-from traductor.domain.models import CaptureSink, HeadsetProfile, MediaClockSnapshot
+from traductor.domain.models import CaptureSink, HeadsetProfile
 from traductor.domain.ports import FloatAudio
 
 
@@ -59,49 +59,19 @@ def test_trim_silence_and_pitch_preserving_time_stretch_fit_exact_duration() -> 
 
 def test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segments(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     from tests.test_session_orchestrator import FakeRouter
 
-    speed_factor = 10.0  # Simulate 40s of dense video in ~4s real wall time!
     finished_all = threading.Event()
     drift_samples: list[float] = []
 
-    class FastSimulatedMedia:
-        def __init__(self) -> None:
-            self.is_playing = True
-            self.pos = 0.0
-            self._wall = time.monotonic()
-
-        def pause_media(self) -> bool:
-            if self.is_playing:
-                self.pos = self.current_pos()
-                self.is_playing = False
-            return True
-
-        def resume_media(self) -> bool:
-            if not self.is_playing:
-                self._wall = time.monotonic()
-                self.is_playing = True
-            return True
-
-        def current_pos(self) -> float:
-            if not self.is_playing:
-                return self.pos
-            return self.pos + (time.monotonic() - self._wall) * speed_factor
-
-        def get_media_clock(self, include_url: bool = False) -> MediaClockSnapshot | None:
-            del include_url
-            return MediaClockSnapshot(
-                app_id="Chrome",
-                title="Fast Talker Benchmark",
-                artist="Channel",
-                position_sec=self.current_pos(),
-                duration_sec=80.0,
-                is_playing=self.is_playing,
-                source_url="https://www.youtube.com/watch?v=tcb5q_6jwvY",
-            )
-
-    media = FastSimulatedMedia()
+    video = SimulatedVideo(
+        monkeypatch,
+        title="Fast Talker Benchmark",
+        duration_sec=80.0,
+        source_url="https://www.youtube.com/watch?v=tcb5q_6jwvY",
+    )
 
     # 10 consecutive tight 4.0s sentences (40s total video) where raw Spanish TTS @0.95 is 5.8s!
     cues = [
@@ -143,17 +113,12 @@ def test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segment
 
     played_count = 0
 
-    class RealtimeSimulatedPlayback:
+    class SimulatedPlayback:
         def play_pcm(self, output_device_id: str, samples: FloatAudio, sample_rate: int) -> None:
             nonlocal played_count
             del output_device_id
-            expected_start = played_count * 4.0
-            actual_video_now = media.current_pos()
-            drift_samples.append(actual_video_now - expected_start)
-
-            # Sleep proportional to real audio duration divided by speed_factor
-            audio_dur_sec = samples.shape[0] / float(sample_rate)
-            time.sleep(audio_dur_sec / speed_factor)
+            drift_samples.append(video.position_sec - played_count * 4.0)
+            video.advance(samples.shape[0] / float(sample_rate))
             played_count += 1
             if played_count >= 10:
                 finished_all.set()
@@ -165,8 +130,8 @@ def test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segment
     guard = AudioRouteGuard(router=FakeRouter(), config_store=store)
     orch = YoutubePreBufferOrchestrator(
         route_guard=guard,
-        playback_stream=RealtimeSimulatedPlayback(),
-        media_transport=media,
+        playback_stream=SimulatedPlayback(),
+        media_transport=video,
         transcript_fetcher=DenseFetcher(),
         mt_provider=WordyMt,
         tts_provider=LongSpanishTts,
@@ -191,13 +156,12 @@ def test_closed_loop_orchestrator_prevents_cumulative_drift_over_20_fast_segment
     )
 
     orch.start(youtube_url="", headset=headset, sink=sink)
-    assert finished_all.wait(timeout=8.0)
+    assert finished_all.wait(timeout=30.0)
     orch.stop()
 
     # Speech 45% longer than its place, ten sentences in a row: left alone it would end 18 s late.
-    # Every sentence is still spoken, none starts more than the planner's hard limit late (2.0 s,
-    # plus the 15.6 ms Windows timer quantum, which is 0.16 s at this 10x simulated speed), and
-    # the delay does not keep growing.
+    # Every sentence is still spoken, none starts more than the planner's hard limit late (2.0 s),
+    # and the delay does not keep growing.
     assert len(drift_samples) == 10
-    assert max(abs(d) for d in drift_samples) < 2.0 + 0.45
+    assert max(abs(d) for d in drift_samples) < 2.0
     assert drift_samples[-1] <= max(drift_samples[:6]) + 0.45

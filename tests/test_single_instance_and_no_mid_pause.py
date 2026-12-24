@@ -2,11 +2,11 @@ import json
 from pathlib import Path
 import sys
 import threading
-import time
 import urllib.request
 
 import numpy as np
 
+from tests.simulated_video import SimulatedVideo
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.speed_bridge import (
     YoutubeSpeedBridgeServer,
@@ -15,7 +15,7 @@ from traductor.adapters.youtube.speed_bridge import (
 from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.youtube_prebuffer_orchestrator import YoutubePreBufferOrchestrator
-from traductor.domain.models import CaptureSink, HeadsetProfile, MediaClockSnapshot
+from traductor.domain.models import CaptureSink, HeadsetProfile
 from traductor.domain.ports import FloatAudio
 
 
@@ -44,50 +44,18 @@ def test_speed_bridge_enforces_exclusive_port_and_supports_graceful_shutdown_rep
 
 def test_youtube_prebuffer_never_pauses_video_mid_sentence_even_on_wordy_overflow(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     from tests.test_session_orchestrator import FakeRouter
 
     done = threading.Event()
 
-    class CountingMedia:
-        def __init__(self) -> None:
-            self.is_playing = True
-            self.pos = 0.0
-            self._wall = time.monotonic()
-            self.pause_calls = 0
-            self.resume_calls = 0
-
-        def pause_media(self) -> bool:
-            if self.is_playing:
-                self.pos = self.now_pos()
-                self.is_playing = False
-            self.pause_calls += 1
-            return True
-
-        def resume_media(self) -> bool:
-            if not self.is_playing:
-                self._wall = time.monotonic()
-                self.is_playing = True
-            self.resume_calls += 1
-            return True
-
-        def now_pos(self) -> float:
-            if not self.is_playing:
-                return self.pos
-            return self.pos + (time.monotonic() - self._wall) * 8.0
-
-        def get_media_clock(self) -> MediaClockSnapshot:
-            return MediaClockSnapshot(
-                app_id="Chrome",
-                title="Continuous Video",
-                artist="YT",
-                position_sec=self.now_pos(),
-                duration_sec=40.0,
-                is_playing=self.is_playing,
-                source_url="https://www.youtube.com/watch?v=6xXjHM3V1zM",
-            )
-
-    media = CountingMedia()
+    video = SimulatedVideo(
+        monkeypatch,
+        title="Continuous Video",
+        duration_sec=40.0,
+        source_url="https://www.youtube.com/watch?v=6xXjHM3V1zM",
+    )
 
     class TwoDenseCuesFetcher:
         def fetch_english_cues(self, url: str, expected_duration_sec=None):
@@ -111,8 +79,7 @@ def test_youtube_prebuffer_never_pauses_video_mid_sentence_even_on_wordy_overflo
         def play_pcm(self, output_device_id: str, samples: FloatAudio, sample_rate: int) -> None:
             nonlocal played
             del output_device_id
-            dur = samples.shape[0] / float(sample_rate)
-            time.sleep(dur / 8.0)
+            video.advance(samples.shape[0] / float(sample_rate))
             played += 1
             if played >= 2:
                 done.set()
@@ -129,7 +96,7 @@ def test_youtube_prebuffer_never_pauses_video_mid_sentence_even_on_wordy_overflo
     orch = YoutubePreBufferOrchestrator(
         route_guard=guard,
         playback_stream=SimPlayback(),
-        media_transport=media,
+        media_transport=video,
         transcript_fetcher=TwoDenseCuesFetcher(),
         mt_provider=SimpleMt,
         tts_provider=ExtraLongSpanishTts,
@@ -140,9 +107,9 @@ def test_youtube_prebuffer_never_pauses_video_mid_sentence_even_on_wordy_overflo
     sink = CaptureSink("sd:2", "CABLE Input", "sd:3", "CABLE Output", "virtual_cable", "sys-2")
 
     orch.start(youtube_url="", headset=headset, sink=sink)
-    assert done.wait(timeout=5.0)
+    assert done.wait(timeout=30.0)
     orch.stop()
 
     # Video MUST pause ONLY ONCE during initial pre-buffering, NEVER mid-sentence!
-    assert media.pause_calls == 1
-    assert media.resume_calls == 1
+    assert video.events.count("pause_video") == 1
+    assert video.events.count("resume_video") == 1

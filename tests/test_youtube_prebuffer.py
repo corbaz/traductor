@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
+from tests.simulated_video import SimulatedVideo
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.transcript_fetcher import (
     RawSubtitleCue,
@@ -65,54 +66,15 @@ today's software architecture tutorial.
 
 def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookaheads(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     from tests.test_session_orchestrator import FakeRouter
 
-    events_log: list[str] = []
     played_cues: list[str] = []
     all_three_played = threading.Event()
 
-    class SimulatedClockMedia:
-        def __init__(self) -> None:
-            self.is_playing = True
-            self.pos = 0.0
-            self._play_wall = time.monotonic()
-            self.pause_count = 0
-            self.resume_count = 0
-
-        def pause_media(self) -> bool:
-            if self.is_playing:
-                self.pos = self.current_pos()
-                self.is_playing = False
-            self.pause_count += 1
-            events_log.append("pause_video")
-            return True
-
-        def resume_media(self) -> bool:
-            if not self.is_playing:
-                self._play_wall = time.monotonic()
-                self.is_playing = True
-            self.resume_count += 1
-            events_log.append("resume_video")
-            return True
-
-        def current_pos(self) -> float:
-            if not self.is_playing:
-                return self.pos
-            # Fast-forward simulated video clock at 25x speed so a 26s video runs in ~1s!
-            return self.pos + (time.monotonic() - self._play_wall) * 25.0
-
-        def get_media_clock(self) -> MediaClockSnapshot | None:
-            return MediaClockSnapshot(
-                app_id="Chrome",
-                title="Demo Video",
-                artist="Channel",
-                position_sec=self.current_pos(),
-                duration_sec=40.0,
-                is_playing=self.is_playing,
-            )
-
-    media = SimulatedClockMedia()
+    video = SimulatedVideo(monkeypatch, title="Demo Video", duration_sec=40.0)
+    events_log = video.events
 
     class FakeFetcher:
         def fetch_english_cues(
@@ -145,7 +107,8 @@ def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookah
 
     class FakePlayback:
         def play_pcm(self, output_device_id: str, samples: FloatAudio, sample_rate: int) -> None:
-            del output_device_id, samples, sample_rate
+            del output_device_id
+            video.advance(samples.shape[0] / float(sample_rate))
             played_cues.append("played")
             if len(played_cues) >= 3:
                 all_three_played.set()
@@ -160,7 +123,7 @@ def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookah
     orch = YoutubePreBufferOrchestrator(
         route_guard=guard,
         playback_stream=FakePlayback(),
-        media_transport=media,
+        media_transport=video,
         transcript_fetcher=FakeFetcher(),
         mt_provider=FakeBatchMt,
         tts_provider=FakeTts,
@@ -191,12 +154,12 @@ def test_youtube_prebuffer_pauses_once_buffers_20s_plays_continuously_and_lookah
         sink=sink,
     )
 
-    assert all_three_played.wait(timeout=4.0)
+    assert all_three_played.wait(timeout=30.0)
     orch.stop()
 
     # Video must have paused ONLY ONCE at startup to fill the 20s buffer, then resumed once!
-    assert media.pause_count == 1
-    assert media.resume_count == 1
+    assert events_log.count("pause_video") == 1
+    assert events_log.count("resume_video") == 1
     # First two cues (0.5s and 8.0s, inside 20s buffer) were translated BEFORE resume_video!
     resume_idx = events_log.index("resume_video")
     assert "translate:First " in events_log[:resume_idx]
