@@ -11,4 +11,4 @@ FIXED_FONT = "Menlo" if ON_A_MAC else "Consolas"
 
 def with_fonts(style: str) -> str:
     """A style sheet with its `@ui-font` and `@fixed-font` written out."""
-    return style.replace("@ui-font", f"'{UI_FONT}', sans-serif").replace("@fixed-font", f"'{FIXED_FONT}', monospace")
+    return style.replace("@ui-font", f"'{UI_FONT}'").replace("@fixed-font", f"'{FIXED_FONT}'")

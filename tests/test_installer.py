@@ -6,7 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -68,7 +70,7 @@ def _bash() -> str | None:
 
 
 def _run_macos(
-    install_dir: Path, source: Path, tmp_path: Path, setup: bool = False
+    install_dir: Path, source: Path, tmp_path: Path, setup: bool = False, address: str = "http://127.0.0.1:9"
 ) -> subprocess.CompletedProcess[str]:
     bash = _bash()
     assert bash is not None
@@ -76,6 +78,7 @@ def _run_macos(
     env["TRADUCTOR_DIR"] = install_dir.as_posix()
     env["TRADUCTOR_SOURCE"] = source.as_posix()
     env["TRADUCTOR_SKIP_SETUP"] = "" if setup else "1"
+    env["TRADUCTOR_ADDRESS"] = address  # never the Traductor open on the machine the tests run on
     has_unzip = subprocess.run([bash, "-c", "command -v unzip"], capture_output=True).returncode == 0
     if not has_unzip:
         # A Windows shell without unzip: stand in for it with the system's own tar, which reads zips.
@@ -406,6 +409,39 @@ def test_macos_the_running_copy_is_gone_before_its_files_are(tmp_path, monkeypat
     looked = found.read_text().split()
     assert len(looked) >= 3 and set(looked) == {"whole"}
     assert len(asked.read_text().split("\n")) - 1 == asked_to_stop
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_the_open_traductor_is_asked_to_close_whatever_its_process_is_called(tmp_path):
+    # With Homebrew's Python the process does not carry the folder's name, and pkill misses it.
+    files = _app_files("26.0101.0000")
+    files["install-macos.command"] = "#!/bin/bash\necho the setup ran\n"
+    source = _make_download(tmp_path / "download.zip", files)
+    target = tmp_path / "Traductor"
+    assert _run_macos(target, source, tmp_path).returncode == 0
+    seen: list[str] = []
+
+    class Traductor(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            seen.append(f"{self.command} {self.path} {'whole' if (target / 'pyproject.toml').exists() else 'emptied'}")
+            # Asked to close, it still answers twice; then it is gone.
+            self.send_response(200 if len(seen) < 4 else 500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Traductor) as open_one:
+        threading.Thread(target=open_one.serve_forever, daemon=True).start()
+        result = _run_macos(target, source, tmp_path, setup=True, address=f"http://127.0.0.1:{open_one.server_port}")
+        open_one.shutdown()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert seen == ["POST /shutdown whole"] + ["GET /health whole"] * 3
+    assert "the setup ran" in result.stdout
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")

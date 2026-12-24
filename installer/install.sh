@@ -8,7 +8,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/corbaz/traductor/main/installer/install.sh | bash
 #
 # Settings, as environment variables: TRADUCTOR_DIR (the folder), TRADUCTOR_SOURCE (a zip or a
-# URL), TRADUCTOR_SKIP_SETUP (anything: only put the files in place).
+# URL), TRADUCTOR_SKIP_SETUP (anything: only put the files in place), TRADUCTOR_ADDRESS (where the
+# Traductor that is open answers).
 set -euo pipefail
 
 stop_install() {
@@ -79,14 +80,24 @@ main() {
   [ -n "$root" ] || stop_install "The download is not Traductor. Nothing was changed."
 
   echo "[2/3] Installing into $install_dir ..."
-  # A copy of the app running from this folder is stopped before its files are replaced.
+  # The Traductor that is open is closed before its files are replaced; the setup opens the new one.
+  # It is asked at its own local address: with some Pythons (Homebrew's) its process does not carry
+  # this folder's name, and is not found below.
+  local address="${TRADUCTOR_ADDRESS:-http://127.0.0.1:18765}" patience=50
+  if [ -z "$skip_setup" ] && curl -fs --noproxy '*' -m 3 -X POST -d '{}' "$address/shutdown" >/dev/null 2>&1; then
+    while [ "$patience" -gt 0 ] && curl -fs --noproxy '*' -m 1 "$address/health" >/dev/null 2>&1; do
+      patience=$((patience - 1))
+      sleep 0.2
+    done
+  fi
+  # So is a copy of the app that runs from this folder and does not answer there.
   # The folder's name is matched as written: pkill reads a pattern, so its special characters are escaped.
   if command -v pkill >/dev/null 2>&1; then
     local running
     running="$(printf '%s' "$install_dir/.venv/" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
     pkill -f "$running" >/dev/null 2>&1 || true
     # It gives the Mac's sound back before it ends, so it is waited for; ended if it does not.
-    local patience=50
+    patience=50
     while pgrep -f "$running" >/dev/null 2>&1; do
       patience=$((patience - 1))
       if [ "$patience" -eq 0 ]; then

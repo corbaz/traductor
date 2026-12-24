@@ -28,7 +28,7 @@ from traductor.domain.models import (
     TranslationDirection,
     TranslationEvent,
 )
-from traductor.ui.fonts import with_fonts
+from traductor.ui.fonts import ON_A_MAC, with_fonts
 
 
 def _clamp_preview_line(prefix: str, text: str, max_chars: int = 78) -> str:
@@ -237,7 +237,7 @@ class ControlPanelWindow(QWidget):
         footer = QHBoxLayout()
         self.version_label = QLabel(f"v: {APP_VERSION}")
         self.version_label.setObjectName("VersionLabel")
-        tray_note = QLabel("  •  Minimizes to system tray on close")
+        tray_note = QLabel(f"  •  Closing it leaves Traductor in the {'menu bar' if ON_A_MAC else 'system tray'}")
         tray_note.setObjectName("DetailLabel")
         quit_btn = self._make_secondary_button("Quit App", self._on_quit)
         footer.addWidget(self.version_label)
@@ -498,11 +498,11 @@ class ControlPanelWindow(QWidget):
 
         ts_suffix = f" (checked at {checked_at})" if checked_at else ""
         if warn_count == 0:
-            self.doctor_summary_label.setText(f"\u2713 All systems ready{ts_suffix}")
+            self.doctor_summary_label.setText(f"\u2713  All systems ready{ts_suffix}")
             self.doctor_summary_label.setObjectName("DoctorOk")
         else:
             self.doctor_summary_label.setText(
-                f"\u2717 {warn_count} item(s) need attention{ts_suffix}"
+                f"\u2717  {warn_count} item(s) need attention{ts_suffix}"
             )
             self.doctor_summary_label.setObjectName("DoctorWarn")
         self.doctor_summary_label.style().unpolish(self.doctor_summary_label)
