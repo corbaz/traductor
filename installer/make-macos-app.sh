@@ -9,22 +9,25 @@
 set -euo pipefail
 
 folder="$(cd "$1" && pwd)"
+made_here() {
+  grep -qs "^# Written by make-macos-app.sh" "$1/Contents/Resources/launch.sh"
+}
+
 # The Mac's own Applications folder is the one its Apps menu and its Finder show. An account that
-# may not write there, or not on another account's Traductor, gets the app in its own.
+# may not write there, or not on another account's Traductor, gets the app in its own; so does one
+# where another app has that name there.
 shared="${TRADUCTOR_APPLICATIONS:-/Applications}"
 own="$HOME/Applications"
 place="$shared"
-if [ ! -w "$shared" ] || { [ -e "$shared/Traductor.app" ] && [ ! -w "$shared/Traductor.app" ]; }; then
+if [ ! -w "$shared" ]; then
+  place="$own"
+elif [ -e "$shared/Traductor.app" ] && { [ ! -w "$shared/Traductor.app" ] || ! made_here "$shared/Traductor.app"; }; then
   place="$own"
 fi
 app="$place/Traductor.app"
 earlier_app="$own/Traductor.app"
 link="$HOME/Desktop/Traductor.app"
 old_launcher="$HOME/Desktop/Traductor.command"
-
-made_here() {
-  grep -qs "^# Written by make-macos-app.sh" "$1/Contents/Resources/launch.sh"
-}
 
 if [ -e "$app" ] && ! made_here "$app"; then
   echo "ERROR: $app was not made by Traductor. It was left as it is." >&2
@@ -114,6 +117,13 @@ read -r pid run traductor 2>/dev/null < "$state.pid" || true
 is_open() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
+# Its note goes once it ended, unless it is already the one of a Traductor opened after it.
+forget() {
+  local noted=""
+  read -r noted _ 2>/dev/null < "$state.pid" || true
+  [ "$noted" != "$pid" ] || rm -f "$state.pid"
+  rm -f "$state.$run.status"
+}
 
 case "${1:-start}" in
   running) # Says "yes" while Traductor is open, nothing once it was closed, and fails if it failed.
@@ -123,7 +133,7 @@ case "${1:-start}" in
       exit 0
     fi
     status="$(cat "$state.$run.status" 2>/dev/null || echo 0)"
-    rm -f "$state.pid" "$state.$run.status"
+    forget
     fail_unless_closed "$status"
     exit
     ;;
@@ -140,7 +150,7 @@ case "${1:-start}" in
       fi
       sleep 0.2
     done
-    rm -f "$state.pid" "$state.$run.status"
+    forget
     exit 0
     ;;
   show) # Shows the window of the one that is open; with none, one is started.
@@ -151,6 +161,8 @@ case "${1:-start}" in
     ;;
 esac
 
+# What was noted of an earlier one goes: its number may be another program's by now.
+rm -f "$state.pid" "$state".*.status "$state".*.started
 python="$folder/.venv/bin/python"
 if [ ! -x "$python" ]; then
   echo "Traductor is no longer in $folder. Run its installer again." >&2
@@ -163,27 +175,32 @@ cd "$folder" || exit 1
 if [ -f "$log" ]; then
   mv -f "$log" "$HOME/Library/Logs/Traductor.previous.log"
 fi
-# What was noted of an earlier one goes: its number may be another program's by now.
-rm -f "$state.pid" "$state".*.status "$state".*.started
+run=$$
 {
   # Asked to show its window before it listens, Traductor lets it pass: unheard, that would end it.
   trap '' USR1
   TRADUCTOR_APP=1 "$python" -m traductor &
-  echo "$!" > "$state.$$.started"
+  echo "$!" > "$state.$run.started"
   wait "$!"
-  echo "$?" > "$state.$$.status"
+  echo "$?" > "$state.$run.status"
 } > "$log" 2>&1 < /dev/null &
 pid=$!
+# Noted at once, so that it can be closed while it is still starting.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ ! -s "$state.$run.started" ] || break
+  sleep 0.1
+done
+traductor="$(cat "$state.$run.started" 2>/dev/null || true)"
+rm -f "$state.$run.started"
+echo "$pid $run $traductor" > "$state.pid"
+# One that cannot start ends within moments, and that is told.
 sleep 2
-traductor="$(cat "$state.$$.started" 2>/dev/null || true)"
-rm -f "$state.$$.started"
 if ! is_open; then
-  status="$(cat "$state.$$.status" 2>/dev/null || echo 0)"
-  rm -f "$state.$$.status"
+  status="$(cat "$state.$run.status" 2>/dev/null || echo 0)"
+  forget
   fail_unless_closed "$status"
   exit
 fi
-echo "$pid $$ $traductor" > "$state.pid"
 LAUNCH
 } > "$resources/launch.sh"
 

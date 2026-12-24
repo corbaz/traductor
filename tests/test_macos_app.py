@@ -15,6 +15,7 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -258,8 +259,23 @@ def test_another_app_with_the_same_name_is_left_alone(home):
 
     result = home.set_up()
 
-    assert result.returncode != 0
+    # As when the folder cannot be written in: Traductor goes to the user's own.
+    assert result.returncode == 0, result.stdout + result.stderr
     assert other.read_text() == "someone else's"
+    assert (home.own_applications / "Traductor.app" / "Contents" / "Resources" / "launch.sh").exists()
+    assert home.opened.read_text().strip().endswith("/home/Applications/Traductor.app")
+
+
+def test_with_another_app_of_that_name_in_both_places_nothing_is_touched(home):
+    others = [folder / "Traductor.app" / "Contents" / "Info.plist" for folder in (home.applications, home.own_applications)]
+    for other in others:
+        other.parent.mkdir(parents=True)
+        other.write_text("someone else's")
+
+    result = home.set_up()
+
+    assert result.returncode != 0
+    assert [other.read_text() for other in others] == ["someone else's"] * 2
     assert "not made by Traductor" in result.stderr
 
 
@@ -268,9 +284,47 @@ def test_another_app_that_also_has_a_launch_script_is_left_alone(home):
     other.parent.mkdir(parents=True)
     other.write_text("someone else's")
 
-    assert home.set_up().returncode != 0
+    assert home.set_up().returncode == 0
 
     assert other.read_text() == "someone else's"
+
+
+def test_closing_the_app_while_traductor_is_still_starting_closes_it(home):
+    home.set_up()
+    starting = threading.Thread(target=home.run, args=(home.launcher, "start"))
+    starting.start()
+    assert _wait(home.seen.exists, 10)
+    time.sleep(0.3)
+
+    home.quit()
+    starting.join()
+
+    assert home.noted("closed") == ["closed"]
+    assert home.still_open().stdout.strip() == ""
+
+
+def test_an_app_whose_traductor_is_gone_does_not_take_another_program_for_it(home):
+    home.set_up()
+    home.run(home.launcher, "start")
+    note = home.path / "traductor-app.pid"
+    left_behind = note.read_text()
+    home.quit()
+    # The Mac was turned off with Traductor open: its note stayed, and its number is another's now.
+    another = Home(home.path.parent / "another")
+    another.set_up()
+    another.run(another.launcher, "start")
+    number = (another.path / "traductor-app.pid").read_text()
+    assert left_behind.split()[0] != number.split()[0]
+    note.write_text(number)
+    shutil.rmtree(home.folder / ".venv")
+
+    try:
+        assert home.run(home.launcher, "start").returncode != 0
+        assert home.still_open().stdout.strip() == ""
+        home.quit()
+        assert another.noted("closed") == []
+    finally:
+        another.stop_traductor("KILL")
 
 
 def test_a_launcher_the_user_changed_stays(home):
