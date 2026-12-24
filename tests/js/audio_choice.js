@@ -1483,6 +1483,15 @@ function seat(s) {
   half.env.player._rect = { left: 24, top: 80, width: 1260, height: 709 };
   half.env.fireWindow("resize");
   check("a_pill_takes_back_what_it_went_without", fit(half).startsWith("compact scale(0.963)"), fit(half));
+  // What it goes without got wider since it was measured (a longer version): it is measured again.
+  const longer = sized(seated({ left: 24, top: 80, width: 960, height: 540 }, { windowWidth: 1400 }), 1390, 1300);
+  longer.env.player._rect = { left: 24, top: 80, width: 1260, height: 709 };
+  longer.env.fireWindow("resize");
+  longer.env.player._rect = { left: 24, top: 80, width: 960, height: 540 };
+  sized(longer, 1490, 1400, 1200, 850);
+  longer.env.fireWindow("resize");
+  check("a_pill_whose_contents_changed_is_measured_again",
+    fit(longer).startsWith("compact tight scale(0.793)"), fit(longer));
   half.env.player._rect = { left: 0, top: 56, width: 1400, height: 788 };
   half.env.fireWindow("resize");
   const settled = fit(half);

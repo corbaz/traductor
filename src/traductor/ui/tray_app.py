@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -986,20 +987,27 @@ class TraductorTrayApp:
         self._app.quit()
 
     def close_everything(self) -> None:
-        """Stop what runs, give the system's sound back and close the windows; once."""
+        """Stop what runs, give the system's sound back and close the windows; once.
+
+        One that fails to stop is told in the log and keeps none of the others open.
+        """
         if self._closed:
             return
         self._closed = True
-        try:
-            self._hotplug_timer.stop()
-            self._telemetry_timer.stop()
-            self._yt_orchestrator.stop()
-            self._orchestrator.stop()
-            self._speed_bridge.stop()
-        finally:
-            self._subtitle_overlay.close()
-            self._tray.hide()
-            self._window.force_close()
+        for close in (
+            self._hotplug_timer.stop,
+            self._telemetry_timer.stop,
+            self._yt_orchestrator.stop,
+            self._orchestrator.stop,
+            self._speed_bridge.stop,
+            self._subtitle_overlay.close,
+            self._tray.hide,
+            self._window.force_close,
+        ):
+            try:
+                close()
+            except Exception:
+                traceback.print_exc()
 
     def _resolve_selected_headset(self) -> HeadsetProfile | None:
         if not self._profiles:

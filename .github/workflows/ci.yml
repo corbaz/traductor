@@ -19,4 +19,4 @@ jobs:
       - name: Sync dependencies
         run: uv sync --python 3.12
       - name: Run core automated tests
-        run: uv run pytest tests/test_headset_matcher.py tests/test_config_store.py tests/test_vad_segmenter.py tests/test_youtube_prebuffer.py tests/test_zero_drift_sync.py tests/test_single_instance_and_no_mid_pause.py tests/test_installer.py tests/test_macos_app.py tests/test_closing_and_showing.py tests/test_pill_texts.py tests/test_audio_choice.py tests/test_hud_stable_render.py -v
+        run: uv run pytest tests/test_headset_matcher.py tests/test_config_store.py tests/test_vad_segmenter.py tests/test_youtube_prebuffer.py tests/test_zero_drift_sync.py tests/test_single_instance_and_no_mid_pause.py tests/test_installer.py tests/test_macos_app.py tests/test_closing_and_showing.py tests/test_doctor_window_and_tray_state.py tests/test_pill_texts.py tests/test_audio_choice.py tests/test_hud_stable_render.py -v

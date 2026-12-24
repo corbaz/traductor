@@ -1820,8 +1820,8 @@
   // What the pill goes without where it has too little room, one thing after another: the names of
   // its groups (`Audio`, `Vol`), its version, and what YouTube's own player has buttons for.
   const HUD_FITS = ["full", "compact", "compact tight", "compact tight bare"];
-  // Which of them it is at, and how much width each one tried so far saved it.
-  let hudFit = { step: 0, saved: [0] };
+  // Which of them it is at, how much width each one tried so far saved it, and what was measured.
+  let hudFit = { step: 0, saved: [0], measured: "" };
 
   // Makes the pill fit `room`, the width its player leaves it: first without the names of its
   // groups, then smaller as a whole, without more of its parts before it is too small to read,
@@ -1834,6 +1834,13 @@
     let natural = Number(hud.scrollWidth) || 0; // the content's own width, whatever its size on show
     if (!natural || room <= 0) {
       return 1;
+    }
+    const measured = () => `${natural} ${hud.querySelector('[data-role="version"]')?.textContent}`;
+    if (hudFit.step && hudFit.measured !== measured()) {
+      // Its contents changed, and with them what going without each part saves.
+      patchAttr(hud, "data-fit", HUD_FITS[0]);
+      natural = Number(hud.scrollWidth) || natural;
+      hudFit = { step: 0, saved: [0], measured: "" };
     }
     const whole = natural + hudFit.saved[hudFit.step];
     const goTo = (step) => {
@@ -1856,6 +1863,7 @@
     if (step !== hudFit.step) {
       goTo(step);
     }
+    hudFit.measured = measured();
     // The margin kept at each side takes a few pixels too many: letters made smaller lose their edge.
     const tooWide = natural - room > HUD_WINDOW_MARGIN;
     const least = step < HUD_FITS.length - 1 ? HUD_MIN_SCALE : HUD_LEAST_SCALE;

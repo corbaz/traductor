@@ -171,6 +171,7 @@ CHECKS = [
     "a_pill_that_would_be_too_small_to_read_goes_without_its_version",
     "a_pill_with_less_room_still_goes_without_what_youtube_has_buttons_for",
     "a_pill_takes_back_what_it_went_without",
+    "a_pill_whose_contents_changed_is_measured_again",
     "a_pill_with_room_again_is_whole",
     "what_goes_next_is_the_version_then_youtubes_own_buttons",
     "the_group_that_lays_the_video_out_can_go_as_a_whole",

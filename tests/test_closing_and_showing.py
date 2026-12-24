@@ -120,6 +120,23 @@ def test_quitting_twice_closes_everything_once() -> None:
     tray._app.quit.assert_called_once_with()
 
 
+def test_a_part_that_fails_to_stop_leaves_nothing_else_open(capsys) -> None:
+    # Its icon and window were gone, and Traductor went on running with no way to close it.
+    tray = _make_tray()
+    tray._app = MagicMock()
+    for part in ("_hotplug_timer", "_telemetry_timer", "_yt_orchestrator", "_orchestrator", "_speed_bridge"):
+        setattr(tray, part, MagicMock())
+    tray._yt_orchestrator.stop.side_effect = RuntimeError("the sound device is gone")
+
+    tray.quit_application()
+
+    tray._orchestrator.stop.assert_called_once_with()
+    tray._speed_bridge.stop.assert_called_once_with()
+    tray._window.force_close.assert_called_once_with()
+    tray._app.quit.assert_called_once_with()
+    assert "the sound device is gone" in capsys.readouterr().err
+
+
 def test_a_minimized_window_comes_back_when_it_is_asked_for() -> None:
     _qt_app()
     window = _make_window()
