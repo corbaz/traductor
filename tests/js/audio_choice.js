@@ -1534,6 +1534,8 @@ function seat(s) {
     Boolean(next) && next.getAttribute("data-action") === "shrink", next ? String(next.getAttribute("data-action")) : "nothing");
   check("the_button_that_puts_the_pill_away_is_called_minimizar",
     Boolean(next) && next.title === "Minimizar" && next.getAttribute("aria-label") === "Minimizar", next ? next.title : "nothing");
+  check("the_minimizar_button_has_its_dash_drawn_and_not_written",
+    Boolean(next) && next.children.some((n) => n.tag === "svg") && !String(next.textContent).trim(), next ? String(next.textContent) : "nothing");
   check("the_pill_starts_whole", size(s) === "full" && seat(s) === "page absolute 377px 40px", `${size(s)} ${seat(s)}`);
 
   press(s, "toggle_outputs");
@@ -1556,7 +1558,10 @@ function seat(s) {
   check("the_headset_is_not_shown_on_the_whole_pill", /#traductor-yt-speed-hud \.tr-open \{[^}]*display: none;/.test(css), "(no such rule)");
 
   check("a_pill_cut_short_keeps_the_button_that_puts_it_away",
-    /\[data-action="shrink"\] \{[^}]*position: sticky;[^}]*right: 4px;/.test(css), "(no such rule)");
+    /\[data-action="shrink"\] \{[^}]*position: sticky;[^}]*right: 0;/.test(css), "(no such rule)");
+  // The gap between any two parts is 5px; with these, 11px: what a line between two groups takes.
+  check("the_version_stands_apart_from_the_status_and_from_minimizar",
+    /\.tr-version \{[^}]*margin: 0 6px;[^}]*text-box: trim-both cap alphabetic;/.test(css) && /\[data-fit="compact"\] \.tr-version \{\s*margin: 0 3px;/.test(css), "(no such rule)");
 
   // On a full screen it goes inside, and on a Mac under the menu bar, as the pill does.
   s.env.doc.fullscreenElement = s.env.player;

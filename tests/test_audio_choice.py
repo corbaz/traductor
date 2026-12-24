@@ -208,6 +208,8 @@ CHECKS = [
     "on_a_macs_full_screen_the_pill_clears_the_menu_bar",
     "the_button_that_puts_the_pill_away_is_right_after_the_version",
     "the_button_that_puts_the_pill_away_is_called_minimizar",
+    "the_minimizar_button_has_its_dash_drawn_and_not_written",
+    "the_version_stands_apart_from_the_status_and_from_minimizar",
     "the_pill_starts_whole",
     "the_pill_put_away_sits_at_the_players_top_right_corner",
     "the_pill_put_away_takes_its_open_list_with_it",

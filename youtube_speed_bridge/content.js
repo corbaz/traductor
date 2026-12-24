@@ -1011,9 +1011,9 @@
       }
       #${HUD_ID} > * { flex-shrink: 0; }
       /* A pill cut short at its right end still shows the button that puts it away. */
-      #${HUD_ID} [data-action="shrink"] {
+      #${HUD_ID} .tr-icon-btn[data-action="shrink"] {
         position: sticky;
-        right: 4px;
+        right: 0; /* anything more moves it on a whole pill too, against the version */
         background-color: rgb(30, 41, 59);
       }
       /* The pill put away: a square with a headset on it and nothing else. */
@@ -1111,7 +1111,7 @@
         background: rgba(30, 41, 59, 0.72);
         color: #E2E8F0;
         border-radius: 999px;
-        width: 23px;
+        width: 22px;
         height: 22px;
         display: inline-flex;
         align-items: center;
@@ -1213,13 +1213,19 @@
         cursor: pointer;
         accent-color: #34D399;
       }
+      /* With the pill's 5px gap, 11px on each side: what a line between two groups takes. */
       #${HUD_ID} .tr-version {
         flex-shrink: 0;
+        margin: 0 6px;
+        text-box: trim-both cap alphabetic; /* centred by its digits, whatever the font leaves around them */
         font-size: 13px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
         color: #34D399;
+      }
+      #${HUD_ID}[data-fit="compact"] .tr-version {
+        margin: 0 3px;
       }
       #${HUD_ID} .tr-status.tr-busy .tr-status-text { color: #FDE68A; }
       #${HUD_ID} .tr-status.tr-offline .tr-status-text { color: #FCA5A5; }
@@ -1552,21 +1558,23 @@
   // ---------------------------------------------------------------------------
   // The pill: created once, kept for its whole life.
   // ---------------------------------------------------------------------------
-  function headsetIcon() {
+  function drawnIcon(box, size, path) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    for (const [name, value] of [["viewBox", "0 0 24 24"], ["width", "18"], ["height", "18"], ["aria-hidden", "true"]]) {
+    for (const [name, value] of [["viewBox", `0 0 ${box} ${box}`], ["width", size], ["height", size], ["aria-hidden", "true"]]) {
       svg.setAttribute(name, value);
     }
     const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
     shape.setAttribute("fill", "currentColor");
-    // The band over the head, then the two ear cups.
-    shape.setAttribute(
-      "d",
-      "M12 3a9 9 0 0 0-9 9v6a3 3 0 0 0 3 3h1a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H5v-1a7 7 0 0 1 14 0v1h-2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1a3 3 0 0 0 3-3v-6a9 9 0 0 0-9-9z"
-    );
+    shape.setAttribute("d", path);
     svg.appendChild(shape);
     return svg;
   }
+
+  // The band over the head, then the two ear cups.
+  const HEADSET =
+    "M12 3a9 9 0 0 0-9 9v6a3 3 0 0 0 3 3h1a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H5v-1a7 7 0 0 1 14 0v1h-2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1a3 3 0 0 0 3-3v-6a9 9 0 0 0-9-9z";
+  // Drawn, since a written dash sits below the middle of its circle.
+  const DASH = "M2.75 5.25h6.5a.75.75 0 0 1 0 1.5h-6.5a.75.75 0 0 1 0-1.5z";
 
   function buildHud() {
     const hud = document.createElement("div");
@@ -1686,11 +1694,12 @@
     const version = makeEl("span", "tr-version");
     version.setAttribute("data-role", "version");
     version.setAttribute("title", "Versión de Traductor (hora de Buenos Aires)");
-    const shrink = makeButton("tr-icon-btn", "shrink", "Minimizar", "–");
+    const shrink = makeButton("tr-icon-btn", "shrink", "Minimizar");
     shrink.setAttribute("aria-label", "Minimizar");
+    shrink.appendChild(drawnIcon(12, "12", DASH));
     const expand = makeButton("tr-open", "expand", "Abrir la barra de Traductor");
     expand.setAttribute("aria-label", "Abrir la barra de Traductor");
-    expand.appendChild(headsetIcon());
+    expand.appendChild(drawnIcon(24, "18", HEADSET));
 
     hud.appendChild(power);
     hud.appendChild(stop);
