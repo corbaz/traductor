@@ -1465,7 +1465,11 @@ function seat(s) {
   check("a_pill_a_few_pixels_too_wide_is_not_made_smaller", fit(almost) === "compact full-size max 1528px", fit(almost));
 
   const tiny = sized(seated({ left: 16, top: 68, width: 640, height: 360 }, { windowWidth: 1280 }), 1390, 1300);
-  check("the_pill_is_never_made_too_small_to_read", fit(tiny).startsWith("compact tight bare scale(0.75)"), fit(tiny));
+  check("a_pill_with_nothing_left_to_go_without_is_made_smaller_still",
+    fit(tiny).startsWith("compact tight bare scale(0.743)"), fit(tiny));
+  tiny.env.player._rect = { left: 16, top: 68, width: 400, height: 225 };
+  tiny.env.fireWindow("resize");
+  check("the_pill_is_never_made_too_small_to_use", fit(tiny).startsWith("compact tight bare scale(0.55)"), fit(tiny));
 
   // Beside the list of videos in a window that is not wide: 1300px made as small as it may be are
   // 975. It is the version that goes, not the end of the pill.
@@ -1634,7 +1638,7 @@ function seat(s) {
   const away = `${narrow.env.hud().style.transform || "full-size"} ${seat(narrow)}`;
   press(narrow, "expand");
   check("the_square_is_never_made_smaller_and_the_pill_keeps_its_fit",
-    before === "scale(0.75)" && away === "full-size page absolute 630px 65px" && narrow.env.hud().style.transform === before,
+    before === "scale(0.55)" && away === "full-size page absolute 630px 65px" && narrow.env.hud().style.transform === before,
     `${before} | ${away} | ${narrow.env.hud().style.transform}`);
 })();
 

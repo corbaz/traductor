@@ -1815,7 +1815,8 @@
   const ON_MAC = typeof navigator !== "undefined" && /^Mac/.test(String(navigator.platform || ""));
   const HUD_INSIDE_TOP = ON_MAC ? 48 : 12;
   const HUD_WINDOW_MARGIN = 4;
-  const HUD_MIN_SCALE = 0.75; // smaller than this the pill cannot be read: it is left wider than its player
+  const HUD_MIN_SCALE = 0.75; // smaller than this the pill is hard to read: it goes without one more part first
+  const HUD_LEAST_SCALE = 0.55; // with nothing left to go without, this small before its end is out of reach
   // What the pill goes without where it has too little room, one thing after another: the names of
   // its groups (`Audio`, `Vol`), its version, and what YouTube's own player has buttons for.
   const HUD_FITS = ["full", "compact", "compact tight", "compact tight bare"];
@@ -1823,8 +1824,8 @@
   let hudFit = { step: 0, saved: [0] };
 
   // Makes the pill fit `room`, the width its player leaves it: first without the names of its
-  // groups, then smaller as a whole, and without more of its parts before it is too small to
-  // read. Returns how much smaller (1 = full size).
+  // groups, then smaller as a whole, without more of its parts before it is too small to read,
+  // and smaller still once there is nothing left to go without. Returns how much smaller (1 = full size).
   function fitHud(hud, room) {
     if (pillSmall) {
       patchStyle(hud, "transform", ""); // the square always fits; the pill's own fit is kept for later
@@ -1857,7 +1858,8 @@
     }
     // The margin kept at each side takes a few pixels too many: letters made smaller lose their edge.
     const tooWide = natural - room > HUD_WINDOW_MARGIN;
-    const scale = tooWide ? Math.max(HUD_MIN_SCALE, Math.floor((room / natural) * 1000) / 1000) : 1;
+    const least = step < HUD_FITS.length - 1 ? HUD_MIN_SCALE : HUD_LEAST_SCALE;
+    const scale = tooWide ? Math.max(least, Math.floor((room / natural) * 1000) / 1000) : 1;
     patchStyle(hud, "transformOrigin", "0 0");
     patchStyle(hud, "transform", scale < 1 ? `scale(${scale})` : "");
     return scale;
