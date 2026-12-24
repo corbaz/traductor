@@ -175,6 +175,7 @@ class _UiBridge(QObject):
 class TraductorTrayApp:
     """Owns the toolbar tray icon, headset menus, and live translation lifecycle."""
 
+    _closed = False
     _output_silenced_told: bool | None = None  # what the pill was last told of the system's own silence
 
     def __init__(self, app: QApplication, show_panel_on_start: bool = True) -> None:
@@ -367,7 +368,10 @@ class TraductorTrayApp:
         return thread
 
     def show_control_panel(self) -> None:
-        self._window.show()
+        if self._window.isMinimized():
+            self._window.showNormal()
+        else:
+            self._window.show()
         self._window.raise_()
         self._window.activateWindow()
 
@@ -978,6 +982,14 @@ class TraductorTrayApp:
         self._launch_thread.start()
 
     def quit_application(self) -> None:
+        self.close_everything()
+        self._app.quit()
+
+    def close_everything(self) -> None:
+        """Stop what runs, give the system's sound back and close the windows; once."""
+        if self._closed:
+            return
+        self._closed = True
         try:
             self._hotplug_timer.stop()
             self._telemetry_timer.stop()
@@ -988,7 +1000,6 @@ class TraductorTrayApp:
             self._subtitle_overlay.close()
             self._tray.hide()
             self._window.force_close()
-            self._app.quit()
 
     def _resolve_selected_headset(self) -> HeadsetProfile | None:
         if not self._profiles:
@@ -1142,7 +1153,7 @@ class TraductorTrayApp:
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            if self._window.isVisible():
+            if self._window.isVisible() and not self._window.isMinimized():
                 self._window.hide()
             else:
                 self.show_control_panel()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import signal
 import sys
 
 from traductor.adapters.audio.device_catalog import SystemAudioDeviceCatalog
@@ -128,20 +127,18 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    from PySide6.QtWidgets import QApplication
-
+    from traductor.ui.application import TraductorApplication, listen_to_signals
     from traductor.ui.icons import build_app_icon
+    from traductor.ui.macos_dock import leave_the_dock_to_the_app
     from traductor.ui.tray_app import TraductorTrayApp
 
-    qt_app = QApplication(sys.argv)
+    with leave_the_dock_to_the_app():
+        qt_app = TraductorApplication(sys.argv)
     qt_app.setApplicationName("Traductor")
     qt_app.setWindowIcon(build_app_icon())
     controller = TraductorTrayApp(qt_app, show_panel_on_start=not args.minimized)
-
-    def _sigint_handler(*_unused: object) -> None:
-        controller.quit_application()
-
-    signal.signal(signal.SIGINT, _sigint_handler)
+    qt_app.when_asked_to_quit(controller.close_everything)
+    _listening = listen_to_signals(quit=controller.quit_application, show=controller.show_control_panel)
     return int(qt_app.exec())
 
 
