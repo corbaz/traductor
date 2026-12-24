@@ -85,6 +85,13 @@
     }
   } catch (_e) {}
 
+  // The pill put away by the viewer: a small square in the player's corner. Kept between visits.
+  const SMALL_KEY = "traductor_pill_small";
+  let pillSmall = false;
+  try {
+    pillSmall = localStorage.getItem(SMALL_KEY) === "1";
+  } catch (_e) {}
+
   let latestState = {
     session_state: "idle",
     owner: true, // false in a tab the app is not following
@@ -1003,6 +1010,36 @@
         display: none;
       }
       #${HUD_ID} > * { flex-shrink: 0; }
+      /* A pill cut short at its right end still shows the button that puts it away. */
+      #${HUD_ID} [data-action="shrink"] {
+        position: sticky;
+        right: 4px;
+        background-color: rgb(30, 41, 59);
+      }
+      /* The pill put away: a square with a headset on it and nothing else. */
+      #${HUD_ID} .tr-open {
+        display: none;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        color: #34D399;
+        cursor: pointer;
+        align-items: center;
+        justify-content: center;
+      }
+      #${HUD_ID}.tr-busy .tr-open { color: #FBBF24; }
+      #${HUD_ID}.tr-offline .tr-open { color: #FCA5A5; }
+      #${HUD_ID}[data-size="small"] {
+        gap: 0 !important;
+        padding: 0 !important;
+        border-radius: 8px !important;
+      }
+      #${HUD_ID}[data-size="small"] > *:not(.tr-open) {
+        display: none !important;
+      }
+      #${HUD_ID}[data-size="small"] .tr-open { display: inline-flex; }
       #${HUD_ID}:hover, #${HUD_ID}.menu-open,
       .ytp-autohide #${HUD_ID}:hover, .ytp-autohide #${HUD_ID}.menu-open {
         opacity: 1 !important;
@@ -1515,6 +1552,22 @@
   // ---------------------------------------------------------------------------
   // The pill: created once, kept for its whole life.
   // ---------------------------------------------------------------------------
+  function headsetIcon() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [name, value] of [["viewBox", "0 0 24 24"], ["width", "18"], ["height", "18"], ["aria-hidden", "true"]]) {
+      svg.setAttribute(name, value);
+    }
+    const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    shape.setAttribute("fill", "currentColor");
+    // The band over the head, then the two ear cups.
+    shape.setAttribute(
+      "d",
+      "M12 3a9 9 0 0 0-9 9v6a3 3 0 0 0 3 3h1a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H5v-1a7 7 0 0 1 14 0v1h-2a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1a3 3 0 0 0 3-3v-6a9 9 0 0 0-9-9z"
+    );
+    svg.appendChild(shape);
+    return svg;
+  }
+
   function buildHud() {
     const hud = document.createElement("div");
     hud.id = HUD_ID;
@@ -1542,6 +1595,7 @@
       backdropFilter: "blur(8px)"
     });
     hud.setAttribute("data-fit", "full");
+    patchAttr(hud, "data-size", pillSmall ? "small" : "full");
     ui.hud = hud;
 
     const segment = (...buttons) => {
@@ -1632,6 +1686,10 @@
     const version = makeEl("span", "tr-version");
     version.setAttribute("data-role", "version");
     version.setAttribute("title", "Versión de Traductor (hora de Buenos Aires)");
+    const shrink = makeButton("tr-icon-btn", "shrink", "Achicar la barra", "–");
+    const expand = makeButton("tr-open", "expand", "Abrir la barra de Traductor");
+    expand.setAttribute("aria-label", "Abrir la barra de Traductor");
+    expand.appendChild(headsetIcon());
 
     hud.appendChild(power);
     hud.appendChild(stop);
@@ -1650,6 +1708,8 @@
     hud.appendChild(makeEl("span", "tr-sep"));
     hud.appendChild(status);
     hud.appendChild(version);
+    hud.appendChild(shrink);
+    hud.appendChild(expand);
 
     ui.parts = {
       power,
@@ -1737,6 +1797,10 @@
   // Makes the pill fit `room`, the width its player leaves it: first without the names of its
   // groups (`Audio`, `Vol`), then smaller as a whole. Returns how much smaller (1 = full size).
   function fitHud(hud, room) {
+    if (pillSmall) {
+      patchStyle(hud, "transform", ""); // the square always fits; the pill's own fit is kept for later
+      return 1;
+    }
     let natural = Number(hud.scrollWidth) || 0; // the content's own width, whatever its size on show
     if (!natural || room <= 0) {
       return 1;
@@ -1805,7 +1869,9 @@
     if (size.width) {
       // Not on show yet: there is nothing to measure, the next paint places it.
       const origin = hostOrigin(host);
-      let left = box.left + (box.width - size.width) / 2;
+      let left = pillSmall
+        ? box.left + box.width - size.width - HUD_WINDOW_MARGIN
+        : box.left + (box.width - size.width) / 2;
       if (!inside && room) {
         // A pill wider than its player keeps its first buttons inside the window.
         left = Math.max(HUD_WINDOW_MARGIN, Math.min(left, room - size.width - HUD_WINDOW_MARGIN));
@@ -1864,6 +1930,17 @@
   listen(window, "scroll", placeHud, { passive: true });
   listen(document, "fullscreenchange", placeHud);
 
+  // Puts the pill away in the player's top right corner, or brings it back.
+  function setPillSmall(small) {
+    closeVoiceMenu();
+    pillSmall = small;
+    try {
+      localStorage.setItem(SMALL_KEY, small ? "1" : "0");
+    } catch (_e) {}
+    patchAttr(ui.hud, "data-size", small ? "small" : "full");
+    paintHud();
+  }
+
   // The app hears of a choice made in the pill at once, not at the next tick.
   function tellChoice() {
     paintHud();
@@ -1881,6 +1958,10 @@
     const action = target.getAttribute("data-action");
     const video = findMainVideo();
 
+    if (action === "shrink" || action === "expand") {
+      setPillSmall(action === "shrink");
+      return;
+    }
     if (action === "play_pause") {
       // YouTube's own play and pause, whatever is heard: our dub follows the video.
       closeVoiceMenu();

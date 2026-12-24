@@ -295,6 +295,7 @@ function makePage(source, options) {
     visibilityState: "visible",
     title: "Fake video",
     createElement: (tag) => new FakeNode(tag),
+    createElementNS: (_ns, tag) => new FakeNode(tag),
     getElementById: (id) => {
       let hit = null;
       walk(root, (n) => {

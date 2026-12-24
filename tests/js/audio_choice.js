@@ -1363,7 +1363,7 @@ const PILL = { width: 1100, height: 32 };
 // A page whose player and pill have a size, as in the browser. Options: windowWidth, topBar, platform.
 function seated(playerBox, options) {
   const opts = options || {};
-  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: opts.reply, platform: opts.platform });
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { reply: opts.reply, platform: opts.platform, storage: opts.storage });
   s.env.doc.documentElement.clientWidth = opts.windowWidth || 1854;
   s.env.player._rect = playerBox;
   if (opts.topBar) {
@@ -1504,6 +1504,94 @@ function seat(s) {
   s.env.player._rect = { left: 0, top: 0, width: 1920, height: 1080 };
   s.env.fireDocument("fullscreenchange");
   check("on_a_macs_full_screen_the_pill_clears_the_menu_bar", seat(s) === "player absolute 410px 48px", seat(s));
+})();
+
+// A button at the version's right puts the pill away: a small square with a headset on it stays at
+// the player's top right corner, and brings the pill back when it is clicked.
+(function thePillIsPutAwayInACorner() {
+  const SMALL_KEY = "traductor_pill_small";
+  const SQUARE = { width: 30, height: 30 };
+  const sized = (s) => {
+    s.env.hud().getBoundingClientRect = function () {
+      return Object.assign({ left: 0, top: 0 }, this.getAttribute("data-size") === "small" ? SQUARE : PILL);
+    };
+    s.run(400);
+    return s;
+  };
+  const size = (s) => s.env.hud().getAttribute("data-size");
+  const press = (s, action) => {
+    const button = s.node("data-action", action);
+    if (button) button.click();
+  };
+
+  const s = sized(seated(THEATER, {
+    reply: { outputs: [{ id: "tv", name: "TV" }, { id: "g432", name: "G432" }], output_id: "tv" }
+  }));
+  const parts = s.env.hud().children;
+  const at = parts.findIndex((n) => n.getAttribute("data-role") === "version");
+  const next = at >= 0 ? parts[at + 1] : null;
+  check("the_button_that_puts_the_pill_away_is_right_after_the_version",
+    Boolean(next) && next.getAttribute("data-action") === "shrink", next ? String(next.getAttribute("data-action")) : "nothing");
+  check("the_pill_starts_whole", size(s) === "full" && seat(s) === "page absolute 377px 40px", `${size(s)} ${seat(s)}`);
+
+  press(s, "toggle_outputs");
+  press(s, "shrink");
+  check("the_pill_put_away_sits_at_the_players_top_right_corner",
+    size(s) === "small" && seat(s) === "page absolute 1820px 41px", `${size(s)} ${seat(s)}`);
+  const menu = s.env.doc.getElementById("traductor-yt-voice-menu");
+  check("the_pill_put_away_takes_its_open_list_with_it", Boolean(menu) && menu.style.display === "none",
+    menu ? String(menu.style.display) : "no list");
+  s.run(2000);
+  check("the_pill_put_away_stays_so", size(s) === "small" && seat(s) === "page absolute 1820px 41px", `${size(s)} ${seat(s)}`);
+
+  const square = s.node("data-action", "expand");
+  const drawing = square ? square.children.find((n) => n.tag === "svg") : null;
+  check("the_square_has_a_headset_on_it_and_says_what_it_does",
+    Boolean(drawing) && drawing.children.length > 0 && /Abrir/.test(String(square.title)), square ? square.title : "no square");
+  const css = String((s.env.doc.getElementById("traductor-yt-hud-style") || {}).textContent || "");
+  check("the_square_shows_nothing_but_the_headset",
+    /\[data-size="small"\] > \*:not\(\.tr-open\) \{\s*display: none !important;/.test(css), "(no such rule)");
+  check("the_headset_is_not_shown_on_the_whole_pill", /#traductor-yt-speed-hud \.tr-open \{[^}]*display: none;/.test(css), "(no such rule)");
+
+  check("a_pill_cut_short_keeps_the_button_that_puts_it_away",
+    /\[data-action="shrink"\] \{[^}]*position: sticky;[^}]*right: 4px;/.test(css), "(no such rule)");
+
+  // On a full screen it goes inside, and on a Mac under the menu bar, as the pill does.
+  s.env.doc.fullscreenElement = s.env.player;
+  s.env.player._rect = { left: 0, top: 0, width: 1920, height: 1080 };
+  s.env.fireDocument("fullscreenchange");
+  check("on_a_full_screen_the_square_is_inside_at_the_top_right", seat(s) === "player absolute 1886px 12px", seat(s));
+  s.env.doc.fullscreenElement = null;
+  s.env.player._rect = THEATER;
+  s.env.fireDocument("fullscreenchange");
+
+  press(s, "expand");
+  check("the_square_brings_the_pill_back_where_it_was",
+    size(s) === "full" && seat(s) === "page absolute 377px 40px", `${size(s)} ${seat(s)}`);
+  check("the_pill_brought_back_is_remembered", s.env.storage[SMALL_KEY] === "0", String(s.env.storage[SMALL_KEY]));
+
+  press(s, "shrink");
+  const kept = s.env.storage[SMALL_KEY];
+  const again = sized(seated(THEATER, { storage: { [SMALL_KEY]: "1" } }));
+  check("a_pill_put_away_is_still_away_on_the_next_video",
+    kept === "1" && size(again) === "small" && seat(again) === "page absolute 1820px 41px", `kept=${kept} ${size(again)} ${seat(again)}`);
+
+  // Beside the list of videos the pill is made smaller to fit: the square never is.
+  const narrow = seated({ left: 24, top: 80, width: 640, height: 360 }, { windowWidth: 1280 });
+  Object.defineProperty(narrow.env.hud(), "scrollWidth", {
+    configurable: true,
+    get() {
+      return this.getAttribute("data-size") === "small" ? 28 : this.getAttribute("data-fit") === "compact" ? 1300 : 1390;
+    }
+  });
+  sized(narrow);
+  const before = narrow.env.hud().style.transform;
+  press(narrow, "shrink");
+  const away = `${narrow.env.hud().style.transform || "full-size"} ${seat(narrow)}`;
+  press(narrow, "expand");
+  check("the_square_is_never_made_smaller_and_the_pill_keeps_its_fit",
+    before === "scale(0.75)" && away === "full-size page absolute 630px 65px" && narrow.env.hud().style.transform === before,
+    `${before} | ${away} | ${narrow.env.hud().style.transform}`);
 })();
 
 // A list opens right under the chip it belongs to, wherever the pill is.
