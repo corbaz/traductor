@@ -85,7 +85,10 @@ on idle
 	return 2
 end idle
 APPLESCRIPT
-osacompile -s -o "$new" "$work/traductor.applescript"
+if ! osacompile -s -o "$new" "$work/traductor.applescript" > "$work/osacompile.log" 2>&1; then
+  cat "$work/osacompile.log" >&2
+  exit 1
+fi
 
 resources="$new/Contents/Resources"
 {

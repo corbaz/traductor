@@ -85,6 +85,16 @@ main() {
     local running
     running="$(printf '%s' "$install_dir/.venv/" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
     pkill -f "$running" >/dev/null 2>&1 || true
+    # It gives the Mac's sound back before it ends, so it is waited for; ended if it does not.
+    local patience=50
+    while pgrep -f "$running" >/dev/null 2>&1; do
+      patience=$((patience - 1))
+      if [ "$patience" -eq 0 ]; then
+        pkill -9 -f "$running" >/dev/null 2>&1 || true
+        break
+      fi
+      sleep 0.2
+    done
   fi
 
   mkdir -p "$install_dir"

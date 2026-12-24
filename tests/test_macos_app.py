@@ -146,18 +146,18 @@ class Home:
     def launcher(self) -> Path:
         return self.app / "Contents" / "Resources" / "launch.sh"
 
-    def stop_traductor(self) -> None:
+    def stop_traductor(self, how: str = "TERM") -> None:
         if self.seen.exists():
             bash = _bash()
             assert bash is not None
-            subprocess.run([bash, "-c", f"kill -9 {self.seen.read_text().split('|')[0]}"], capture_output=True)
+            subprocess.run([bash, "-c", f"kill -{how} {self.seen.read_text().split('|')[0]}"], capture_output=True)
 
 
 @pytest.fixture
 def home(tmp_path):
     made = Home(tmp_path)
     yield made
-    made.stop_traductor()
+    made.stop_traductor("KILL")
 
 
 def _wait(condition, seconds: float) -> bool:
@@ -369,7 +369,7 @@ def test_a_click_while_traductor_is_starting_does_not_end_it(tmp_path):
     time.sleep(0.5)
 
     assert home.still_open().stdout.strip() == "yes"
-    home.stop_traductor()
+    home.stop_traductor("KILL")
 
 
 def test_closing_the_app_closes_traductor(home):

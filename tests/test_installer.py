@@ -374,6 +374,40 @@ def test_macos_the_running_copy_is_looked_for_by_the_folders_name_as_written(tmp
     assert pattern.endswith(r"/My \(old\) Mac\+1/Traductor/\.venv/")
 
 
+def _stand_in_pgrep(tmp_path: Path, target: Path, times_running: int) -> Path:
+    """A pgrep that finds the app running so many times, and notes whether its files are still there."""
+    tools, found = tmp_path / "process-tools", tmp_path / "pgrep-found.txt"
+    (tools / "pgrep").write_text(
+        f"""#!/bin/bash
+[ -f "{target.as_posix()}/pyproject.toml" ] && echo whole >> "{found.as_posix()}" || echo emptied >> "{found.as_posix()}"
+[ "$(grep -c . "{found.as_posix()}")" -le {times_running} ]
+""",
+        newline="\n",
+    )
+    (tools / "pgrep").chmod(0o755)
+    (tools / "sleep").write_text("#!/bin/bash\n", newline="\n")
+    (tools / "sleep").chmod(0o755)
+    return found
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+@pytest.mark.parametrize(("times_running", "asked_to_stop"), [(3, 1), (10_000, 2)])
+def test_macos_the_running_copy_is_gone_before_its_files_are(tmp_path, monkeypatch, times_running, asked_to_stop):
+    # It gives the Mac's sound back before it ends; one that does not end is ended.
+    source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
+    target = tmp_path / "Traductor"
+    assert _run_macos(target, source, tmp_path).returncode == 0
+    asked = _stand_in_pkill(tmp_path, monkeypatch)
+    found = _stand_in_pgrep(tmp_path, target, times_running)
+
+    result = _run_macos(target, source, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    looked = found.read_text().split()
+    assert len(looked) >= 3 and set(looked) == {"whole"}
+    assert len(asked.read_text().split("\n")) - 1 == asked_to_stop
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
 def test_windows_the_download_is_opened_without_the_archive_module(tmp_path, monkeypatch):
     # Started from PowerShell 7, Windows PowerShell finds that one's archive module first and
