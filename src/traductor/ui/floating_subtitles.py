@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from traductor.domain.models import TranslationEvent
+from traductor.ui.fonts import with_fonts
 
 DEFAULT_OVERLAY_WIDTH = 720
 DEFAULT_OVERLAY_MIN_HEIGHT = 118
@@ -130,7 +131,7 @@ class FloatingSubtitleOverlay(QWidget):
         outer.addWidget(self.backdrop)
 
     def _apply_styles(self) -> None:
-        self.setStyleSheet(
+        self.setStyleSheet(with_fonts(
             """
             #HudCard {
                 background-color: rgba(15, 23, 42, 236);
@@ -139,21 +140,21 @@ class FloatingSubtitleOverlay(QWidget):
             }
             #HudBadge {
                 color: #94A3B8;
-                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                font-family: @ui-font;
                 font-size: 11px;
                 font-weight: 600;
                 background: transparent;
             }
             #HudEnglishLine {
                 color: #E2E8F0;
-                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                font-family: @ui-font;
                 font-size: 14px;
                 font-weight: 500;
                 background: transparent;
             }
             #HudSpanishLine {
                 color: #34D399;
-                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                font-family: @ui-font;
                 font-size: 17px;
                 font-weight: 700;
                 background: transparent;
@@ -171,7 +172,7 @@ class FloatingSubtitleOverlay(QWidget):
                 color: #FFFFFF;
             }
             """
-        )
+        ))
 
     def place_on_screen(self, saved_x: int | None, saved_y: int | None) -> None:
         screens = [s.availableGeometry() for s in QGuiApplication.screens()]

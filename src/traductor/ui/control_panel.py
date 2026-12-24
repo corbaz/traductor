@@ -28,6 +28,7 @@ from traductor.domain.models import (
     TranslationDirection,
     TranslationEvent,
 )
+from traductor.ui.fonts import with_fonts
 
 
 def _clamp_preview_line(prefix: str, text: str, max_chars: int = 78) -> str:
@@ -198,6 +199,14 @@ class ControlPanelWindow(QWidget):
         r4.addWidget(self.doctor_models_status, 1)
         r4.addWidget(self.preload_models_btn)
         doc_layout.addLayout(r4)
+        for said in (
+            self.doctor_headset_status, self.doctor_cable_status, self.doctor_bridge_status, self.doctor_models_status
+        ):
+            said.setWordWrap(True)
+        for fix_btn in (
+            self.run_doctor_btn, self.doctor_refresh_btn, self.install_cable_btn, self.setup_bridge_btn, self.preload_models_btn
+        ):
+            fix_btn.setMinimumWidth(132)  # one column, as wide as the longest of them
         root.addWidget(doc_card)
 
         # 3. Compact Browser Controls Guide + Live Status Card
@@ -268,12 +277,12 @@ class ControlPanelWindow(QWidget):
         return self.error_card
 
     def _apply_styles(self) -> None:
-        self.setStyleSheet(
+        self.setStyleSheet(with_fonts(
             """
             QWidget {
                 background-color: #0B1120;
                 color: #F8FAFC;
-                font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                font-family: @ui-font;
                 font-size: 13px;
             }
             #TitleLabel {
@@ -287,7 +296,7 @@ class ControlPanelWindow(QWidget):
             }
             #VersionLabel {
                 color: #64748B;
-                font-family: 'Consolas', 'SF Mono', monospace;
+                font-family: @fixed-font;
                 font-size: 11.5px;
                 font-weight: 600;
             }
@@ -413,7 +422,7 @@ class ControlPanelWindow(QWidget):
                 border: 1px solid #334155;
             }
             """
-        )
+        ))
 
     def populate_devices(self, profiles: list[HeadsetProfile], config: AppConfig) -> None:
         self._updating_combos = True
@@ -475,6 +484,7 @@ class ControlPanelWindow(QWidget):
             (self.doctor_bridge_status, self.setup_bridge_btn, bridge_ok, f"Browser Extension: {bridge_msg}"),
             (self.doctor_models_status, self.preload_models_btn, models_ok, f"Offline AI & Voices: {models_msg}"),
         ]
+        said = [lbl.text() for lbl, *_ in items]
         warn_count = 0
         for lbl, fix_btn, ok, text in items:
             if not ok:
@@ -497,6 +507,8 @@ class ControlPanelWindow(QWidget):
             self.doctor_summary_label.setObjectName("DoctorWarn")
         self.doctor_summary_label.style().unpolish(self.doctor_summary_label)
         self.doctor_summary_label.style().polish(self.doctor_summary_label)
+        if said != [lbl.text() for lbl, *_ in items]:
+            QTimer.singleShot(0, self._fit_height)  # once the card has taken the new text in
 
     def set_speed_bridge_status(
         self,
@@ -545,11 +557,12 @@ class ControlPanelWindow(QWidget):
         self._fit_height()
 
     def _fit_height(self) -> None:
-        """Give or take the room of the error box, leaving the window's width as it is."""
+        """Give or take the room its contents need, leaving the window's width as it is."""
         layout = self.layout()
         if layout is not None:
             layout.activate()
-            self.resize(self.width(), layout.sizeHint().height())
+            tall = layout.hasHeightForWidth()  # text that goes on in a second line takes more
+            self.resize(self.width(), layout.totalHeightForWidth(self.width()) if tall else layout.sizeHint().height())
 
     def _copy_error(self) -> None:
         QGuiApplication.clipboard().setText(

@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -62,7 +63,10 @@ class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
     def server_bind(self) -> None:
         if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # Not HTTPServer's own: it asks the network for this machine's name, which nobody uses here.
+        # On macOS that takes seconds, and asks the user to let "Python" look into the local network.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def request_previous_bridge_shutdown(

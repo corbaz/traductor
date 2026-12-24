@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 
 from traductor.domain.models import SessionStatus
+from traductor.ui.fonts import UI_FONT
 
 _STATUS_DOT_COLORS: dict[SessionStatus, str] = {
     SessionStatus.IDLE: "#38BDF8",       # Sky blue ready dot
@@ -85,7 +86,7 @@ def render_yt_pixmap(
     p.drawPath(tri)
 
     # Bold geometric "YT" graphic monogram
-    font = QFont("Segoe UI", max(8, int(size * 0.34)), QFont.Weight.Black)
+    font = QFont(UI_FONT, max(8, int(size * 0.34)), QFont.Weight.Black)
     font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 94.0)
     p.setFont(font)
 

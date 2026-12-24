@@ -78,6 +78,34 @@ def test_a_signal_asks_it_to_close_or_to_show_its_window(name: str, expected: st
     assert said == [expected]
 
 
+def test_the_local_server_does_not_ask_the_network_for_a_name(monkeypatch) -> None:
+    # On macOS that asked the user to let "Python" look for devices in the local network, and took
+    # seconds in which there was no window yet.
+    import socket
+
+    from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
+
+    asked: list[object] = []
+    monkeypatch.setattr(socket, "getfqdn", lambda *name: asked.append(name) or "somewhere")
+    bridge = YoutubeSpeedBridgeServer(port=0)
+
+    assert bridge.start() and bridge.port > 0
+    bridge.stop()
+    assert asked == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="about macOS's own fonts")
+def test_the_window_asks_for_fonts_the_mac_has() -> None:
+    said = _run_app("""
+    from PySide6.QtGui import QFontInfo
+    from traductor.ui.fonts import UI_FONT
+    print(UI_FONT, "Segoe" in app.styleSheet() + window.styleSheet(), flush=True)
+    os._exit(0)
+    """)
+
+    assert said == [".AppleSystemUIFont False"]
+
+
 def test_quitting_twice_closes_everything_once() -> None:
     tray = _make_tray()
     tray._app = MagicMock()

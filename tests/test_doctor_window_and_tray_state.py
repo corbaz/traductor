@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtCore import Qt
 
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.domain.models import (
@@ -122,6 +123,44 @@ def test_doctor_rows_share_one_look_and_fix_button_is_enabled_only_on_a_problem(
         assert label.text().startswith("✓  " if is_ok else "✗  ")
         assert label.objectName() == ("DoctorOk" if is_ok else "DoctorWarn")
         assert fix_button.isEnabled() is (not is_ok)
+    window.force_close()
+
+
+def test_what_the_check_says_is_never_cut_short() -> None:
+    app = _qt_app()
+    window = _make_window()
+    window.show()
+    rows = dict(headset_ok=True, cable_ok=False, bridge_ok=False, models_ok=False)
+    window.set_doctor_results(
+        headset_msg="G432", cable_msg="Missing", bridge_msg="Not connected", models_msg="Not cached", **rows
+    )
+    app.processEvents()
+    short = window.height()
+
+    window.set_doctor_results(
+        headset_msg="Auriculares inalámbricos MINISO con nombre largo (Hands-Free AG Audio) · Speakers and microphone",
+        cable_msg="Fallback (Altavoces de la pantalla LG ULTRAGEAR en HDMI 2) — virtual driver recommended",
+        bridge_msg="Outdated (v26.1224.0957 vs v26.1224.1022) — click Reload ↻ in chrome://extensions",
+        models_msg="Not downloaded yet (~650 MB) · Voice: David (offline, once downloaded; online voices need the Internet)",
+        **rows,
+    )
+    app.processEvents()
+
+    for label in (
+        window.doctor_headset_status, window.doctor_cable_status, window.doctor_bridge_status, window.doctor_models_status
+    ):
+        needed = label.fontMetrics().boundingRect(0, 0, label.width(), 10_000, Qt.TextFlag.TextWordWrap, label.text())
+        assert label.wordWrap()
+        assert needed.width() <= label.width() and needed.height() <= label.height(), label.text()
+    assert window.height() > short
+    buttons = (window.doctor_refresh_btn, window.install_cable_btn, window.setup_bridge_btn, window.preload_models_btn)
+    assert {button.minimumWidth() for button in buttons} == {132}  # one column
+
+    window.set_doctor_results(
+        headset_msg="G432", cable_msg="Missing", bridge_msg="Not connected", models_msg="Not cached", **rows
+    )
+    app.processEvents()
+    assert window.height() == short
     window.force_close()
 
 
