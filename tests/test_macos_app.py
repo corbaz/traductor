@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import os
 import plistlib
+import re
 import shutil
 import signal
 import struct
@@ -28,7 +29,26 @@ OLD_LAUNCHER = '#!/bin/bash\ncd "/Users/ana/Traductor"\nexec uv run traductor\n'
 pytestmark = pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS setup")
 needs_a_mac = pytest.mark.skipif(not ON_A_MAC, reason="needs macOS itself")
 
-STAYS_OPEN = '#!/bin/bash\necho "$$|$*|$PWD|$PATH" > "{seen}"\nexec sleep 60\n'
+# Stands in for Traductor: notes each request to show its window, and closes when asked to.
+# In Perl: a shell cannot listen to a signal it was started without, as Python can.
+STAYS_OPEN = """#!/usr/bin/perl
+use Cwd;
+sub note { open(my $file, ">>", $_[0]); print $file $_[1]; close($file); }
+$SIG{USR1} = sub { note("{seen}.shown", "shown\\n") };
+$SIG{TERM} = sub { note("{seen}.closed", "closed\\n"); exit 0 };
+unlink "{seen}";
+note("{seen}", "$$|@ARGV|" . getcwd() . "|$ENV{PATH}|$ENV{TRADUCTOR_APP}\\n");
+select(undef, undef, undef, 0.1) for 1 .. 600;
+"""
+NOT_LISTENING_YET = """#!/bin/bash
+echo "$$|$*|$PWD|$PATH|" > "{seen}"
+exec sleep 60
+"""
+DOES_NOT_CLOSE = """#!/bin/bash
+echo "$$|$*|$PWD|$PATH|" > "{seen}"
+trap '' TERM
+for _ in $(seq 600); do sleep 0.1; done
+"""
 FAILS = '#!/bin/bash\necho "No module named traductor" >&2\nexit 1\n'
 FAILS_LATER = '#!/bin/bash\nsleep 3\necho "No audio device" >&2\nexit 1\n'
 KILLED_BY_THE_SYSTEM = '#!/bin/bash\nkill -9 $$\n'
@@ -43,10 +63,12 @@ class Home:
         self.folder = self.path / "Ana's Traductor"
         self.seen = tmp_path / "seen.txt"
         self.opened = tmp_path / "opened.txt"
-        self.app = self.path / "Applications" / "Traductor.app"
+        self.applications = self.path / "Shared Applications"
+        self.app = self.applications / "Traductor.app"
+        self.own_applications = self.path / "Applications"
         self.desktop = self.path / "Desktop"
         self._tools = tmp_path / "tools"
-        for directory in (self.folder / "installer", self.folder / "assets", self.desktop, self._tools):
+        for directory in (self.folder / "installer", self.folder / "assets", self.desktop, self.applications, self._tools):
             directory.mkdir(parents=True)
         for name in ("install-macos.command", "installer/make-macos-app.sh", "assets/traductor.icns"):
             shutil.copy(REPO_ROOT / name, self.folder / name)
@@ -76,10 +98,12 @@ class Home:
     def run(self, script: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["TEST_HOME"], env["TEST_TOOLS"] = self.path.as_posix(), self._tools.as_posix()
+        env.pop("TRADUCTOR_APP", None)
         start = (
             'if command -v cygpath >/dev/null; then TEST_TOOLS="$(cygpath -u "$TEST_TOOLS")"; '
             'TEST_HOME="$(cygpath -u "$TEST_HOME")"; fi; '
-            'export HOME="$TEST_HOME" TMPDIR="$TEST_HOME" PATH="$TEST_TOOLS:$PATH"; exec bash "$0" "$@"'
+            'export HOME="$TEST_HOME" TMPDIR="$TEST_HOME" PATH="$TEST_TOOLS:$PATH"; '
+            'export TRADUCTOR_APPLICATIONS="$HOME/Shared Applications"; exec bash "$0" "$@"'
         )
         bash = _bash()
         assert bash is not None
@@ -93,6 +117,18 @@ class Home:
     def still_open(self) -> subprocess.CompletedProcess[str]:
         """What the app asks every few seconds while it is open."""
         return self.run(self.launcher, "running")
+
+    def show(self) -> subprocess.CompletedProcess[str]:
+        """What a click on the app's icon in the Dock asks for."""
+        return self.run(self.launcher, "show")
+
+    def quit(self) -> subprocess.CompletedProcess[str]:
+        """What closing the app from the Dock asks for."""
+        return self.run(self.launcher, "quit")
+
+    def noted(self, what: str) -> list[str]:
+        note = Path(f"{self.seen}.{what}")
+        return note.read_text().split() if note.exists() else []
 
     def double_click(self) -> int:
         """Open the Desktop's link as the Finder does; the process id of the Traductor it started."""
@@ -114,7 +150,7 @@ class Home:
         if self.seen.exists():
             bash = _bash()
             assert bash is not None
-            subprocess.run([bash, "-c", f"kill {self.seen.read_text().split('|')[0]}"], capture_output=True)
+            subprocess.run([bash, "-c", f"kill -9 {self.seen.read_text().split('|')[0]}"], capture_output=True)
 
 
 @pytest.fixture
@@ -139,7 +175,53 @@ def test_the_setup_leaves_the_app_and_its_link_on_the_desktop_and_opens_it(home)
     assert result.returncode == 0, result.stdout + result.stderr
     assert home.launcher.exists()
     assert (home.desktop / "Traductor.app" / "Contents" / "Resources" / "launch.sh").exists()
-    assert home.opened.read_text().strip().endswith("/Applications/Traductor.app")
+    assert home.opened.read_text().strip().endswith("/Shared Applications/Traductor.app")
+    assert not home.own_applications.exists()
+
+
+def test_the_app_goes_among_the_macs_own_applications(home):
+    # The Apps menu and the Finder's Applications list that folder, not the one in the user's home.
+    script = (REPO_ROOT / "installer" / "make-macos-app.sh").read_text(encoding="utf-8")
+
+    assert 'shared="${TRADUCTOR_APPLICATIONS:-/Applications}"' in script
+
+
+def test_a_user_who_cannot_write_there_gets_it_in_their_own(home):
+    home.applications.rmdir()
+
+    result = home.set_up()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home.own_applications / "Traductor.app" / "Contents" / "Resources" / "launch.sh").exists()
+    assert (home.desktop / "Traductor.app" / "Contents" / "Resources" / "launch.sh").exists()
+    assert home.opened.read_text().strip().endswith("/home/Applications/Traductor.app")
+
+
+def test_the_app_of_earlier_versions_moves_with_its_link(home):
+    home.applications.rmdir()
+    assert home.set_up().returncode == 0
+    home.applications.mkdir()
+
+    result = home.set_up()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert home.launcher.exists()
+    assert not (home.own_applications / "Traductor.app").exists()
+    assert [entry.name for entry in home.desktop.iterdir()] == ["Traductor.app"]
+    if ON_A_MAC:  # The shell of Windows copies where it is told to link.
+        assert (home.desktop / "Traductor.app").readlink() == home.app
+        assert "was left as it is" not in result.stdout
+
+
+def test_another_app_in_the_users_own_applications_stays(home):
+    other = home.own_applications / "Traductor.app" / "notes.txt"
+    other.parent.mkdir(parents=True)
+    other.write_text("someone else's")
+
+    assert home.set_up().returncode == 0
+
+    assert home.launcher.exists()
+    assert other.read_text() == "someone else's"
 
 
 def test_the_setup_run_again_leaves_one_app_that_works(home):
@@ -238,9 +320,11 @@ def test_opening_the_app_starts_traductor_from_its_folder(home):
     result = home.run(home.launcher)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    _, arguments, folder, path = home.seen.read_text().strip().split("|")
+    _, arguments, folder, path, in_the_app = home.seen.read_text().strip().split("|")
     assert arguments == "-m traductor"
     assert folder.endswith("/home/Ana's Traductor")
+    # Told that an app stands in the Dock for it, Traductor keeps its own icon (Python's) out of it.
+    assert in_the_app == "1"
     # Opened from the Finder there is no Terminal's PATH: ffmpeg and brew are looked for in Homebrew.
     assert path.startswith("/opt/homebrew/bin:/usr/local/bin:")
     assert home.still_open().stdout.strip() == "yes"
@@ -248,6 +332,92 @@ def test_opening_the_app_starts_traductor_from_its_folder(home):
     assert _wait(lambda: home.still_open().stdout == "", 10)
     # Stopped from outside (its installer does that before an update) is not a failure to tell.
     assert home.still_open().returncode == 0
+
+
+def test_its_icon_in_the_dock_shows_the_window_of_the_traductor_that_is_open(home):
+    assert home.set_up().returncode == 0
+    assert home.run(home.launcher).returncode == 0
+    opened = home.seen.read_text()
+
+    result = home.show()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _wait(lambda: home.noted("shown") == ["shown"], 5)
+    # The same Traductor goes on: what it was dubbing is not cut.
+    assert home.seen.read_text() == opened
+    assert home.still_open().stdout.strip() == "yes"
+
+
+def test_its_icon_in_the_dock_opens_a_traductor_that_was_closed(home):
+    assert home.set_up().returncode == 0
+    assert home.run(home.launcher).returncode == 0
+    first = home.seen.read_text()
+    assert home.quit().returncode == 0
+
+    assert home.show().returncode == 0
+
+    assert home.seen.read_text() != first
+    assert home.still_open().stdout.strip() == "yes"
+
+
+def test_a_click_while_traductor_is_starting_does_not_end_it(tmp_path):
+    home = Home(tmp_path, NOT_LISTENING_YET)
+    assert home.set_up().returncode == 0
+    assert home.run(home.launcher).returncode == 0
+
+    assert home.show().returncode == 0
+    time.sleep(0.5)
+
+    assert home.still_open().stdout.strip() == "yes"
+    home.stop_traductor()
+
+
+def test_closing_the_app_closes_traductor(home):
+    assert home.set_up().returncode == 0
+    assert home.run(home.launcher).returncode == 0
+
+    result = home.quit()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    # Asked, not cut: it gives the system's sound back as it was.
+    assert home.noted("closed") == ["closed"]
+    assert home.still_open().stdout == ""
+    assert home.still_open().returncode == 0
+    assert not list(home.path.glob("traductor-app*")), "something was left behind"
+    assert home.quit().returncode == 0
+
+
+def test_a_traductor_that_does_not_close_is_ended(tmp_path):
+    home = Home(tmp_path, DOES_NOT_CLOSE)
+    assert home.set_up().returncode == 0
+    launcher = home.launcher.read_text(encoding="utf-8")
+    home.launcher.write_text(launcher.replace("patience=50", "patience=3"), encoding="utf-8", newline="\n")
+    assert home.run(home.launcher).returncode == 0
+
+    assert home.quit().returncode == 0
+
+    assert home.still_open().stdout == ""
+    assert home.still_open().returncode == 0
+
+
+def test_a_number_noted_before_a_restart_is_not_taken_for_traductor(tmp_path):
+    # The Mac may have given that number to another program since: it must not be asked to close.
+    home = Home(tmp_path, FAILS)
+    assert home.set_up().returncode == 0
+    bash = _bash()
+    assert bash is not None
+    another = subprocess.Popen([bash, "-c", "echo $$; exec sleep 60"], stdout=subprocess.PIPE, text=True)
+    try:
+        assert another.stdout is not None
+        number = another.stdout.readline().strip()
+        (home.path / "traductor-app.pid").write_text(f"{number} 1 {number}\n", newline="\n")
+        assert home.run(home.launcher).returncode != 0
+
+        assert home.still_open().stdout == ""
+        assert home.quit().returncode == 0
+        assert another.poll() is None
+    finally:
+        another.kill()
 
 
 def test_a_traductor_that_does_not_start_says_why(tmp_path):
@@ -340,7 +510,9 @@ def test_the_mac_takes_it_as_an_app_of_its_own(home):
     info = plistlib.loads((home.app / "Contents" / "Info.plist").read_bytes())
 
     assert info["CFBundleName"] == "Traductor"
-    assert info["LSUIElement"] is True
+    # An app with an icon of its own in the Dock, among the videos' ones in the Apps menu.
+    assert not info.get("LSUIElement")
+    assert info["LSApplicationCategoryType"] == "public.app-category.video"
     assert "CFBundleIconName" not in info
     assert "Traductor" in info["NSMicrophoneUsageDescription"]
     assert "Traductor" in info["NSAppleEventsUsageDescription"]
@@ -381,14 +553,77 @@ def test_double_clicked_it_opens_traductor_and_leaves_with_it(open_home):
     if responsible is not None:
         assert responsible(first) == home.app_pids()[0]
 
-    # Opened again, Traductor is started again: it takes the place of the one that was open.
-    second = home.double_click()
-    assert second != first
+    # In the Dock it is the app that shows, and with Traductor's own icon.
+    assert _shown_as()[home.app_pids()[0]] == "Foreground"
+
+    # Opened again, or its icon in the Dock clicked, the window of the same Traductor is shown.
+    subprocess.run(["/usr/bin/open", str(home.app)], check=True, timeout=30)
+    assert _wait(lambda: home.noted("shown") == ["shown"], 20)
     assert len(home.app_pids()) == 1
-    os.kill(first, signal.SIGTERM)
+    assert int(home.seen.read_text().split("|")[0]) == first
 
     home.stop_traductor()
     assert _wait(lambda: not home.app_pids(), 30), "the app stayed open without Traductor"
+
+
+@needs_a_mac
+def test_closed_from_the_dock_traductor_closes_too(open_home):
+    home = open_home
+    assert home.set_up().returncode == 0
+    home.double_click()
+    time.sleep(3)
+
+    subprocess.run(
+        ["osascript", "-e", f'tell application "{home.app}" to quit'], check=True, capture_output=True, timeout=60
+    )
+
+    assert _wait(lambda: home.noted("closed") == ["closed"], 20)
+    assert _wait(lambda: not home.app_pids(), 20)
+
+
+WINDOW = """
+import sys, time
+from traductor.ui.macos_dock import leave_the_dock_to_the_app
+from PySide6.QtWidgets import QApplication, QLabel
+with leave_the_dock_to_the_app():
+    app = QApplication(sys.argv)
+label = QLabel("Traductor")
+label.resize(300, 200)
+label.show()
+label.raise_()
+print("shown", flush=True)
+app.exec()
+"""
+
+
+@needs_a_mac
+@pytest.mark.parametrize("in_the_app", [True, False])
+def test_python_has_no_icon_in_the_dock_when_the_app_opened_it(in_the_app):
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    env.pop("QT_QPA_PLATFORM", None)
+    env.pop("TRADUCTOR_APP", None)
+    if in_the_app:
+        env["TRADUCTOR_APP"] = "1"
+    window = subprocess.Popen([sys.executable, "-c", WINDOW], stdout=subprocess.PIPE, text=True, env=env)
+    try:
+        # Watched from its first moment: the Dock keeps, among the recent ones, an icon seen only once.
+        seen = []
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            kind = _shown_as().get(window.pid)
+            if kind and kind not in seen:
+                seen.append(kind)
+        assert window.poll() is None, "the window did not stay open"
+        assert seen, "the system knows nothing of the window's program"
+        assert ("Foreground" in seen) is not in_the_app, seen
+    finally:
+        window.kill()
+
+
+def _shown_as() -> dict[int, str]:
+    """How the Mac shows each program: `Foreground` has an icon in the Dock, `UIElement` has none."""
+    listed = subprocess.run(["lsappinfo", "list"], capture_output=True, text=True, timeout=20).stdout
+    return {int(pid): kind for pid, kind in re.findall(r'pid = (\d+).*?type="(\w+)"', listed)}
 
 
 @needs_a_mac

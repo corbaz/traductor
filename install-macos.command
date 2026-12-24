@@ -32,11 +32,8 @@ if [ -d ".git" ]; then
   git config core.hooksPath .githooks || true
 fi
 
-echo "[4/4] Making Traductor.app, with its link on the Desktop..."
-bash installer/make-macos-app.sh "$(pwd)"
-
-echo "Opening Traductor..."
-open "$HOME/Applications/Traductor.app"
+echo "[4/4] Making Traductor.app, with a link to it on the Desktop..."
+bash installer/make-macos-app.sh "$(pwd)" --open
 echo
-echo "Done! Open Traductor from the Desktop, or by its name in Spotlight (Command + Space)."
+echo "Done! Open Traductor from the Desktop, the Apps menu, or by its name in Spotlight (Command + Space)."
 echo "This window can be closed."
