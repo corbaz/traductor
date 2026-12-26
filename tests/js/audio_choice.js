@@ -1024,6 +1024,22 @@ function dubbing(at) {
   check("a_speed_beyond_twice_is_shown_and_comes_back_to_twice",
     beyond.startsWith("3.00x") && /true$/.test(beyond) && now.textContent === "2.00x", `${beyond} -> ${now.textContent}`);
 
+  // Two clicks on the number take the video back to its own speed; at that speed they do nothing.
+  s.player.playAt(1.75);
+  s.player.speedCalls.length = 0;
+  let reachedThePlayer = 0;
+  s.env.player.addEventListener("dblclick", () => { reachedThePlayer += 1; });
+  now.fire("dblclick");
+  check("two_clicks_on_the_number_bring_the_video_back_to_its_own_speed",
+    JSON.stringify(s.player.speedCalls) === "[1]" && now.textContent === "1.00x" && s.env.video.playbackRate === 1 && reachedThePlayer === 0,
+    `${JSON.stringify(s.player.speedCalls)} ${now.textContent} ${reachedThePlayer}`);
+  now.fire("dblclick");
+  check("at_its_own_speed_two_clicks_on_the_number_do_nothing", s.player.speedCalls.length === 1, JSON.stringify(s.player.speedCalls));
+  const atOwn = now.title;
+  s.player.playAt(0.5);
+  check("the_number_says_what_two_clicks_do", atOwn === "Velocidad del video" && now.title === "Velocidad del video. Doble clic: volver a 1.00x",
+    `${atOwn} | ${now.title}`);
+
   // It is the viewer's: nothing else moves it.
   s.player.speedCalls.length = 0;
   s.run(4000);

@@ -1235,7 +1235,10 @@
         white-space: nowrap;
         color: #E2E8F0;
       }
-      #${HUD_ID} .tr-speed-now.changed { color: #34D399; }
+      #${HUD_ID} .tr-speed-now.changed {
+        color: #34D399;
+        cursor: pointer; /* two clicks take the video back to 1.00x */
+      }
       #${HUD_ID} .tr-status {
         display: inline-flex;
         align-items: center;
@@ -1773,7 +1776,11 @@
     slower.appendChild(drawnIcon(12, "12", ARROW_LEFT));
     const speedNow = makeEl("span", "tr-speed-now");
     speedNow.setAttribute("data-role", "speed-now");
-    speedNow.setAttribute("title", "Velocidad del video");
+    speedNow.addEventListener("dblclick", () => {
+      if (!dead && playerSpeed(findMainVideo()) !== 1) {
+        askSpeed(1);
+      }
+    });
     const faster = makeButton("tr-seg-btn tr-step", "faster");
     faster.setAttribute("aria-label", "Más rápido");
     faster.appendChild(drawnIcon(12, "12", ARROW_RIGHT));
@@ -2171,11 +2178,7 @@
     }
     if (action === "slower" || action === "faster") {
       closeVoiceMenu();
-      // Set by the page-world script, the only one that can ask the player.
-      const speed = nextSpeed(playerSpeed(video), action === "faster");
-      speedAsked = { value: speed, until: Date.now() + SPEED_ASKED_MS };
-      window.postMessage({ type: "TRADUCTOR_SPEED_SET", speed }, "*");
-      paintHud();
+      askSpeed(nextSpeed(playerSpeed(video), action === "faster"));
       return;
     }
     if (action === "toggle_cc") {
@@ -2237,6 +2240,14 @@
     menuMode = wanted;
     voiceMenuOpen = true;
     renderVoiceDropdown();
+  }
+
+  // Another speed asked for on the pill: the player's own is set, by the page-world script, the
+  // only one that can ask the player.
+  function askSpeed(speed) {
+    speedAsked = { value: speed, until: Date.now() + SPEED_ASKED_MS };
+    window.postMessage({ type: "TRADUCTOR_SPEED_SET", speed }, "*");
+    paintHud();
   }
 
   // The pill's volume bar was moved: the player's own volume is set (by the page-world script,
@@ -2428,7 +2439,8 @@
     );
     const speed = playerSpeed(video);
     patchProp(p.speedNow, "textContent", speedText(speed));
-    patchProp(p.speedNow, "className", speedText(speed) === "1.00x" ? "tr-speed-now" : "tr-speed-now changed");
+    patchProp(p.speedNow, "className", speed === 1 ? "tr-speed-now" : "tr-speed-now changed");
+    patchProp(p.speedNow, "title", speed === 1 ? "Velocidad del video" : "Velocidad del video. Doble clic: volver a 1.00x");
     patchProp(p.slower, "disabled", !video || speed <= SPEED_SLOWEST);
     patchProp(p.slower, "title", speed <= SPEED_SLOWEST ? "Más lento" : `Más lento: ${speedText(nextSpeed(speed, false))}`);
     patchProp(p.faster, "disabled", !video || speed >= SPEED_FASTEST);

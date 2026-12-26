@@ -23,7 +23,7 @@ The browser extension in `youtube_speed_bridge/` (loaded unpacked; the **Config 
 
 **How the video is laid out** — `Cine | Normal | Completa`, at the left of the `↺` button: YouTube's own cinema mode, its normal player and the full screen, switched with YouTube's own buttons (so its saved preference stays in step) and marked after whichever is on, also when YouTube's buttons are used. Every video opens in cinema mode; a layout chosen afterwards is kept for that video, and a video that opens on a full screen stays there.
 
-**How fast the video plays** — `‹ 1.00x ›`, at the right of `Subtítulos`: each click on an arrow makes the video 0.25x slower or faster, from 0.25x to 2x. It is the player's own speed: the number follows YouTube's menu and its keys too, and is green away from 1.00x. Our voice keeps up with it: above 1x it is played as fast as the video, at its own pitch, and a change is taken in the middle of a sentence; below 1x the voice keeps its own pace.
+**How fast the video plays** — `‹ 1.00x ›`, at the right of `Subtítulos`: each click on an arrow makes the video 0.25x slower or faster, from 0.25x to 2x. It is the player's own speed: the number follows YouTube's menu and its keys too, and is green away from 1.00x, where a double click on it takes the video back to 1.00x. Our voice keeps up with it: above 1x it is played as fast as the video, at its own pitch, and a change is taken in the middle of a sentence; below 1x the voice keeps its own pace.
 
 **Choosing a voice** — `Voz masculina | Voz femenina` and the voice's name only choose the voice: the video goes on as it is, and our dub starts when `Nuestra voz` is pressed. While our voice is the one heard, another voice changes the dub that is running.
 
