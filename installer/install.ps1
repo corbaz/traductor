@@ -51,7 +51,7 @@ function Get-Version([string]$dir) {
 # The app in the folder: not its environment, nor what this installer keeps there.
 function Get-AppFiles {
     Get-ChildItem -LiteralPath $InstallDir -Force |
-        Where-Object { $_.Name -notin '.venv', '.traductor-install', '.previous', '.leaving', '.next' }
+        Where-Object { $_.Name -notin '.venv', '.traductor-install', '.previous', '.leaving', '.next', '.discarded' }
 }
 
 # Puts the version that was there back in its place and says so; without one, says nothing. Also
@@ -68,6 +68,20 @@ function Restore-Previous {
         return " Traductor $(Get-Version $InstallDir) is back."
     } catch {
         return " Traductor could not be put back as it was ($($_.Exception.Message))."
+    }
+}
+
+# Throws the version that was there away. Under another name first: cut short, what is left of it is
+# never taken for a whole version to go back to.
+function Remove-Previous {
+    try {
+        if (Test-Path -LiteralPath $discarded) { Remove-Item -LiteralPath $discarded -Recurse -Force }
+        if (Test-Path -LiteralPath $previous) {
+            Rename-Item -LiteralPath $previous -NewName (Split-Path $discarded -Leaf)
+            Remove-Item -LiteralPath $discarded -Recurse -Force
+        }
+    } catch {
+        Write-Host "Some files of the earlier version are still in $InstallDir ($($_.Exception.Message)). The next update removes them."
     }
 }
 
@@ -96,7 +110,12 @@ function Undo-Install([string]$problem, [int]$code = 1) {
     if (-not $same) {
         $env:PATH = "$env:PATH;$env:USERPROFILE\.local\bin"
         Push-Location -LiteralPath $InstallDir
-        try { & uv sync --python 3.12 } catch { Write-Host "Its libraries could not be put back ($($_.Exception.Message))." }
+        try {
+            & uv sync --python 3.12
+            if ($LASTEXITCODE -ne 0) { throw "uv ended with $LASTEXITCODE" }
+        } catch {
+            Write-Host "Its libraries could not be put back ($($_.Exception.Message))."
+        }
         Pop-Location
     }
     Stop-Install "$problem$back" $code
@@ -121,6 +140,7 @@ $marker = Join-Path $InstallDir '.traductor-install'
 $leaving = Join-Path $InstallDir '.leaving'
 $previous = Join-Path $InstallDir '.previous'
 $next = Join-Path $InstallDir '.next'
+$discarded = Join-Path $InstallDir '.discarded'
 
 # Only an empty folder or an earlier install (a folder holding the marker) is written over.
 if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
@@ -225,7 +245,7 @@ $version = Get-Version $InstallDir
 Write-Host "Traductor $version is in $InstallDir"
 
 if ($SkipSetup) {
-    Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Previous
     exit 0
 }
 
@@ -237,5 +257,5 @@ if ($code -ne 0) { Undo-Install "Traductor $version could not be set up." $code 
 if ($Update -and -not (Wait-ForTraductor $version $environment)) {
     Undo-Install "Traductor $version did not stay open on this computer."
 }
-Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Previous
 Exit-Installer 0

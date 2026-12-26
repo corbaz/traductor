@@ -56,6 +56,9 @@ def installed_folder(own_file: Path = Path(__file__)) -> Path | None:
     return None
 
 
+_UNDER_WAY = "Local\\TraductorUpdate"  # held by installer/install.ps1 while it works
+
+
 def another_under_way() -> bool:
     """Whether an installer is at work on Traductor, on Windows, where opening it again is one click away.
 
@@ -67,7 +70,7 @@ def another_under_way() -> bool:
 
     kernel = ctypes.WinDLL("kernel32")
     kernel.OpenMutexW.restype = ctypes.c_void_p
-    held = kernel.OpenMutexW(0x00100000, False, "Local\\TraductorUpdate")  # by installer/install.ps1
+    held = kernel.OpenMutexW(0x00100000, False, _UNDER_WAY)
     if not held:
         return False
     kernel.CloseHandle(ctypes.c_void_p(held))

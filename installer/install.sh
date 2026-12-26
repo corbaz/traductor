@@ -36,7 +36,7 @@ app_version() {
 # there. The trailing slash makes a folder reached through a link be looked into too.
 app_files() {
   find "$1/" -mindepth 1 -maxdepth 1 ! -name .venv ! -name .traductor-install \
-    ! -name .previous ! -name .leaving ! -name .next -print0
+    ! -name .previous ! -name .leaving ! -name .next ! -name .discarded -print0
 }
 
 # Moves the app in folder $1 to folder $2.
@@ -62,6 +62,14 @@ put_back() {
   move_app "$1/.leaving" "$1" || { echo "$lost"; return 0; }
   rm -rf "$1/.leaving"
   echo " Traductor $(app_version "$1") is back."
+}
+
+# Throws the version that was in folder $1 away. Under another name first: cut short, what is left of
+# it is never taken for a whole version to go back to.
+discard_previous() {
+  rm -rf "$1/.discarded" || return 0
+  [ -d "$1/.previous" ] || return 0
+  mv "$1/.previous" "$1/.discarded" && rm -rf "$1/.discarded" || true
 }
 
 # Whether the versions in folders $1 and $2 need the same libraries.
@@ -167,7 +175,7 @@ main() {
   # takes long to build.
   local previous="$install_dir/.previous" leaving="$install_dir/.leaving" next="$install_dir/.next" back
   put_back "$install_dir" >/dev/null
-  rm -rf "$next"
+  rm -rf "$next" "$install_dir/.discarded"
   if ! { mkdir "$next" && cp -R "$root"/. "$next"/; }; then
     rm -rf "$next"
     stop_install "The files could not all be copied into $install_dir. Free some space, then run the installer again."
@@ -201,7 +209,7 @@ main() {
     echo "ERROR: Traductor $version could not be set up.$back" >&2
     exit "$code"
   fi
-  rm -rf "$previous"
+  discard_previous "$install_dir"
 }
 
 main "$@"

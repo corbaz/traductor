@@ -705,3 +705,83 @@ def test_windows_a_traductor_opened_meanwhile_is_told_that_it_is_being_updated(t
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (target / "told.txt").read_text().strip() == "True"
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_cut_short_while_the_earlier_version_is_thrown_away_the_new_one_is_kept(tmp_path, monkeypatch):
+    target = tmp_path / "Traductor"
+    assert _run_macos(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000")), tmp_path).returncode == 0
+    cut = tmp_path / "cut-short"
+    cut.mkdir()
+    # Asked to remove a whole version, it removes half of it and stops there.
+    (cut / "rm").write_text(
+        '#!/bin/bash\n[ ! -d "$2/src" ] || [ ! -f "$2/pyproject.toml" ] || [ "${2##*/}" = tree ] || { /bin/rm -rf "$2/src"; exit 1; }\n'
+        'exec /bin/rm "$@"\n',
+        newline="\n",
+    )
+    (cut / "rm").chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", f"{cut}{os.pathsep}{os.environ['PATH']}")
+        later = _make_download(tmp_path / "second.zip", {**_app_files("26.0202.0000"), **_WORKS})
+        assert _run_macos(target, later, tmp_path, setup=True).returncode == 0
+    left = [path for path in target.iterdir() if path.name in (".previous", ".leaving", ".next", ".discarded")]
+    assert len(left) == 1  # half of the earlier version, as intended
+    whole = {name: said for name, said in _tree(target).items() if not name.startswith(left[0].name)}
+
+    failing = {**_app_files("26.0303.0000"), **_FAILS_THIS_TIME}
+    result = _run_macos(target, _make_download(tmp_path / "third.zip", failing), tmp_path, setup=True)
+
+    assert result.returncode == 7
+    assert _tree(target) == whole
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps an open file from being removed")
+def test_windows_an_earlier_version_that_cannot_be_thrown_away_stays_whole(tmp_path):
+    target = tmp_path / "Traductor"
+    earlier = {**_app_files("26.0101.0000"), "uv.lock": "lock\n"}
+    assert _run_windows(target, _make_download(tmp_path / "first.zip", earlier)).returncode == 0
+    (target / ".traductor-install").rename(tmp_path / "marker")
+    before = _tree(target)
+    (tmp_path / "marker").rename(target / ".traductor-install")
+    # The setup lasts long enough for something, an antivirus, to open a file of the earlier version.
+    setup = "@echo off\r\nping -n 3 127.0.0.1 >nul\r\nexit /b 0\r\n"
+    later = _make_download(tmp_path / "second.zip", {**earlier, **_app_files("26.0202.0000"), "install-windows.bat": setup})
+    done = threading.Event()
+
+    def _antivirus() -> None:
+        while not done.is_set():
+            try:
+                with open(target / ".previous" / "uv.lock"):
+                    done.wait(60)
+            except OSError:
+                time.sleep(0.02)
+
+    watching = threading.Thread(target=_antivirus)
+    watching.start()
+    try:
+        result = _run_windows(target, later, setup=True)
+    finally:
+        done.set()
+        watching.join()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "26.0202.0000" in (target / "src" / "traductor" / "_version.py").read_text()
+    assert _tree(target / ".previous") == before
+
+
+def test_libraries_that_cannot_be_put_back_are_said(install, tmp_path, monkeypatch):
+    target = tmp_path / "Traductor"
+    earlier = {**_app_files("26.0101.0000"), "uv.lock": "earlier\n"}
+    assert install(target, _make_download(tmp_path / "first.zip", earlier)).returncode == 0
+    tools = tmp_path / "uv-tools"
+    tools.mkdir()
+    (tools / "uv.bat").write_text("@exit /b 2\r\n")
+    (tools / "uv").write_text("#!/bin/bash\nexit 2\n", newline="\n")
+    (tools / "uv").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    later = {**earlier, **_app_files("26.0202.0000"), **_FAILS_THIS_TIME, "uv.lock": "later\n"}
+
+    result = install(target, _make_download(tmp_path / "second.zip", later), setup=True)
+
+    assert result.returncode == 7
+    assert "Its libraries could not be put back" in result.stdout + result.stderr

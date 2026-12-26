@@ -547,5 +547,19 @@ def test_the_version_the_installer_opens_does_open(opening, monkeypatch):
     assert happened[-1] == "open"
 
 
-def test_nobody_is_updating_most_of_the_time():
+@pytest.mark.skipif(sys.platform != "win32", reason="only the Windows installer leaves this sign")
+def test_an_installer_at_work_is_seen_only_while_it_is(monkeypatch):
+    import ctypes
+
+    name = f"Local\\TraductorUpdateTest{os.getpid()}"  # not the real one: another test may be holding it
+    monkeypatch.setattr(self_update, "_UNDER_WAY", name)
+    assert self_update.another_under_way() is False
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    held = kernel.CreateMutexW(None, True, name)
+    seen = self_update.another_under_way()
+    kernel.CloseHandle(ctypes.c_void_p(held))
+
+    assert seen is True
     assert self_update.another_under_way() is False
