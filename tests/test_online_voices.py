@@ -532,6 +532,7 @@ def test_the_service_is_checked_against_the_computers_own_certificates() -> None
     the computer trusts and the list that ships with Python packages does not: the browser reached
     these voices and Traductor did not, so one local voice said all of them."""
     asked = """
+import traductor.__main__  # as the app starts: nothing it brings may have settled on a list already
 from traductor.adapters.network_trust import trust_the_computers_certificates
 import requests, ssl, truststore
 assert trust_the_computers_certificates() is True
@@ -565,6 +566,23 @@ def test_the_app_trusts_the_computers_certificates_before_anything_connects(monk
 
     assert entry.main(["--preload-models"]) == 0
     assert order == ["trust", "models"]
+
+
+def test_the_app_leaves_word_when_it_cannot_use_the_computers_certificates(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from traductor import __main__ as entry
+
+    for name in ("JsonConfigStore", "AudioRouteGuard", "create_os_audio_router"):
+        monkeypatch.setattr(entry, name, MagicMock())
+    monkeypatch.setattr(entry, "_run_preload_models", lambda *_: 0)
+
+    monkeypatch.setattr(entry, "trust_the_computers_certificates", lambda: True)
+    entry.main(["--preload-models"])
+    assert capsys.readouterr().err == ""
+    monkeypatch.setattr(entry, "trust_the_computers_certificates", lambda: False)
+    entry.main(["--preload-models"])
+    assert "certificates" in capsys.readouterr().err  # in the log, for whoever looks into it
 
 
 def test_the_pill_is_told_who_stands_in_for_an_online_voice() -> None:

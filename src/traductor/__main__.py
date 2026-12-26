@@ -98,7 +98,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Local Piper TTS Spanish voice ID (default: es_ES-davefx-medium).",
     )
     args = parser.parse_args(argv)
-    trust_the_computers_certificates()
+    if not trust_the_computers_certificates():
+        print(
+            "[network] This computer's own certificates cannot be used: on a network that inspects"
+            " connections the online voices and the captions may not be reached.",
+            file=sys.stderr,
+        )
 
     if not args.doctor and not args.preload_models:
         # Shut down any older running Traductor tray instances so port 18765 & audio routing stay clean

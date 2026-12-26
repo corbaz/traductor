@@ -180,6 +180,7 @@ class YoutubePreBufferOrchestrator:
         # Where the running dub's voice comes out; None while nothing is dubbed.
         self._output_device_id: str | None = None
         self._voice_volume_set: float | None = None
+        self._speed_up_failed = False  # this computer cannot speed our voice up: planned for as such
         self._voice_follows_bar = False  # only while a dub of ours holds the output
         self._playback_abort_event = threading.Event()
         self._transport_abort_reason = ""
@@ -327,6 +328,8 @@ class YoutubePreBufferOrchestrator:
             if rest.shape[0] == 0:
                 return heard_sec
             rest, speed = self._at_speed(rest, sample_rate, wanted_speed)
+            if self._speed_up_failed:
+                wanted_speed = 1.0
             # Kept once seen: what changed can be back as it was before the cut sound has closed,
             # and the rest of the sentence still has to be said.
             changed = threading.Event()
@@ -370,17 +373,20 @@ class YoutubePreBufferOrchestrator:
     def _voice_speed(self) -> float:
         """How much faster our voice is played: as fast as a video above its normal speed. Under
         it the voice keeps its own pace, which leaves it time to spare."""
-        return max(1.0, self._playback_rate())
+        return 1.0 if self._speed_up_failed else max(1.0, self._playback_rate())
 
-    @staticmethod
-    def _at_speed(samples: FloatAudio, sample_rate: int, speed: float) -> tuple[FloatAudio, float]:
+    def _at_speed(self, samples: FloatAudio, sample_rate: int, speed: float) -> tuple[FloatAudio, float]:
         """The samples at a speed, and the speed they are at: 1.0 when they cannot be sped up."""
         if speed <= 1.0:
             return samples, 1.0
         try:
             faster = speed_up_speech(samples, sample_rate, speed)
-        except Exception:
-            return samples, 1.0  # said late rather than not at all
+        except Exception as exc:
+            # Said late rather than not at all; the sentences after it are planned knowing it.
+            self._speed_up_failed = True
+            if self._on_info:
+                self._on_info(f"Our voice cannot be played as fast as the video on this computer ({exc})")
+            return samples, 1.0
         return faster, (1.0 if faster is samples else speed)  # a tail too short is left as it is
 
     def _fetch_cues_browser_first(
@@ -1276,7 +1282,8 @@ class YoutubePreBufferOrchestrator:
     def _planned_speed(self) -> float:
         """The speed of the video a sentence of ours is placed for. Above the normal one the voice
         is played as fast as the video, so it takes the place it takes at the normal speed."""
-        return min(1.0, self._playback_rate())
+        rate = self._playback_rate()
+        return rate if self._speed_up_failed else min(1.0, rate)
 
     def _fastest_video_speed(self) -> float:
         """How fast the video can be moving: the viewer's speed with some slack when the browser

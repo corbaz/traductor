@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -156,7 +157,7 @@ class _Voice:
         return _tone(sum(self._seconds[int(n)] for n in re.findall(r"\d+", text)) * length_scale), RATE
 
 
-def _dub(monkeypatch, tmp_path: Path, sentences: list[tuple[float, float, float]], speed: float, viewer=(), closing=None):
+def _dub(monkeypatch, tmp_path: Path, sentences: list[tuple[float, float, float]], speed: float, viewer=(), closing=None, on_info=None):
     """Dubs the sentences (start, end, seconds the voice takes) at a speed. Gives back what was
     said and when, as (number, video second), and the speaker."""
     video = _Video(monkeypatch, duration_sec=sentences[-1][1] + 20.0, speed=speed)
@@ -179,6 +180,7 @@ def _dub(monkeypatch, tmp_path: Path, sentences: list[tuple[float, float, float]
         tts_provider=lambda: _Voice([s[2] for s in sentences]),
         speed_bridge=_Bridge(video),
         on_translation=_on_translation,
+        on_info=on_info,
         initial_buffer_seconds=5.0,
     )
     try:
@@ -261,7 +263,7 @@ def test_a_speed_that_changes_and_comes_back_loses_nothing_of_the_sentence(monke
 
 def test_a_tail_too_short_to_speed_up_is_counted_as_it_is_said() -> None:
     tail = _tone(0.01)
-    said, speed = YoutubePreBufferOrchestrator._at_speed(tail, RATE, 4.0)
+    said, speed = YoutubePreBufferOrchestrator._at_speed(MagicMock(), tail, RATE, 4.0)
     assert said.size * speed == pytest.approx(tail.size, abs=RATE * 0.002)
 
 
@@ -283,7 +285,27 @@ def test_a_voice_that_cannot_be_sped_up_is_still_said(monkeypatch, tmp_path: Pat
         raise RuntimeError("no such filter")
 
     monkeypatch.setattr(orchestrator_module, "speed_up_speech", _broken)
-    said, speaker = _dub(monkeypatch, tmp_path, [(1.0, 4.0, 2.5), (8.0, 11.0, 2.5)], 2.0)
+    told: list[str] = []
+    said, speaker = _dub(
+        monkeypatch, tmp_path, [(1.0, 4.0, 2.5), (8.0, 11.0, 2.5), (14.0, 17.0, 2.5)], 2.0, on_info=told.append
+    )
 
-    assert [number for number, _ in said] == [0, 1]
-    assert [sound.size / RATE for _, sound, _ in speaker.played] == pytest.approx([2.5 * UNHURRIED] * 2, abs=0.05)
+    assert [number for number, _ in said] == [0, 1, 2]
+    assert len(speaker.played) == 3  # each in one go
+    assert [text for text in told if "cannot" in text] == [
+        "Our voice cannot be played as fast as the video on this computer (no such filter)"
+    ]  # once, not for every sentence
+
+
+def test_a_voice_that_cannot_be_sped_up_is_planned_for_the_speed_of_the_video(monkeypatch, tmp_path: Path) -> None:
+    def _broken(*_a: object) -> np.ndarray:
+        raise RuntimeError("no such filter")
+
+    monkeypatch.setattr(orchestrator_module, "speed_up_speech", _broken)
+    dense = [(n * 3.0, n * 3.0 + 2.9, 2.8) for n in range(16)]
+    _, speaker = _dub(monkeypatch, tmp_path, dense, 1.5)
+
+    # Said faster by the voice itself, as far as it goes, once it is known that nothing else will.
+    # (Two of these short sentences are said together: 5.6 s at the voice's own pace.)
+    assert speaker.played[0][1].size / RATE > 5.5
+    assert min(sound.size / RATE for _, sound, _ in speaker.played) < 5.6 / 1.3
