@@ -71,18 +71,18 @@ function Restore-Previous {
     }
 }
 
-# Throws the version that was there away. Under another name first: cut short, what is left of it is
-# never taken for a whole version to go back to.
+# Throws the version that was there away. Out of its place first: cut short, what is left of it is
+# never taken for a whole version to go back to. What cannot be removed waits for the next time.
 function Remove-Previous {
-    try {
-        if (Test-Path -LiteralPath $discarded) { Remove-Item -LiteralPath $discarded -Recurse -Force }
-        if (Test-Path -LiteralPath $previous) {
-            Rename-Item -LiteralPath $previous -NewName (Split-Path $discarded -Leaf)
-            Remove-Item -LiteralPath $discarded -Recurse -Force
+    if (Test-Path -LiteralPath $previous) {
+        try {
+            New-Item -ItemType Directory -Path $discarded -Force | Out-Null
+            [IO.Directory]::Move($previous, (Join-Path $discarded ([guid]::NewGuid().ToString('N'))))
+        } catch {
+            Write-Host "The earlier version could not be removed yet ($($_.Exception.Message))."
         }
-    } catch {
-        Write-Host "Some files of the earlier version are still in $InstallDir ($($_.Exception.Message)). The next update removes them."
     }
+    Remove-Item -LiteralPath $discarded -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($Update) { . (Join-Path $PSScriptRoot 'updating-window.ps1') }
@@ -213,6 +213,7 @@ try {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     Set-Content -LiteralPath $marker -Value 'Traductor is installed in this folder by its installer.' -Encoding ASCII
     [void](Restore-Previous)
+    Remove-Item -LiteralPath $discarded -Recurse -Force -ErrorAction SilentlyContinue
     try {
         if (Test-Path -LiteralPath $next) { Remove-Item -LiteralPath $next -Recurse -Force }
         New-Item -ItemType Directory -Path $next | Out-Null

@@ -64,12 +64,13 @@ put_back() {
   echo " Traductor $(app_version "$1") is back."
 }
 
-# Throws the version that was in folder $1 away. Under another name first: cut short, what is left of
-# it is never taken for a whole version to go back to.
+# Throws the version that was in folder $1 away. Out of its place first: cut short, what is left of it
+# is never taken for a whole version to go back to. What cannot be removed waits for the next time.
 discard_previous() {
-  rm -rf "$1/.discarded" || return 0
-  [ -d "$1/.previous" ] || return 0
-  mv "$1/.previous" "$1/.discarded" && rm -rf "$1/.discarded" || true
+  if [ -d "$1/.previous" ]; then
+    mkdir -p "$1/.discarded" && mv "$1/.previous" "$1/.discarded/$$-$RANDOM" || true
+  fi
+  rm -rf "$1/.discarded" || true
 }
 
 # Whether the versions in folders $1 and $2 need the same libraries.
@@ -175,7 +176,8 @@ main() {
   # takes long to build.
   local previous="$install_dir/.previous" leaving="$install_dir/.leaving" next="$install_dir/.next" back
   put_back "$install_dir" >/dev/null
-  rm -rf "$next" "$install_dir/.discarded"
+  rm -rf "$next"
+  rm -rf "$install_dir/.discarded" || true
   if ! { mkdir "$next" && cp -R "$root"/. "$next"/; }; then
     rm -rf "$next"
     stop_install "The files could not all be copied into $install_dir. Free some space, then run the installer again."

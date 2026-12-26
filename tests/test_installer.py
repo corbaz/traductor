@@ -715,7 +715,8 @@ def test_macos_cut_short_while_the_earlier_version_is_thrown_away_the_new_one_is
     cut.mkdir()
     # Asked to remove a whole version, it removes half of it and stops there.
     (cut / "rm").write_text(
-        '#!/bin/bash\n[ ! -d "$2/src" ] || [ ! -f "$2/pyproject.toml" ] || [ "${2##*/}" = tree ] || { /bin/rm -rf "$2/src"; exit 1; }\n'
+        '#!/bin/bash\ncase "${2##*/}" in .previous | .discarded)\n'
+        '  [ ! -d "$2" ] || { /bin/rm -rf "$2/src" "$2"/*/src; exit 1; };;\nesac\n'
         'exec /bin/rm "$@"\n',
         newline="\n",
     )
@@ -785,3 +786,23 @@ def test_libraries_that_cannot_be_put_back_are_said(install, tmp_path, monkeypat
 
     assert result.returncode == 7
     assert "Its libraries could not be put back" in result.stdout + result.stderr
+
+
+def test_what_is_left_of_a_discarded_version_is_in_nobodys_way(install, tmp_path):
+    # An earlier update could not throw all of it away, and one of its files is still in use.
+    target = tmp_path / "Traductor"
+    assert install(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000"))).returncode == 0
+    (target / ".discarded" / "src").mkdir(parents=True)
+    in_use = target / ".discarded" / "src" / "in_use.py"
+    in_use.write_text("")
+    with open(in_use):
+        second = _make_download(tmp_path / "second.zip", {**_app_files("26.0202.0000"), **_WORKS})
+        result = install(target, second, setup=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (target / ".previous").exists()
+
+    failing = {**_app_files("26.0303.0000"), **_FAILS_THIS_TIME}
+    assert install(target, _make_download(tmp_path / "third.zip", failing), setup=True).returncode == 7
+    assert "26.0202.0000" in (target / "src" / "traductor" / "_version.py").read_text()
+    assert not (target / "src" / "in_use.py").exists()
+    assert not (target / ".discarded").exists()

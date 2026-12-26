@@ -206,7 +206,9 @@ def test_browser_authenticated_captions_endpoint_feeds_orchestrator_without_hitt
 
     sim_thread = threading.Thread(target=_sim_browser, daemon=True)
     sim_thread.start()
-    time.sleep(0.12)
+    until = time.monotonic() + 5.0
+    while not bridge.is_connected and time.monotonic() < until:
+        time.sleep(0.02)
 
     errors: list[str] = []
     orch = YoutubePreBufferOrchestrator(
@@ -229,7 +231,8 @@ def test_browser_authenticated_captions_endpoint_feeds_orchestrator_without_hitt
             headset=headset,
             sink=sink,
         )
-        assert pushed_captions.is_set()
+        # The dubbing goes on as soon as the captions arrive, maybe before the browser hears that they did.
+        assert pushed_captions.wait(5.0)
         assert not errors, f"Unexpected errors: {errors}"
     finally:
         orch.stop()
