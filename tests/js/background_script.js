@@ -20,6 +20,7 @@ function load(tabs, versions) {
   let reloads = 0;
   const listeners = { message: [], updated: [] };
   const updates = [];
+  const kept = built.kept || {}; // what the browser keeps for the extension, reloaded or not
   const none = { addListener() {} };
   const chrome = {
     runtime: {
@@ -31,6 +32,12 @@ function load(tabs, versions) {
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       reload() {
         reloads += 1;
+      }
+    },
+    storage: {
+      local: {
+        get: (key) => Promise.resolve(key in kept ? { [key]: kept[key] } : {}),
+        set: (values) => Promise.resolve(void Object.assign(kept, values))
       }
     },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
@@ -136,6 +143,16 @@ const youtube = (id, mutedInfo) => ({ id, url: "https://www.youtube.com/watch?v=
   check("the_extension_reloads_itself_for_an_app_stamped_the_new_way", newWay === 1, newWay);
   check("the_extension_stays_for_an_app_of_its_own_version", same === 0, same);
   check("the_extension_stays_for_an_older_app", older === 0, older);
+
+  // Added to the browser from another folder than the app's: reloaded, it is still the earlier one.
+  const kept = {};
+  const elsewhere = { extension: "26.1220.1200", app: "26.1220.1345", kept };
+  const first = await load({}, elsewhere).tick();
+  const again = await load({}, elsewhere).tick();
+  const later = await load({}, { ...elsewhere, app: "26.1221.0900" }).tick();
+  check("an_extension_that_reloading_does_not_update_is_not_reloaded_without_end", first === 1 && again === 0,
+    JSON.stringify({ first, again }));
+  check("it_is_tried_again_for_the_next_version", later === 1, later);
 
   process.stdout.write(JSON.stringify(checks));
 })();

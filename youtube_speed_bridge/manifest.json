@@ -5,6 +5,7 @@
   "description": "100% local 127.0.0.1 bridge that keeps the Traductor dub on the YouTube video's clock, with on-video controls.",
   "permissions": [
     "scripting",
+    "storage",
     "tabs"
   ],
   "host_permissions": [
@@ -56,5 +57,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "26.1226.1043"
+  "version_name": "26.1226.1059"
 }

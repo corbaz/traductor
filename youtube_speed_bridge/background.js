@@ -18,6 +18,23 @@ function getExtVersion() {
   }
 }
 
+// Once for each version of the app. An extension added from another folder than the app's is still
+// the earlier one after reloading, and would go on reloading itself for as long as a video is open.
+async function reloadForNewerApp(appVer) {
+  if (reloadScheduled) {
+    return;
+  }
+  reloadScheduled = true;
+  try {
+    const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+    if (reloadedFor === appVer) {
+      return;
+    }
+    await chrome.storage.local.set({ reloadedFor: appVer });
+    setTimeout(() => chrome.runtime.reload(), 350);
+  } catch (_e) {}
+}
+
 let lastState = {
   appReachable: false,
   appVersion: "",
@@ -237,13 +254,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: true, data });
 
       // Auto-reload unpacked extension once when Traductor ships a strictly newer version_name!
-      if (!reloadScheduled && appVer && extVer && appVer > extVer) {
-        reloadScheduled = true;
-        setTimeout(() => {
-          try {
-            chrome.runtime.reload();
-          } catch (_e) {}
-        }, 350);
+      if (appVer && extVer && appVer > extVer) {
+        reloadForNewerApp(appVer);
       }
     })
     .catch(() => {

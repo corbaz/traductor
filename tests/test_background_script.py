@@ -6,7 +6,9 @@ browser's extension API (``tests/js/background_script.js``); each check is one t
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,6 +31,8 @@ CHECKS = [
     "the_extension_reloads_itself_for_an_app_stamped_the_new_way",
     "the_extension_stays_for_an_app_of_its_own_version",
     "the_extension_stays_for_an_older_app",
+    "an_extension_that_reloading_does_not_update_is_not_reloaded_without_end",
+    "it_is_tried_again_for_the_next_version",
 ]
 
 
@@ -58,3 +62,26 @@ def test_background_script_check(harness_results: dict[str, dict], name: str) ->
 
 def test_every_check_of_the_harness_is_a_test_here(harness_results: dict[str, dict]) -> None:
     assert sorted(harness_results) == sorted(CHECKS)
+
+
+# The scripts that live in YouTube's page stay there when the extension updates itself: an open page
+# takes a new one only if it has another name (`__traductor...V<n>`), so one that changes is renamed.
+PAGE_SCRIPTS = {
+    "caption_sniffer.js": ("__traductorCaptionSnifferV4", "428fc7b9dbd9"),
+    "audio_tracks.js": ("__traductorAudioTracksV3", "de08df926050"),
+    "captions_control.js": ("__traductorCaptionsControlV1", "ef5fc6d8393b"),
+    "player_volume.js": ("__traductorPlayerVolumeV1", "8659af16bd3f"),
+    "player_speed.js": ("__traductorPlayerSpeedV1", "77da5c5e8aad"),
+}
+
+
+@pytest.mark.parametrize("name", PAGE_SCRIPTS)
+def test_a_page_script_that_changes_takes_a_new_name(name):
+    source = (ROOT / "youtube_speed_bridge" / name).read_text(encoding="utf-8")
+    guard = re.search(r"window\.(__traductor\w+V\d+) = true", source).group(1)
+    known = (guard, hashlib.sha256(source.encode()).hexdigest()[:12])
+
+    assert known == PAGE_SCRIPTS[name], (
+        "The file changed: give its guard the next number, so that pages already open take it, "
+        f"and write it here as {known}"
+    )
