@@ -119,6 +119,7 @@ class _Speaker:
     def __init__(self, video: _Video) -> None:
         self._video = video
         self.played: list[tuple[float, np.ndarray, float]] = []  # (video second, sound, seconds heard)
+        self.closing = lambda: None  # what happens while a sentence that was cut is being closed
 
     def play_pcm(self, output_device_id: str, samples: np.ndarray, sample_rate: int, should_abort=None) -> float:
         del output_device_id
@@ -128,6 +129,8 @@ class _Speaker:
             self._video.advance(step)
             heard += step
         self.played.append((started, samples, heard))
+        if heard < total:
+            self.closing()
         return heard
 
     def stop(self) -> None:
@@ -153,12 +156,14 @@ class _Voice:
         return _tone(sum(self._seconds[int(n)] for n in re.findall(r"\d+", text)) * length_scale), RATE
 
 
-def _dub(monkeypatch, tmp_path: Path, sentences: list[tuple[float, float, float]], speed: float, viewer=()):
+def _dub(monkeypatch, tmp_path: Path, sentences: list[tuple[float, float, float]], speed: float, viewer=(), closing=None):
     """Dubs the sentences (start, end, seconds the voice takes) at a speed. Gives back what was
     said and when, as (number, video second), and the speaker."""
     video = _Video(monkeypatch, duration_sec=sentences[-1][1] + 20.0, speed=speed)
     video.viewer = [(at, lambda act=act: act(video)) for at, act in viewer]
     speaker, said, over = _Speaker(video), [], threading.Event()
+    if closing is not None:
+        speaker.closing = lambda: closing(video)
 
     def _on_translation(event) -> None:
         for number in re.findall(r"\d+", event.translated_text):
@@ -235,6 +240,29 @@ def test_a_speed_changed_in_the_middle_of_a_sentence_is_taken_at_once(
     (_, _, first_heard), (_, rest, rest_heard), _last = speaker.played
     assert first_heard * before == pytest.approx(1.0, abs=0.2)
     assert rest_heard == pytest.approx(rest.size / RATE) == pytest.approx(rest_sec, abs=0.3)
+
+
+def test_a_speed_that_changes_and_comes_back_loses_nothing_of_the_sentence(monkeypatch, tmp_path: Path) -> None:
+    def _faster(video: _Video) -> None:
+        video.speed = 2.0
+
+    def _back(video: _Video) -> None:
+        video.speed = 1.0
+
+    # Back at the first speed before the sound that was cut has even closed.
+    said, speaker = _dub(
+        monkeypatch, tmp_path, [(1.0, 11.0, 10.0), (12.0, 15.0, 2.0)], 1.0, viewer=[(3.0, _faster)], closing=_back
+    )
+
+    assert [number for number, _ in said] == [0, 1]
+    whole = speaker.played[0][1].size / RATE
+    assert speaker.played[0][2] + speaker.played[1][2] == pytest.approx(whole, abs=0.1)
+
+
+def test_a_tail_too_short_to_speed_up_is_counted_as_it_is_said() -> None:
+    tail = _tone(0.01)
+    said, speed = YoutubePreBufferOrchestrator._at_speed(tail, RATE, 4.0)
+    assert said.size * speed == pytest.approx(tail.size, abs=RATE * 0.002)
 
 
 def test_a_fast_sentence_that_was_paused_goes_on_from_where_it_was(monkeypatch, tmp_path: Path) -> None:

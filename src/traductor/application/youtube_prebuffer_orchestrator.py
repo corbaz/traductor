@@ -327,16 +327,21 @@ class YoutubePreBufferOrchestrator:
             if rest.shape[0] == 0:
                 return heard_sec
             rest, speed = self._at_speed(rest, sample_rate, wanted_speed)
+            # Kept once seen: what changed can be back as it was before the cut sound has closed,
+            # and the rest of the sentence still has to be said.
+            changed = threading.Event()
 
-            def _changed(playing_on: str = device, playing_at: float = wanted_speed) -> bool:
-                return (
-                    (self._output_device_id or output_device_id) != playing_on
-                    or self._voice_speed() != playing_at
-                )
-
-            def _cut() -> bool:
+            def _cut(
+                playing_on: str = device, playing_at: float = wanted_speed, changed: threading.Event = changed
+            ) -> bool:
                 self._follow_voice_volume()  # the bar is followed while the sentence is said
-                return should_abort() or _changed()
+                if should_abort():
+                    return True
+                if (
+                    self._output_device_id or output_device_id
+                ) != playing_on or self._voice_speed() != playing_at:
+                    changed.set()
+                return changed.is_set()
 
             self._follow_voice_volume()
             try:
@@ -359,7 +364,7 @@ class YoutubePreBufferOrchestrator:
             if played_sec >= whole_sec:
                 return samples.shape[0] / float(sample_rate)
             heard_sec += played_sec * speed
-            if should_abort() or not _changed():
+            if should_abort() or not changed.is_set():
                 return heard_sec
 
     def _voice_speed(self) -> float:
@@ -373,9 +378,10 @@ class YoutubePreBufferOrchestrator:
         if speed <= 1.0:
             return samples, 1.0
         try:
-            return speed_up_speech(samples, sample_rate, speed), speed
+            faster = speed_up_speech(samples, sample_rate, speed)
         except Exception:
             return samples, 1.0  # said late rather than not at all
+        return faster, (1.0 if faster is samples else speed)  # a tail too short is left as it is
 
     def _fetch_cues_browser_first(
         self,
