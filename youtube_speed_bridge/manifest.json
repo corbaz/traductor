@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Traductor — YouTube Natural Speed Bridge",
   "version": "1.2.0",
-  "description": "100% local 127.0.0.1 bridge that keeps the Traductor dub on the YouTube video's clock, with on-video controls. It never changes your playback speed.",
+  "description": "100% local 127.0.0.1 bridge that keeps the Traductor dub on the YouTube video's clock, with on-video controls.",
   "permissions": [
     "scripting",
     "tabs"
@@ -56,5 +56,5 @@
       "run_at": "document_idle"
     }
   ],
-  "version_name": "26.1226.1012"
+  "version_name": "26.1226.1015"
 }
