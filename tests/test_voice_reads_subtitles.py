@@ -180,6 +180,15 @@ def test_whether_the_viewer_reads_subtitles_is_known() -> None:
     assert bridge.subtitles_on is False
 
 
+def test_whether_an_advertisement_plays_is_known() -> None:
+    bridge = YoutubeSpeedBridgeServer(port=0)
+    assert bridge.ad_showing is False
+    _tick(bridge, ad=True, paused=True)
+    assert bridge.ad_showing is True
+    _tick(bridge)
+    assert bridge.ad_showing is False
+
+
 # --- A whole dub ------------------------------------------------------------------------------
 
 
@@ -268,6 +277,27 @@ def test_without_subtitles_to_read_it_goes_on_with_its_own_translation(monkeypat
     )
     assert [text for _, text in said][:2] == ["ES: This is sentence number 0.", "ES: This is sentence number 1."]
     assert bridge.asked >= 1
+
+
+def test_subtitles_are_waited_for_until_the_advertisement_is_over(monkeypatch, tmp_path: Path) -> None:
+    """YouTube loads those of the video when its advertisement ends, however long that takes."""
+    monkeypatch.setattr(orchestrator_module, "_SUBTITLES_WAIT_SEC", 0.15)
+
+    class _AfterAnAdvertisement(_Reading):
+        messages: list[str] = []
+
+        @property
+        def ad_showing(self) -> bool:
+            if self.asked >= 20:
+                self.shown = SUBTITLES
+            return self.asked < 20
+
+        def set_hud_state(self, **told) -> None:
+            self.messages.append(told.get("busy_message") or "")
+
+    said, bridge = _dub(monkeypatch, tmp_path, lambda v: _AfterAnAdvertisement(v, None), 4.0)
+    assert said[0][1] == "Este es cada concepto, explicado en lenguaje sencillo."
+    assert "Esperando el anuncio..." in bridge.messages
 
 
 def test_subtitles_switched_off_are_not_waited_for(monkeypatch, tmp_path: Path) -> None:

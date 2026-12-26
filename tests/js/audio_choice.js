@@ -1951,4 +1951,91 @@ function seat(s) {
   check("the_work_sign_goes_when_our_voice_is_given_up", wasShown && !shown(back), `was=${wasShown} now=${shown(back)}`);
 })();
 
+// --- An advertisement plays in the same <video>: it is not the video -------------------------
+
+(function anAdvertisementInTheMiddle() {
+  const s = open({ audio: AUDIO.single(), captions: englishCaptions() }, { at: 300, session: "active" });
+  s.run(4000);
+  s.audioButton("ours").click();
+  s.run(1000);
+  const before = s.payload();
+  s.player.setAd(true);
+  Object.assign(s.env.video, { currentTime: 0, duration: 15 });
+  s.run(600);
+  s.env.video.currentTime = 5;
+  s.session("active", { action: "pause", seek_to: 300 });
+  s.run(600);
+  const during = s.payload();
+  check("in_an_advertisement_the_video_is_told_as_stopped_where_it_was",
+    during.ad === true && during.paused === true && during.currentTime === 300 && during.duration === 600 &&
+      during.audio_wish === "ours" && !before.ad && before.currentTime === 300,
+    JSON.stringify([before.currentTime, during.ad, during.paused, during.currentTime, during.duration, during.audio_wish]));
+  check("an_advertisement_is_left_to_play",
+    s.env.video.paused === false && s.env.video.currentTime === 5, `paused=${s.env.video.paused} at=${s.env.video.currentTime}`);
+  s.player.setAd(false);
+  Object.assign(s.env.video, { currentTime: 300.4, duration: 600 });
+  s.session("active");
+  s.run(600);
+  const after = s.payload();
+  check("after_the_advertisement_the_video_is_told_again",
+    after.ad === false && after.paused === false && after.currentTime === 300.4, JSON.stringify([after.ad, after.paused, after.currentTime]));
+})();
+
+(function anAdvertisementBeforeTheNextVideo() {
+  const s = open({ audio: AUDIO.single(), captions: englishCaptions() }, { at: 300, session: "active" });
+  s.run(4000);
+  s.audioButton("ours").click();
+  s.run(1000);
+  s.navigate("next1234567", { audio: AUDIO.single(), captions: englishCaptions() });
+  s.player.setAd(true);
+  Object.assign(s.env.video, { currentTime: 2, duration: 20, paused: false });
+  s.session("active", { hold_paused_at: 0, busy_message: "Leyendo los subtítulos..." });
+  s.run(3000);
+  const during = s.payload();
+  check("an_advertisement_before_the_video_is_not_taken_for_it",
+    during.ad === true && during.currentTime === 0 && during.paused === true && s.env.video.paused === false,
+    JSON.stringify([during.ad, during.currentTime, during.paused, s.env.video.paused]));
+  s.player.setAd(false);
+  Object.assign(s.env.video, { currentTime: 0.1, duration: 600 });
+  s.run(400);
+  check("the_video_after_it_waits_for_our_voice", s.env.video.paused === true, `paused=${s.env.video.paused}`);
+})();
+
+(function anAdvertisementThatFindsTheVideoHeld() {
+  const s = open({ audio: AUDIO.single(), captions: englishCaptions() }, { at: 0.1 });
+  s.run(4000);
+  s.audioButton("ours").click();
+  s.session("preparing", { hold_paused_at: 0, busy_message: "Leyendo los subtítulos..." });
+  s.run(1000);
+  const held = s.env.video.paused && s.env.video.muted;
+  s.player.setAd(true); // it takes the place of the video we had stopped
+  s.run(400);
+  check("an_advertisement_that_finds_the_video_held_goes_on",
+    held && s.env.video.paused === false && s.env.video.muted === false, `held=${held} paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+  s.env.video.pause(); // by the viewer
+  s.run(1000);
+  check("one_the_viewer_pauses_stays_so", s.env.video.paused === true);
+  s.player.setAd(false);
+  s.env.video.play();
+  s.run(400);
+  check("and_the_video_is_held_again_after_it", s.env.video.paused && s.env.video.muted, `paused=${s.env.video.paused} muted=${s.env.video.muted}`);
+})();
+
+(function ourVoiceAskedForInAnAdvertisement() {
+  const s = open({ audio: AUDIO.single(), captions: englishCaptions(), ad: true }, { at: 8 });
+  s.run(3000);
+  s.audioButton("ours").click();
+  s.run(40000); // two advertisements in a row
+  check("our_voice_asked_for_in_an_advertisement_waits_for_the_video",
+    s.payload().audio_wish === "ours" && s.payload().dub_from === 0 && s.env.video.paused === false,
+    JSON.stringify([s.payload().audio_wish, s.payload().dub_from, s.env.video.paused]));
+  s.player.setAd(false);
+  s.env.video.currentTime = 0.2;
+  s.run(200);
+  check("and_nothing_of_the_video_is_heard_before_it", s.env.video.paused === true, `paused=${s.env.video.paused}`);
+  s.run(3000);
+  check("and_then_it_is_asked_for", s.payload().audio_wish === "ours" && s.payload().dub_direction === "en_to_es",
+    JSON.stringify([s.payload().audio_wish, s.payload().dub_direction]));
+})();
+
 process.stdout.write(JSON.stringify(checks));

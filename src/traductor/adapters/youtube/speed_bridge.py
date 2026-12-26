@@ -142,6 +142,7 @@ class YoutubeSpeedBridgeServer:
         # What the viewer reads: YouTube's subtitles in a language, its translations included.
         self._shown_subtitles: dict[tuple[str, str], list[RawSubtitleCue]] = {}
         self._subtitles_on = False
+        self._ad_showing = False
         # What the tab is asked for: a video, a language, and whether as it is shown there.
         self._caption_request: tuple[str, str, bool] | None = None
 
@@ -464,6 +465,12 @@ class YoutubeSpeedBridgeServer:
         with self._lock:
             return self._subtitles_on
 
+    @property
+    def ad_showing(self) -> bool:
+        """Whether an advertisement plays where the video goes: the video is told as stopped."""
+        with self._lock:
+            return self._ad_showing
+
     def shown_subtitles(self, video_id: str, lang: str = "es") -> list[RawSubtitleCue] | None:
         """The subtitles in a language the viewer reads, or has read, on a video."""
         with self._lock:
@@ -677,6 +684,7 @@ class YoutubeSpeedBridgeServer:
                 self._active_tab_wall = now
             self._tab_can_mute = bool(data.get("mutes_tab"))
             self._subtitles_on = data.get("subtitles_on") is True
+            self._ad_showing = data.get("ad") is True
             volume = data.get("volume")
             if isinstance(volume, (int, float)) and not isinstance(volume, bool) and math.isfinite(volume):
                 self._voice_volume = min(1.0, max(0.0, float(volume)))

@@ -253,8 +253,34 @@
     return serverHolding || Date.now() < localHoldUntil;
   }
 
+  // YouTube plays an advertisement in the same <video>, before the video or in the middle of it.
+  // It is not the video: it is left to play, and the video is told to the app as stopped where it
+  // was, so that our voice does not talk over it nor lose its place.
+  let ownPlace = { videoId: "", sec: 0, duration: 0 };
+  let adWasShowing = false;
+
+  function adShowing(video) {
+    const player = (video && typeof video.closest === "function" && video.closest(".html5-video-player")) || findPlayer();
+    return Boolean(player) && /(^|\s)ad-showing(\s|$)/.test(String(player.className || ""));
+  }
+
+  // Where the video itself is, and how long it lasts, also while an advertisement plays.
+  function videoPlace(video) {
+    const videoId = pageVideoId();
+    if (!adShowing(video)) {
+      ownPlace = {
+        videoId,
+        sec: video && Number.isFinite(video.currentTime) ? video.currentTime : 0,
+        duration: video && Number.isFinite(video.duration) ? video.duration : 0
+      };
+    } else if (ownPlace.videoId !== videoId) {
+      ownPlace = { videoId, sec: 0, duration: 0 }; // it has not begun yet
+    }
+    return ownPlace;
+  }
+
   function enforceFreeze(video, sec) {
-    if (!video) return;
+    if (!video || adShowing(video)) return;
     if (!video.muted) {
       video.muted = true;
       mutedByHold = true;
@@ -548,7 +574,8 @@
   }
 
   function startPosition(video) {
-    return video && Number.isFinite(video.currentTime) && video.currentTime >= FROM_START_SEC ? video.currentTime : 0;
+    const at = videoPlace(video).sec;
+    return at >= FROM_START_SEC ? at : 0;
   }
 
   function setChoice(audio, by, target, trackId) {
@@ -2208,6 +2235,9 @@
     }
     if (action === "restart") {
       closeVoiceMenu();
+      if (adShowing(video)) {
+        return; // it would be the advertisement that starts again
+      }
       if (video) {
         video.currentTime = 0;
       }
@@ -2603,6 +2633,33 @@
     }
 
     bindVideoEvents(video);
+    const ad = adShowing(video);
+    if (ad && choice.audio === "ours" && !choice.appSeen) {
+      // Our voice was asked for in an advertisement: the wait for the app begins when it is over.
+      choice.at = Date.now();
+      localHoldUntil = choice.at + 20000;
+      optimisticBusyText = PREPARING_TEXT;
+      optimisticBusyUntil = choice.at + 8000;
+    }
+    if (ad) {
+      if (mutedByHold) {
+        video.muted = false;
+        mutedByHold = false;
+      }
+      if (video.paused && (pausedByHold || pausedByApp)) {
+        // It took the place of a video that was stopped for our voice.
+        const playing = video.play();
+        if (playing && typeof playing.catch === "function") {
+          playing.catch(() => {});
+        }
+      }
+      pausedByHold = false;
+      pausedByApp = false;
+    }
+    if (adWasShowing && !ad && isFreezeActive()) {
+      enforceFreeze(video, localHoldAt); // the video itself begins: it waits for our voice
+    }
+    adWasShowing = ad;
     // What is heard and read on this video is settled here, with or without the app.
     followVideo();
     if (hudModel.visible) {
@@ -2630,6 +2687,7 @@
     }
 
     const extra = extraFields || {};
+    const place = videoPlace(video);
     const effectiveEvent = extra.gender_switch
       ? "gender_switch"
       : extra.voice_select
@@ -2642,6 +2700,8 @@
       ? "restart_video"
       : urlChanged
       ? "video_changed"
+      : ad
+      ? "tick" // what is played, paused or skipped is the advertisement
       : eventName || "tick";
 
     if (!urgent && !urlChanged) {
@@ -2662,9 +2722,10 @@
         focused: typeof document.hasFocus === "function" ? Boolean(document.hasFocus()) : true,
         url: currentUrl,
         title: document.title || "",
-        currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-        duration: Number.isFinite(video.duration) ? video.duration : 0,
-        paused: Boolean(video.paused),
+        ad,
+        currentTime: place.sec,
+        duration: place.duration,
+        paused: ad || Boolean(video.paused),
         playbackRate: Number.isFinite(video.playbackRate) ? video.playbackRate : 1.0,
         // What the viewer hears on this video, for the app to follow.
         audio_wish: choice.audio,
@@ -2775,7 +2836,7 @@
           ) {
             releaseFreeze(video, appDubbingAlready && data.action !== "pause");
           }
-          if (!isFreezeActive()) {
+          if (!isFreezeActive() && !adShowing(video)) {
             if (typeof data.seek_to === "number" && Number.isFinite(data.seek_to)) {
               const desired = Math.max(0, data.seek_to);
               if (Math.abs(video.currentTime - desired) > 0.20) {

@@ -1273,7 +1273,8 @@ class YoutubePreBufferOrchestrator:
     ) -> list[RawSubtitleCue] | None:
         """The subtitles on the screen in the language of the dub; None without any.
 
-        A page just opened is given a moment to load them. Switched off, they are not waited for.
+        A page just opened is given a moment to load them, once its advertisement is over. Switched
+        off, they are not waited for.
         """
         shown = self._subtitles_shown(video_id)
         if shown is not None or video_id is None or self._target_lang != "es":
@@ -1281,12 +1282,18 @@ class YoutubePreBufferOrchestrator:
         ask = getattr(self._speed_bridge, "request_shown_subtitles", None)
         if ask is None or getattr(self._speed_bridge, "subtitles_on", False) is not True:
             return None
-        self._speed_bridge.set_hud_state(  # type: ignore[union-attr]
-            busy_message="Leyendo los subtítulos...",
-            hold_paused_at=hold_at,
-        )
+        told: bool | None = None
         deadline = time.monotonic() + _SUBTITLES_WAIT_SEC
         while not self._stop_event.is_set():
+            in_ad = getattr(self._speed_bridge, "ad_showing", False) is True
+            if in_ad != told:
+                told = in_ad
+                self._speed_bridge.set_hud_state(  # type: ignore[union-attr]
+                    busy_message="Esperando el anuncio..." if in_ad else "Leyendo los subtítulos...",
+                    hold_paused_at=hold_at,
+                )
+            if in_ad:
+                deadline = time.monotonic() + _SUBTITLES_WAIT_SEC
             left = deadline - time.monotonic()
             shown = ask(video_id, "es", timeout_sec=min(0.5, max(0.0, left)))
             if isinstance(shown, list) and shown:
