@@ -1,10 +1,14 @@
-"""Audio DSP helpers: downmixing, polyphase resampling, silence trimming, and WSOLA time-stretch."""
+"""Audio DSP helpers: downmixing, polyphase resampling, silence trimming, and faster speech."""
 
 from __future__ import annotations
+
+from fractions import Fraction
 
 import numpy as np
 import soxr
 from numpy.typing import NDArray
+
+from traductor.domain.ports import FloatAudio
 
 TARGET_ASR_SAMPLE_RATE = 16000
 
@@ -71,80 +75,34 @@ def trim_audio_silence(
     return np.ascontiguousarray(trimmed, dtype=np.float32)
 
 
-def time_stretch_pitch_preserving(
-    samples: NDArray[np.generic],
-    sample_rate: int,
-    rate: float,
-) -> NDArray[np.float32]:
-    """Speed up or slow down speech using phase-aligned WSOLA without changing vocal pitch."""
-    pcm = to_float32_pcm(samples).reshape(-1)
-    if pcm.size == 0 or sample_rate <= 0 or abs(rate - 1.0) < 0.02:
-        return pcm
+def speed_up_speech(samples: FloatAudio, sample_rate: int, speed: float) -> FloatAudio:
+    """The same speech said `speed` times faster, at its own pitch. Left as it is up to 1.0."""
+    if speed <= 1.0 or sample_rate <= 0 or samples.size == 0:
+        return samples
+    import av
 
-    clamped_rate = max(0.70, min(1.45, float(rate)))
-    win_len = max(128, int(round(sample_rate * 0.028)))  # 28 ms Hann grain
-    if win_len % 2 == 1:
-        win_len += 1
-    if pcm.size <= win_len * 2:
-        return pcm
+    graph = av.filter.Graph()
+    source = graph.add_abuffer(
+        format="flt", sample_rate=sample_rate, layout="mono", time_base=Fraction(1, sample_rate)
+    )
+    tempo = graph.add("atempo", f"{speed:.4f}")
+    sink = graph.add("abuffersink")
+    source.link_to(tempo)
+    tempo.link_to(sink)
+    graph.configure()
 
-    syn_hop = win_len // 2  # 50% overlap -> constant unity gain with Hann window
-    ana_hop = max(1, int(round(syn_hop * clamped_rate)))
-    seek_radius = max(8, int(round(sample_rate * 0.006)))  # +-6 ms glottal pitch alignment
-
-    window = np.hanning(win_len).astype(np.float32)
-    est_out_len = int(pcm.size / clamped_rate) + win_len * 2
-    out = np.zeros(est_out_len, dtype=np.float32)
-    norm = np.zeros(est_out_len, dtype=np.float32)
-
-    ana_pos = 0
-    syn_pos = 0
-    max_ana = pcm.size - win_len
-
-    # Seed first grain
-    out[:win_len] += pcm[:win_len] * window
-    norm[:win_len] += window
-    prev_natural_next = pcm[syn_hop : syn_hop + win_len] if syn_hop + win_len <= pcm.size else None
-
-    nominal_ana_pos = float(ana_hop)
-    syn_pos = syn_hop
-
-    while int(round(nominal_ana_pos)) < max_ana and syn_pos + win_len < est_out_len:
-        center_ana = int(round(nominal_ana_pos))
-        best_pos = center_ana
-        if prev_natural_next is not None and prev_natural_next.size == win_len:
-            lo = max(0, center_ana - seek_radius)
-            hi = min(max_ana, center_ana + seek_radius)
-            if hi > lo:
-                corr_len = syn_hop
-                ref = prev_natural_next[:corr_len]
-                ref_energy = float(np.dot(ref, ref))
-                if ref_energy > 1e-7:
-                    search_span = pcm[lo : hi + corr_len]
-                    strides = np.lib.stride_tricks.sliding_window_view(search_span, corr_len)
-                    dots = strides @ ref
-                    best_pos = lo + int(np.argmax(dots))
-
-        grain = pcm[best_pos : best_pos + win_len]
-        out[syn_pos : syn_pos + win_len] += grain * window
-        norm[syn_pos : syn_pos + win_len] += window
-
-        next_nat = best_pos + syn_hop
-        prev_natural_next = (
-            pcm[next_nat : next_nat + win_len] if next_nat + win_len <= pcm.size else None
-        )
-
-        # Advance strictly along nominal trajectory so macroscopic duration == len(pcm) / rate!
-        nominal_ana_pos += clamped_rate * syn_hop
-        syn_pos += syn_hop
-
-    valid_len = syn_pos + syn_hop
-    valid_out = out[:valid_len]
-    valid_norm = np.maximum(norm[:valid_len], 1e-4)
-    normalized = np.clip(valid_out / valid_norm, -1.0, 1.0)
-    return np.ascontiguousarray(normalized, dtype=np.float32)
-
-
+    frame = av.AudioFrame.from_ndarray(to_float32_pcm(samples).reshape(1, -1), format="flt", layout="mono")
+    frame.sample_rate = sample_rate
+    frame.pts = 0
+    source.push(frame)
+    source.push(None)
+    parts: list[FloatAudio] = []
+    while True:
+        try:
+            parts.append(np.asarray(sink.pull().to_ndarray(), dtype=np.float32).reshape(-1))
+        except (av.error.EOFError, av.error.BlockingIOError):
+            break
+    return np.concatenate(parts) if parts else samples
 def format_for_output_device(
     mono_samples: NDArray[np.generic],
     source_rate: int,

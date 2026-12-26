@@ -66,6 +66,12 @@
   let outputAsked = { id: "", until: 0 }; // the output just chosen here, shown until the app has taken it
   let volumeAsked = { value: 0, until: 0 }; // the volume just set on the pill's bar (0 to 100), until the player has it
   const VOLUME_ASKED_MS = 1500;
+  // The speed just asked for with the pill's arrows, until the player plays at it: quick clicks add up.
+  let speedAsked = { value: 0, until: 0 };
+  const SPEED_ASKED_MS = 1500;
+  const SPEED_STEP = 0.25;
+  const SPEED_SLOWEST = 0.25;
+  const SPEED_FASTEST = 2;
   // Windows' own sound just asked back here: shown as given until the app has read Windows again.
   let soundAsked = { until: 0 };
   const SOUND_ASKED_MS = 2000;
@@ -329,6 +335,25 @@
     }
     const volume = Number.isFinite(shown) ? shown : Number.isFinite(video.volume) ? video.volume : 1;
     return Math.min(1, Math.max(0, volume));
+  }
+
+  // The speed the video plays at, whoever set it: these arrows, YouTube's own menu or its keys.
+  function playerSpeed(video) {
+    if (Date.now() < speedAsked.until) {
+      return speedAsked.value;
+    }
+    return video && Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1;
+  }
+
+  // The next quarter up or down. A speed between two quarters (1.1) goes to the nearest one that way.
+  function nextSpeed(speed, up) {
+    const quarters = speed / SPEED_STEP;
+    const next = up ? Math.floor(quarters + 1e-6) + 1 : Math.ceil(quarters - 1e-6) - 1;
+    return Math.min(SPEED_FASTEST, Math.max(SPEED_SLOWEST, next * SPEED_STEP));
+  }
+
+  function speedText(speed) {
+    return `${speed.toFixed(2)}x`;
   }
 
   function followTabMute(wanted) {
@@ -1183,6 +1208,29 @@
         background: #10B981;
         color: #052E16;
       }
+      #${HUD_ID} .tr-seg-btn.tr-step {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 18px;
+        padding: 0;
+        color: #E2E8F0;
+      }
+      #${HUD_ID} .tr-seg-btn.tr-step:not(:disabled):hover {
+        background: rgba(51, 65, 85, 0.98);
+      }
+      #${HUD_ID} .tr-speed-now {
+        min-width: 32px; /* the same for every speed: the arrows never move under the pointer */
+        text-align: center;
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.45;
+        white-space: nowrap;
+        color: #E2E8F0;
+      }
+      #${HUD_ID} .tr-speed-now.changed { color: #34D399; }
       #${HUD_ID} .tr-status {
         display: inline-flex;
         align-items: center;
@@ -1238,6 +1286,7 @@
         display: none;
       }
       #${HUD_ID}[data-fit~="bare"] [data-role="view"],
+      #${HUD_ID}[data-fit~="bare"] [data-role="speed"],
       #${HUD_ID}[data-fit~="bare"] [data-action="toggle_cc"] {
         display: none;
       }
@@ -1589,6 +1638,8 @@
   // Drawn, since a written arrow or dash sits below the middle of its circle.
   const AGAIN = "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z";
   const DASH = "M2.75 5.25h6.5a.75.75 0 0 1 0 1.5h-6.5a.75.75 0 0 1 0-1.5z";
+  const ARROW_LEFT = "M7.53 2.47a.75.75 0 0 1 0 1.06L5.06 6l2.47 2.47a.75.75 0 1 1-1.06 1.06l-3-3a.75.75 0 0 1 0-1.06l3-3a.75.75 0 0 1 1.06 0z";
+  const ARROW_RIGHT = "M4.47 2.47a.75.75 0 0 0 0 1.06L6.94 6 4.47 8.47a.75.75 0 1 0 1.06 1.06l3-3a.75.75 0 0 0 0-1.06l-3-3a.75.75 0 0 0-1.06 0z";
 
   function buildHud() {
     const hud = document.createElement("div");
@@ -1693,6 +1744,16 @@
       volume.addEventListener(evt, (e) => e.stopPropagation()); // while it is held, keys are the bar's
     }
     const cc = makeButton("tr-chip", "toggle_cc", "", "Subtítulos");
+    // The video's speed: the player's own, set and shown here too. Our voice keeps up with it.
+    const slower = makeButton("tr-seg-btn tr-step", "slower");
+    slower.setAttribute("aria-label", "Más lento");
+    slower.appendChild(drawnIcon(12, "12", ARROW_LEFT));
+    const speedNow = makeEl("span", "tr-speed-now");
+    speedNow.setAttribute("data-role", "speed-now");
+    speedNow.setAttribute("title", "Velocidad del video");
+    const faster = makeButton("tr-seg-btn tr-step", "faster");
+    faster.setAttribute("aria-label", "Más rápido");
+    faster.appendChild(drawnIcon(12, "12", ARROW_RIGHT));
     // How the video is laid out. It is YouTube's own cinema mode, normal player and full screen.
     const viewTheater = tagged(makeButton("tr-seg-btn", "set_view", "Modo cine", "Cine"), "data-view", "theater");
     const viewNormal = tagged(makeButton("tr-seg-btn", "set_view", "Modo normal", "Normal"), "data-view", "normal");
@@ -1728,6 +1789,7 @@
     hud.appendChild(volumeLabel);
     hud.appendChild(volume);
     hud.appendChild(cc);
+    hud.appendChild(tagged(segment(slower, speedNow, faster), "data-role", "speed"));
     hud.appendChild(tagged(segment(viewTheater, viewNormal, viewFull), "data-role", "view"));
     hud.appendChild(restart);
     hud.appendChild(makeEl("span", "tr-sep"));
@@ -1752,6 +1814,9 @@
       volumeLabel,
       volume,
       cc,
+      slower,
+      speedNow,
+      faster,
       viewTheater,
       viewNormal,
       viewFull,
@@ -1764,6 +1829,13 @@
     for (const evt of ["click", "mousedown", "mouseup", "dblclick"]) {
       hud.addEventListener(evt, (e) => e.stopPropagation());
     }
+    // A click here leaves the keyboard to the player: the space bar pauses the video, as anywhere
+    // else on the page, and does not press the same button again. The volume bar is dragged.
+    hud.addEventListener("mousedown", (e) => {
+      if (e.target !== volume) {
+        e.preventDefault();
+      }
+    });
     hud.addEventListener("click", onHudClick);
     return hud;
   }
@@ -2074,6 +2146,15 @@
       paintHud();
       return;
     }
+    if (action === "slower" || action === "faster") {
+      closeVoiceMenu();
+      // Set by the page-world script, the only one that can ask the player.
+      const speed = nextSpeed(playerSpeed(video), action === "faster");
+      speedAsked = { value: speed, until: Date.now() + SPEED_ASKED_MS };
+      window.postMessage({ type: "TRADUCTOR_SPEED_SET", speed }, "*");
+      paintHud();
+      return;
+    }
     if (action === "toggle_cc") {
       closeVoiceMenu();
       const view = subtitlesView();
@@ -2315,6 +2396,13 @@
         ? "Quitar los subtítulos de YouTube"
         : "Poner los subtítulos de YouTube en español"
     );
+    const speed = playerSpeed(video);
+    patchProp(p.speedNow, "textContent", speedText(speed));
+    patchProp(p.speedNow, "className", speedText(speed) === "1.00x" ? "tr-speed-now" : "tr-speed-now changed");
+    patchProp(p.slower, "disabled", !video || speed <= SPEED_SLOWEST);
+    patchProp(p.slower, "title", speed <= SPEED_SLOWEST ? "Más lento" : `Más lento: ${speedText(nextSpeed(speed, false))}`);
+    patchProp(p.faster, "disabled", !video || speed >= SPEED_FASTEST);
+    patchProp(p.faster, "title", speed >= SPEED_FASTEST ? "Más rápido" : `Más rápido: ${speedText(nextSpeed(speed, true))}`);
     const view = currentView();
     for (const [name, button] of [["theater", p.viewTheater], ["normal", p.viewNormal], ["full", p.viewFull]]) {
       patchProp(button, "className", segClass(view === name));
@@ -2393,6 +2481,18 @@
         { passive: true }
       );
     }
+    on(
+      "ratechange",
+      () => {
+        if (dead) return;
+        if (video.playbackRate === speedAsked.value) {
+          speedAsked = { value: 0, until: 0 }; // taken: from here on the player's own speed is shown
+        }
+        paintHud();
+        sendSync("ratechange", true); // our voice takes the new speed at once
+      },
+      { passive: true }
+    );
     unbindVideo = () => {
       for (const fn of undo.splice(0)) {
         try {
@@ -2641,7 +2741,8 @@
           }
         }
 
-        // The video's speed is the viewer's: it is reported to the app, never changed from here.
+        // The video's speed is the viewer's (the pill's arrows, YouTube's own menu): it is reported
+        // to the app and never changed by itself.
         dubbingThisTab = latestState.owner && Boolean(data.controlling || latestState.session_state === "active");
         renderHud(true, dubbingThisTab, data.busy_message || "");
       });

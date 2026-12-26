@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import threading
 import time
 
+from traductor.adapters.audio.dsp import speed_up_speech
 from traductor.adapters.ml.glossary import extract_video_context
 from traductor.adapters.youtube.audio_track_transcriber import (
     YouTubeAudioTrackSession,
@@ -312,24 +313,30 @@ class YoutubePreBufferOrchestrator:
         sample_rate: int,
         should_abort: Callable[[], bool],
     ) -> float:
-        """Say `samples` on the dub's output and tell how much of it was heard.
+        """Say `samples` on the dub's output and tell how much of it was heard, in seconds of `samples`.
 
         `output_device_id` is the output the dub started on. When another one is chosen meanwhile,
-        what is left of the sentence moves to it at once.
+        or the video's speed changes, what is left of the sentence goes on there, or at that speed,
+        at once.
         """
         heard_sec = 0.0
         while True:
             device = self._output_device_id or output_device_id
+            wanted_speed = self._voice_speed()
             rest = samples[int(heard_sec * sample_rate) :]
             if rest.shape[0] == 0:
                 return heard_sec
+            rest, speed = self._at_speed(rest, sample_rate, wanted_speed)
 
-            def _moved(playing_on: str = device) -> bool:
-                return (self._output_device_id or output_device_id) != playing_on
+            def _changed(playing_on: str = device, playing_at: float = wanted_speed) -> bool:
+                return (
+                    (self._output_device_id or output_device_id) != playing_on
+                    or self._voice_speed() != playing_at
+                )
 
             def _cut() -> bool:
                 self._follow_voice_volume()  # the bar is followed while the sentence is said
-                return should_abort() or _moved()
+                return should_abort() or _changed()
 
             self._follow_voice_volume()
             try:
@@ -347,9 +354,28 @@ class YoutubePreBufferOrchestrator:
                     sample_rate=sample_rate,
                 )
                 return samples.shape[0] / float(sample_rate) if sample_rate > 0 else 0.0
-            heard_sec += float(played) if isinstance(played, (int, float)) else rest.shape[0] / float(sample_rate)
-            if should_abort() or not _moved():
+            whole_sec = rest.shape[0] / float(sample_rate)
+            played_sec = float(played) if isinstance(played, (int, float)) else whole_sec
+            if played_sec >= whole_sec:
+                return samples.shape[0] / float(sample_rate)
+            heard_sec += played_sec * speed
+            if should_abort() or not _changed():
                 return heard_sec
+
+    def _voice_speed(self) -> float:
+        """How much faster our voice is played: as fast as a video above its normal speed. Under
+        it the voice keeps its own pace, which leaves it time to spare."""
+        return max(1.0, self._playback_rate())
+
+    @staticmethod
+    def _at_speed(samples: FloatAudio, sample_rate: int, speed: float) -> tuple[FloatAudio, float]:
+        """The samples at a speed, and the speed they are at: 1.0 when they cannot be sped up."""
+        if speed <= 1.0:
+            return samples, 1.0
+        try:
+            return speed_up_speech(samples, sample_rate, speed), speed
+        except Exception:
+            return samples, 1.0  # said late rather than not at all
 
     def _fetch_cues_browser_first(
         self,
@@ -1241,6 +1267,11 @@ class YoutubePreBufferOrchestrator:
             return max(0.25, min(4.0, float(self._speed_bridge.last_reported_rate)))
         return 1.0
 
+    def _planned_speed(self) -> float:
+        """The speed of the video a sentence of ours is placed for. Above the normal one the voice
+        is played as fast as the video, so it takes the place it takes at the normal speed."""
+        return min(1.0, self._playback_rate())
+
     def _fastest_video_speed(self) -> float:
         """How fast the video can be moving: the viewer's speed with some slack when the browser
         reports it, otherwise the fastest a browser plays."""
@@ -1287,7 +1318,7 @@ class YoutubePreBufferOrchestrator:
             if self._more_sentences_may_follow():
                 # The pause after the last known sentence is not there to finish late in.
                 config = replace(config, tail_sec=0.0)
-        return plan_tempo(free_sec, upcoming, previous, self._playback_rate(), config), free_sec
+        return plan_tempo(free_sec, upcoming, previous, self._planned_speed(), config), free_sec
 
     def _forget_voice_pace(self) -> None:
         """A different voice or language speaks at its own pace: it is learned again."""
@@ -1319,7 +1350,7 @@ class YoutubePreBufferOrchestrator:
         start = seg.start_sec
         if free_sec is not None:
             start = max(start, free_sec + TIMELINE.min_gap_sec)
-        end_sec = start + synth_dur * self._playback_rate()
+        end_sec = start + synth_dur * self._planned_speed()
         with self._pace_lock:
             if voice_gen != self._voice_generation or video_gen != self._video_generation:
                 return  # prepared for a voice or a video that is no longer the current one
@@ -1872,16 +1903,17 @@ class YoutubePreBufferOrchestrator:
                 self._playback_abort_event.clear()
                 self._transport_abort_reason = ""
                 play_probe_wall = time.monotonic()
-                play_started_wall = play_probe_wall
                 play_start_sec = video_now
-                fastest_video_speed = self._fastest_video_speed()
+                reachable_sec = video_now
 
                 def _should_abort_cue() -> bool:
-                    nonlocal play_probe_wall
+                    nonlocal play_probe_wall, reachable_sec
                     if self._stop_event.is_set() or self._playback_abort_event.is_set():
                         return True
                     now = time.monotonic()
                     if now - play_probe_wall >= 0.05:
+                        # Added up look by look: the viewer can change the speed meanwhile.
+                        reachable_sec += (now - play_probe_wall) * self._fastest_video_speed()
                         play_probe_wall = now
                         clk = self._query_clock(include_url=False)
                         if clk is not None:
@@ -1891,10 +1923,10 @@ class YoutubePreBufferOrchestrator:
                                 return True
                             # The video moves with the audio; a position it could not have
                             # reached by playing at the viewer's speed is a jump.
-                            reachable = (
-                                play_start_sec + (now - play_started_wall) * fastest_video_speed + 1.5
-                            )
-                            if clk.position_sec < play_start_sec - 0.8 or clk.position_sec > reachable:
+                            if (
+                                clk.position_sec < play_start_sec - 0.8
+                                or clk.position_sec > reachable_sec + 1.5
+                            ):
                                 self._transport_abort_reason = "seek"
                                 self._playback_abort_event.set()
                                 return True

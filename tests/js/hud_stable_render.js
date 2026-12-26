@@ -133,7 +133,7 @@ function isDisplayed(hud) {
 
   const hudEnd = env.hud();
   const buttonsEnd = hudEnd ? buttons(env) : [];
-  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 18 &&
+  check("a_pill_and_buttons_keep_identity", hudEnd === hud0 && buttons0.length === 20 &&
     buttonsEnd.length === buttons0.length && buttons0.every((b, k) => b === buttonsEnd[k]),
     `pill same=${hudEnd === hud0}; buttons start=${buttons0.length} end=${buttonsEnd.length}`);
   check("a_every_pill_node_keeps_identity_over_200_replies", sameChildren, "a pill descendant was replaced");

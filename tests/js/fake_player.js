@@ -42,7 +42,8 @@ function caption(languageCode, automatic, translatable) {
 }
 
 // spec: { videoId, audio, currentAudio, captions, translations, category, live, subsOn, shown,
-//         deafToAudio (ignores setAudioTrack), deafToCaptions (ignores setOption), ad,
+//         deafToAudio (ignores setAudioTrack), deafToCaptions (ignores setOption),
+//         deafToSpeed (ignores setPlaybackRate), ad,
 //         ownCaption (index of the caption track YouTube holds as the audio's own) }
 function givePlayer(env, spec) {
   const state = {
@@ -68,7 +69,9 @@ function givePlayer(env, spec) {
     moduleLoaded: spec.moduleLoaded !== false,
     volume: spec.volume === undefined ? 100 : spec.volume, // the player's own, 0 to 100
     muted: Boolean(spec.muted),
-    volumeCalls: [] // volumes asked for, in order
+    volumeCalls: [], // volumes asked for, in order
+    speedCalls: [], // speeds asked for, in order
+    deafToSpeed: Boolean(spec.deafToSpeed)
   };
   const idOf = (t) => t.getLanguageInfo().id;
   // Without a say, the track playing is the one YouTube picks for the viewer.
@@ -99,6 +102,10 @@ function givePlayer(env, spec) {
       state.volume = percent;
     },
     getVolume: () => state.volume,
+    setPlaybackRate(speed) {
+      state.speedCalls.push(speed);
+      if (!state.deafToSpeed) state.playAt(speed);
+    },
     isMuted: () => state.muted,
     unMute() {
       state.muted = false;
@@ -161,6 +168,11 @@ function givePlayer(env, spec) {
       if (state.subsOn && !state.shown) state.shown = state.captions[0] || null;
     }
   });
+  // The video takes a speed, from whoever asks for it, and says so.
+  state.playAt = (speed) => {
+    env.video.playbackRate = speed;
+    for (const fn of [...(env.video._listeners.ratechange || [])]) fn({ type: "ratechange", target: env.video });
+  };
   // What the viewer does with YouTube's own controls.
   state.viewerTurnsSubtitles = (on) => {
     state.subsOn = on;

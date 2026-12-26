@@ -16,9 +16,25 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "tests" / "js" / "audio_choice.js"
-SCRIPTS = [ROOT / "youtube_speed_bridge" / name for name in ("content.js", "audio_tracks.js", "captions_control.js", "player_volume.js")]
+SCRIPTS = [ROOT / "youtube_speed_bridge" / name for name in ("content.js", "audio_tracks.js", "captions_control.js", "player_volume.js", "player_speed.js")]
 
 CHECKS = [
+    "the_speed_is_right_after_the_subtitles",
+    "the_speed_starts_at_the_videos_own",
+    "each_arrow_is_drawn_and_has_a_name",
+    "faster_goes_up_by_a_quarter_until_twice",
+    "at_twice_only_slower_is_left",
+    "slower_goes_down_by_a_quarter_until_a_quarter",
+    "at_a_quarter_only_faster_is_left",
+    "the_speed_set_in_youtubes_menu_shows_at_once",
+    "the_app_is_told_a_new_speed_at_once",
+    "a_speed_between_two_steps_goes_to_the_next_one_that_way",
+    "a_speed_beyond_twice_is_shown_and_comes_back_to_twice",
+    "the_speed_only_changes_when_it_is_asked_to",
+    "the_speed_is_within_reach_while_our_voice_is_prepared_and_without_the_app",
+    "two_quick_clicks_go_two_steps",
+    "a_speed_the_player_did_not_take_is_not_kept_on_show",
+    "a_click_on_the_pill_leaves_the_keyboard_to_the_player",
     "english_video_with_a_spanish_track_plays_youtubes_track_by_itself",
     "youtubes_track_is_reported_as_chosen_by_the_rule",
     "the_video_is_not_rewound_nor_stopped_for_youtubes_track",

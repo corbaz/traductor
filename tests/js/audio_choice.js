@@ -13,6 +13,7 @@ const contentSource = fs.readFileSync(process.argv[2], "utf-8");
 const tracksSource = fs.readFileSync(process.argv[3], "utf-8");
 const captionsSource = fs.readFileSync(process.argv[4], "utf-8");
 const volumeSource = fs.readFileSync(process.argv[5], "utf-8");
+const speedSource = fs.readFileSync(process.argv[6], "utf-8");
 
 const checks = [];
 function check(name, ok, detail) {
@@ -53,6 +54,7 @@ function open(spec, options) {
   env.run(tracksSource, "audio_tracks.js");
   env.run(captionsSource, "captions_control.js");
   env.run(volumeSource, "player_volume.js");
+  env.run(speedSource, "player_speed.js");
   env.load();
   const s = {
     env,
@@ -959,6 +961,117 @@ function dubbing(at) {
   check("keys_pressed_on_the_volume_bar_do_not_reach_the_player", key._stop === true, String(key._stop));
 })();
 
+// The video's speed, right after `Subtítulos`: an arrow down, the speed, an arrow up.
+(function thePillHasTheVideosSpeed() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40 });
+  s.run(600);
+  const slower = s.node("data-action", "slower");
+  const faster = s.node("data-action", "faster");
+  const now = s.node("data-role", "speed-now");
+  if (!slower || !faster || !now) {
+    check("the_speed_is_right_after_the_subtitles", false, "no such control");
+    return;
+  }
+  const group = s.node("data-role", "speed");
+  const parts = s.env.hud().children;
+  check("the_speed_is_right_after_the_subtitles",
+    parts[parts.indexOf(group) - 1] === s.node("data-action", "toggle_cc") &&
+      group.children[0] === slower && group.children[1] === now && group.children[2] === faster,
+    group.children.map((n) => n.getAttribute("data-action") || n.getAttribute("data-role")).join(","));
+  const told = () => `${now.textContent} | ${slower.title} ${Boolean(slower.disabled)} | ${faster.title} ${Boolean(faster.disabled)}`;
+  check("the_speed_starts_at_the_videos_own", told() === "1.00x | Más lento: 0.75x false | Más rápido: 1.25x false", told());
+  check("each_arrow_is_drawn_and_has_a_name",
+    [slower, faster].every((b) => b.children.some((n) => n.tag === "svg")) &&
+      slower.getAttribute("aria-label") === "Más lento" && faster.getAttribute("aria-label") === "Más rápido",
+    `${slower.getAttribute("aria-label")} / ${faster.getAttribute("aria-label")}`);
+
+  const seen = [];
+  for (let i = 0; i < 6; i += 1) {
+    faster.click();
+    seen.push(now.textContent);
+  }
+  check("faster_goes_up_by_a_quarter_until_twice",
+    seen.join(" ") === "1.25x 1.50x 1.75x 2.00x 2.00x 2.00x" && JSON.stringify(s.player.speedCalls) === "[1.25,1.5,1.75,2]",
+    `${seen.join(" ")} / ${JSON.stringify(s.player.speedCalls)}`);
+  check("at_twice_only_slower_is_left", faster.disabled === true && !slower.disabled, told());
+
+  seen.length = 0;
+  s.player.speedCalls.length = 0;
+  for (let i = 0; i < 9; i += 1) {
+    slower.click();
+    seen.push(now.textContent);
+  }
+  check("slower_goes_down_by_a_quarter_until_a_quarter",
+    seen.join(" ") === "1.75x 1.50x 1.25x 1.00x 0.75x 0.50x 0.25x 0.25x 0.25x" &&
+      JSON.stringify(s.player.speedCalls) === "[1.75,1.5,1.25,1,0.75,0.5,0.25]",
+    `${seen.join(" ")} / ${JSON.stringify(s.player.speedCalls)}`);
+  check("at_a_quarter_only_faster_is_left", slower.disabled === true && !faster.disabled, told());
+
+  // YouTube's own menu moves the video: the pill shows it at once, and goes on from there.
+  s.player.playAt(1.5);
+  check("the_speed_set_in_youtubes_menu_shows_at_once", now.textContent === "1.50x", told());
+  check("the_app_is_told_a_new_speed_at_once", s.payload().playbackRate === 1.5, JSON.stringify(s.payload().playbackRate));
+  s.player.playAt(1.1);
+  faster.click();
+  const up = now.textContent;
+  s.player.playAt(1.1);
+  slower.click();
+  check("a_speed_between_two_steps_goes_to_the_next_one_that_way", up === "1.25x" && now.textContent === "1.00x",
+    `${up} ${now.textContent}`);
+  s.player.playAt(3);
+  const beyond = told();
+  slower.click();
+  check("a_speed_beyond_twice_is_shown_and_comes_back_to_twice",
+    beyond.startsWith("3.00x") && /true$/.test(beyond) && now.textContent === "2.00x", `${beyond} -> ${now.textContent}`);
+
+  // It is the viewer's: nothing else moves it.
+  s.player.speedCalls.length = 0;
+  s.run(4000);
+  check("the_speed_only_changes_when_it_is_asked_to", s.player.speedCalls.length === 0, JSON.stringify(s.player.speedCalls));
+
+  // Within reach while our voice is prepared, and with the app off.
+  const busy = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40, session: "preparing", reply: { busy_message: "Leyendo el comienzo..." } });
+  busy.run(600);
+  busy.node("data-action", "faster").click();
+  const off = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40, offline: true });
+  off.run(3000);
+  off.node("data-action", "slower").click();
+  check("the_speed_is_within_reach_while_our_voice_is_prepared_and_without_the_app",
+    JSON.stringify(busy.player.speedCalls) === "[1.25]" && JSON.stringify(off.player.speedCalls) === "[0.75]",
+    `${JSON.stringify(busy.player.speedCalls)} / ${JSON.stringify(off.player.speedCalls)}`);
+})();
+
+// Two quick clicks go two steps, though the player has not taken the first one yet; and a speed
+// it does not take (a live stream at its end) is not kept on show.
+(function aSpeedThePlayerHasNotTaken() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH, deafToSpeed: true }, { at: 40 });
+  s.run(600);
+  const faster = s.node("data-action", "faster");
+  const now = s.node("data-role", "speed-now");
+  if (!faster || !now) {
+    check("two_quick_clicks_go_two_steps", false, "no such control");
+    check("a_speed_the_player_did_not_take_is_not_kept_on_show", false, "no such control");
+    return;
+  }
+  faster.click();
+  faster.click();
+  check("two_quick_clicks_go_two_steps", now.textContent === "1.50x" && JSON.stringify(s.player.speedCalls) === "[1.25,1.5]",
+    `${now.textContent} ${JSON.stringify(s.player.speedCalls)}`);
+  s.run(3000);
+  check("a_speed_the_player_did_not_take_is_not_kept_on_show", now.textContent === "1.00x", now.textContent);
+})();
+
+// A click on the pill does not take the keyboard from the player: space pauses, it does not press again.
+(function theKeyboardStaysWithThePlayer() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40 });
+  s.run(600);
+  const button = s.node("data-action", "faster") || s.node("data-action", "toggle_cc");
+  const slider = s.node("data-role", "volume");
+  check("a_click_on_the_pill_leaves_the_keyboard_to_the_player",
+    button.fire("mousedown").defaultPrevented === true && slider.fire("mousedown").defaultPrevented === false,
+    `button=${button.fire("mousedown").defaultPrevented} bar=${slider.fire("mousedown").defaultPrevented}`);
+})();
+
 // Windows itself silenced (its speaker muted, or its volume at nothing): the pill's bar showed a
 // volume nobody could hear. It says so, and gives the sound back.
 (function windowsItselfSilenced() {
@@ -1504,7 +1617,7 @@ function seat(s) {
     /\[data-fit~="compact"\] \.tr-label:not\(\.tr-muted\) \{\s*display: none;/.test(css), "(no such rule)");
   check("what_goes_next_is_the_version_then_youtubes_own_buttons",
     /\[data-fit~="tight"\] \.tr-version \{\s*display: none;/.test(css) &&
-    /\[data-fit~="bare"\] \[data-role="view"\],\s*#traductor-yt-speed-hud\[data-fit~="bare"\] \[data-action="toggle_cc"\] \{\s*display: none;/.test(css),
+    /\[data-fit~="bare"\] \[data-role="view"\],\s*#traductor-yt-speed-hud\[data-fit~="bare"\] \[data-role="speed"\],\s*#traductor-yt-speed-hud\[data-fit~="bare"\] \[data-action="toggle_cc"\] \{\s*display: none;/.test(css),
     "(no such rule)");
   const view = roomy.node("data-role", "view");
   check("the_group_that_lays_the_video_out_can_go_as_a_whole",
