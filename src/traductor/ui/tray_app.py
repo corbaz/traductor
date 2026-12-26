@@ -178,6 +178,7 @@ class TraductorTrayApp:
 
     _closed = False
     _output_silenced_told: bool | None = None  # what the pill was last told of the system's own silence
+    _voice_backup_told: str | None = None  # who the pill was last told speaks for the chosen voice
 
     def __init__(self, app: QApplication, show_panel_on_start: bool = True) -> None:
         self._app = app
@@ -496,11 +497,25 @@ class TraductorTrayApp:
 
     def _refresh_bridge_telemetry(self) -> None:
         self._follow_audio_wish()
+        self._follow_voice_backup()
         self._window.set_speed_bridge_status(
             connected=self._speed_bridge.is_connected,
             controlling=self._speed_bridge.is_controlling,
         )
         self._refresh_doctor_panel()
+
+    def _follow_voice_backup(self) -> None:
+        """Tell the pill who speaks while the chosen online voice cannot be reached: one local voice
+        stands in for several of them, and they would sound the same with nothing to say why."""
+        voice_id = self._active_voice_id()
+        engine, _why = self._model_manager.voice_engine_state(voice_id)
+        backup = ""
+        if engine == "fallback":
+            profile = resolve_voice_profile(voice_id)
+            backup = resolve_voice_profile(profile.fallback_voice_id, target_lang=profile.language).persona_name
+        if backup != self._voice_backup_told:
+            self._voice_backup_told = backup
+            self._speed_bridge.set_hud_state(voice_backup=backup)
 
     def _follow_output_silence(self) -> None:
         """Tell the pill when the system's own output is silenced: its bar would show a volume nobody hears."""

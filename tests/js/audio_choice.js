@@ -1041,6 +1041,46 @@ function dubbing(at) {
     `${JSON.stringify(busy.player.speedCalls)} / ${JSON.stringify(off.player.speedCalls)}`);
 })();
 
+// Several online voices sound the same when Microsoft's service is not answering: one voice of this
+// computer stands in for them all. The pill says whose voice is heard.
+(function anotherVoiceStandsIn() {
+  const s = open({ audio: AUDIO.englishWithSpanish(), currentAudio: SPANISH }, { at: 40 });
+  s.run(3000);
+  s.audioButton("ours").click();
+  s.session("active");
+  s.run(600);
+  const chip = s.node("data-action", "toggle_voices");
+  const line = () => String(s.node("data-role", "status").textContent);
+  const note = () => {
+    const menu = s.env.doc.getElementById("traductor-yt-voice-menu");
+    let hit = null;
+    if (menu) s.env.walk(menu, (n) => { if (n.getAttribute("data-role") === "voice-backup") hit = n; });
+    return hit && hit.style.display !== "none" ? String(hit.textContent) : "";
+  };
+  chip.click();
+  check("a_voice_that_speaks_itself_is_said_as_always",
+    line() === "Nuestra voz" && chip.title === "Elegir la voz" && chip.className === "tr-chip tr-voice" && note() === "",
+    `${line()} | ${chip.title} | ${chip.className} | ${note()}`);
+  s.session("active", { voice_backup: "David", outputs: [{ id: "g432", name: "G432" }], output_id: "g432" });
+  s.run(600);
+  check("the_pill_says_whose_voice_stands_in",
+    line() === "Nuestra voz · David" && chip.textContent === "Jorge ▾" && /tr-backup/.test(chip.className) &&
+      chip.title === "Jorge no responde por internet: habla David",
+    `${line()} | ${chip.textContent} | ${chip.className} | ${chip.title}`);
+  check("the_list_of_voices_says_why_they_sound_the_same", note() === "Las voces online no responden:\nhabla David", note() || "(nothing)");
+  const css = String((s.env.doc.getElementById("traductor-yt-hud-style") || {}).textContent || "");
+  check("the_lists_are_written_in_the_pills_own_letters",
+    /\.tr-menu-item \{[^}]*font-family: inherit;/.test(css) && /\.tr-menu-note \{[^}]*white-space: pre-line;/.test(css), "(no such rule)");
+  s.node("data-action", "toggle_outputs").click();
+  const inOutputs = note();
+  s.session("active");
+  s.run(600);
+  chip.click();
+  check("the_note_goes_with_the_list_of_outputs_and_when_the_voice_is_back",
+    inOutputs === "" && note() === "" && line() === "Nuestra voz" && chip.className === "tr-chip tr-voice",
+    `${inOutputs} | ${note()} | ${line()} | ${chip.className}`);
+})();
+
 // Two quick clicks go two steps, though the player has not taken the first one yet; and a speed
 // it does not take (a live stream at its end) is not kept on show.
 (function aSpeedThePlayerHasNotTaken() {

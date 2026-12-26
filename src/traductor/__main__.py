@@ -7,6 +7,7 @@ import sys
 
 from traductor.adapters.audio.device_catalog import SystemAudioDeviceCatalog
 from traductor.adapters.audio.router_factory import create_os_audio_router
+from traductor.adapters.network_trust import trust_the_computers_certificates
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.application.audio_route_guard import AudioRouteGuard
 from traductor.application.headset_matcher import (
@@ -97,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Local Piper TTS Spanish voice ID (default: es_ES-davefx-medium).",
     )
     args = parser.parse_args(argv)
+    trust_the_computers_certificates()
 
     if not args.doctor and not args.preload_models:
         # Shut down any older running Traductor tray instances so port 18765 & audio routing stay clean

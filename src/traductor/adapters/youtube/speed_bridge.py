@@ -114,6 +114,7 @@ class YoutubeSpeedBridgeServer:
         self._direction = "en_to_es"
         self._voice_id = "es_ES-davefx-medium"
         self._voice_name = "David"
+        self._voice_backup = ""  # who speaks for the chosen online voice while its service does not answer
         self._voice_gender = "Male"
         self._voices: list[dict[str, str]] = []
         # Where our voice can come out, and where it does: the pill offers the choice.
@@ -354,6 +355,7 @@ class YoutubeSpeedBridgeServer:
         direction: str | None = None,
         voice_id: str | None = None,
         voice_name: str | None = None,
+        voice_backup: str | None = None,
         gender: str | None = None,
         voices: list[dict[str, str]] | None = None,
         busy_message: str | None = None,
@@ -376,6 +378,8 @@ class YoutubeSpeedBridgeServer:
                 self._voice_id = str(voice_id)
             if voice_name is not None:
                 self._voice_name = str(voice_name)
+            if voice_backup is not None:
+                self._voice_backup = str(voice_backup)
             if gender is not None:
                 self._voice_gender = "Female" if str(gender).lower().startswith("f") else "Male"
             if voices is not None:
@@ -609,6 +613,7 @@ class YoutubeSpeedBridgeServer:
                     "direction": self._direction,
                     "voice_id": self._voice_id,
                     "voice_name": self._voice_name,
+                    "voice_backup": self._voice_backup,
                     "voice_gender": self._voice_gender,
                     "voices": list(self._voices),
                     "outputs": list(self._outputs),
@@ -724,6 +729,7 @@ class YoutubeSpeedBridgeServer:
                 "direction": self._direction,
                 "voice_id": self._voice_id,
                 "voice_name": self._voice_name,
+                "voice_backup": self._voice_backup,
                 "voice_gender": self._voice_gender,
                 "voices": list(self._voices),
                 "outputs": list(self._outputs),

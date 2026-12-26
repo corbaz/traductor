@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -11,6 +13,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from tests.test_audio_wish_follow import _sync, bridge  # noqa: F401 - `bridge` is the fixture
 from traductor.adapters.ml.edge_tts_voice import (
     EdgeNeuralSynthesizer,
     decode_mp3,
@@ -517,3 +520,77 @@ def test_the_pill_is_sent_every_voice_with_its_menu_label() -> None:
     assert by_name["Dalia"] == {"id": _dalia().voice_id, "name": "Dalia", "gender": "Female", "label": "Dalia · online (Mexico)"}
     assert by_name["Claudia"]["label"] == "Claudia · offline"
     assert [v["name"] for v in sent["voices"]][:2] == ["Dalia", "Jorge"]
+
+
+# ---------------------------------------------------------------------------
+# Several voices that sound the same: one stands in for them, and the pill says so
+# ---------------------------------------------------------------------------
+
+
+def test_the_service_is_checked_against_the_computers_own_certificates() -> None:
+    """A company's network that inspects what goes through signs it with its own certificate, which
+    the computer trusts and the list that ships with Python packages does not: the browser reached
+    these voices and Traductor did not, so one local voice said all of them."""
+    asked = """
+from traductor.adapters.network_trust import trust_the_computers_certificates
+import requests, ssl, truststore
+assert trust_the_computers_certificates() is True
+import edge_tts.communicate, urllib3.util.ssl_
+for context in (edge_tts.communicate.SSL_CTX, ssl.create_default_context(), urllib3.util.ssl_.create_urllib3_context()):
+    assert isinstance(context, truststore.SSLContext), context
+    assert context.verify_mode == ssl.CERT_REQUIRED  # one the computer does not trust is refused
+assert edge_tts.communicate.SSL_CTX.check_hostname is True
+"""
+    # In a Python of its own: it holds for everything that connects afterwards.
+    done = subprocess.run([sys.executable, "-c", asked], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_computer_without_that_check_keeps_the_packages_own_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    from traductor.adapters.network_trust import trust_the_computers_certificates
+
+    monkeypatch.setitem(sys.modules, "truststore", None)  # not to be had, as on an old macOS
+    assert trust_the_computers_certificates() is False
+
+
+def test_the_app_trusts_the_computers_certificates_before_anything_connects(monkeypatch: pytest.MonkeyPatch) -> None:
+    from traductor import __main__ as entry
+
+    order: list[str] = []
+    monkeypatch.setattr(entry, "trust_the_computers_certificates", lambda: order.append("trust"))
+    monkeypatch.setattr(entry, "JsonConfigStore", MagicMock())
+    monkeypatch.setattr(entry, "AudioRouteGuard", MagicMock())
+    monkeypatch.setattr(entry, "create_os_audio_router", MagicMock())
+    monkeypatch.setattr(entry, "_run_preload_models", lambda *_: order.append("models") or 0)
+
+    assert entry.main(["--preload-models"]) == 0
+    assert order == ["trust", "models"]
+
+
+def test_the_pill_is_told_who_stands_in_for_an_online_voice() -> None:
+    from tests.test_doctor_window_and_tray_state import _make_tray
+    from traductor.domain.models import AppConfig
+
+    tray = _make_tray(AppConfig(spanish_voice=_dalia().voice_id))
+    tray._model_manager = MagicMock()
+    told = tray._speed_bridge.set_hud_state
+
+    tray._model_manager.voice_engine_state.return_value = ("online", "")
+    tray._follow_voice_backup()
+    told.assert_called_once_with(voice_backup="")
+    tray._model_manager.voice_engine_state.return_value = ("fallback", "timed out")
+    tray._follow_voice_backup()
+    told.assert_called_with(voice_backup="Claudia")
+    tray._follow_voice_backup()
+    assert told.call_count == 2  # told when it changes, not each time it is read
+    tray._model_manager.voice_engine_state.return_value = ("online", "")
+    tray._follow_voice_backup()
+    told.assert_called_with(voice_backup="")
+
+
+def test_the_tab_is_told_who_stands_in(bridge) -> None:
+    assert _sync(bridge)["voice_backup"] == ""
+    bridge.set_hud_state(voice_backup="David")
+    assert _sync(bridge)["voice_backup"] == "David"
+    background = _sync(bridge, tab_id=8, tab_active=False, visible=False, paused=True)
+    assert background["owner"] is False and background["voice_backup"] == "David"

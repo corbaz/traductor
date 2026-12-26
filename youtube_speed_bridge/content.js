@@ -104,6 +104,7 @@
     direction: "en_to_es",
     voice_id: "es_ES-davefx-medium",
     voice_name: "David",
+    voice_backup: "", // who speaks while the chosen online voice cannot be reached
     voice_gender: "Male",
     outputs: [], // where our voice can come out: [{ id, name }], told by the app
     output_id: "",
@@ -1171,6 +1172,10 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      #${HUD_ID} .tr-chip.tr-backup {
+        border-color: rgba(251, 191, 36, 0.6);
+        color: #FDE68A;
+      }
       #${HUD_ID} .tr-chip:not(:disabled):hover {
         background: rgba(51, 65, 85, 0.98);
         color: #FFFFFF;
@@ -1396,7 +1401,16 @@
         color: #94A3B8;
         padding: 3px 8px 4px 8px;
       }
+      #${MENU_ID} .tr-menu-note {
+        padding: 0 8px 5px 8px;
+        white-space: pre-line;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.35;
+        color: #FDE68A;
+      }
       #${MENU_ID} .tr-menu-item {
+        font-family: inherit; /* a button does not take it by itself */
         border: none;
         background: transparent;
         color: #E2E8F0;
@@ -1526,6 +1540,11 @@
       });
       ui.menuHeader = makeEl("div", "tr-menu-hdr");
       menu.appendChild(ui.menuHeader);
+      // One voice of this computer speaks for several online ones: said where they are chosen.
+      ui.menuNote = makeEl("div", "tr-menu-note");
+      ui.menuNote.setAttribute("data-role", "voice-backup");
+      patchStyle(ui.menuNote, "display", "none");
+      menu.appendChild(ui.menuNote);
       ui.menu = menu;
     }
     const host = (ui.hud && ui.hud.parentElement) || hudHost(player);
@@ -1574,6 +1593,10 @@
         ? "El sonido sale por"
         : `${langTag} • ${gender === "Female" ? "Voz femenina" : "Voz masculina"}`
     );
+
+    const backup = listsTracks || listsOutputs ? "" : latestState.voice_backup;
+    patchProp(ui.menuNote, "textContent", backup ? `Las voces online no responden:\nhabla ${backup}` : "");
+    patchStyle(ui.menuNote, "display", backup ? "block" : "none");
 
     const sig = `${menuMode}\u0003${list.map((v) => `${v.id || ""}\u0001${v.label || v.name || v.id || ""}`).join("\u0002")}`;
     if (sig !== menuItemsSig) {
@@ -2367,6 +2390,13 @@
     patchProp(p.female, "disabled", voiceLocked);
     patchProp(p.voice, "textContent", `${String(latestState.voice_name || "Voz")} ▾`);
     patchProp(p.voice, "disabled", voiceLocked);
+    const backup = offline ? "" : latestState.voice_backup;
+    patchProp(p.voice, "className", backup ? "tr-chip tr-voice tr-backup" : "tr-chip tr-voice");
+    patchProp(
+      p.voice,
+      "title",
+      backup ? `${latestState.voice_name} no responde por internet: habla ${backup}` : "Elegir la voz"
+    );
     const outputInUse = latestState.outputs.find((o) => o && o.id === latestState.output_id);
     patchProp(p.output, "disabled", offline || latestState.outputs.length === 0);
     patchProp(
@@ -2414,7 +2444,7 @@
       heard === "youtube"
         ? `Doblado${youtubeTrack ? ` · ${trackLabel(youtubeTrack)}` : ""}`
         : ours && dubbing
-        ? "Nuestra voz"
+        ? `Nuestra voz${backup ? ` · ${backup}` : ""}`
         : heard === "original"
         ? "Original"
         : "";
@@ -2665,6 +2695,7 @@
           direction: data.direction === "es_to_en" ? "es_to_en" : "en_to_es",
           voice_id: String(data.voice_id || latestState.voice_id),
           voice_name: String(data.voice_name || latestState.voice_name),
+          voice_backup: String(data.voice_backup || ""),
           voice_gender: data.voice_gender === "Female" ? "Female" : "Male",
           voices:
             Array.isArray(data.voices) && data.voices.length > 0
