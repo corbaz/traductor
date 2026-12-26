@@ -467,9 +467,10 @@ class YoutubeSpeedBridgeServer:
 
     @property
     def ad_showing(self) -> bool:
-        """Whether an advertisement plays where the video goes: the video is told as stopped."""
+        """Whether an advertisement plays where the video goes: the video is told as stopped.
+        Not known any more once its tab has gone quiet (it was closed)."""
         with self._lock:
-            return self._ad_showing
+            return self._ad_showing and (time.monotonic() - self._last_tick_wall) <= _CONNECTION_TTL_SEC
 
     def shown_subtitles(self, video_id: str, lang: str = "es") -> list[RawSubtitleCue] | None:
         """The subtitles in a language the viewer reads, or has read, on a video."""

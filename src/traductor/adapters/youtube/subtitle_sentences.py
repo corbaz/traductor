@@ -45,8 +45,12 @@ def _timed_words(cues: Sequence[RawSubtitleCue]) -> list[_Word]:
     ordered = sorted(cues, key=lambda cue: cue.start_sec)
     words: list[_Word] = []
     for index, cue in enumerate(ordered):
-        said = [_DASH_OF_A_SPEAKER_RE.sub("", w) for w in _NOT_SPEECH_RE.sub(" ", _INVISIBLE_RE.sub("", cue.text)).split()]
-        said = [w for w in said if w not in ("", "-", "–", "—")]
+        said: list[str] = []
+        for word in _NOT_SPEECH_RE.sub(" ", _INVISIBLE_RE.sub("", cue.text)).split():
+            if not said or _SENTENCE_END_RE.search(said[-1]):
+                word = _DASH_OF_A_SPEAKER_RE.sub("", word)  # where somebody begins to speak
+            if word not in ("-", "–", "—"):
+                said.append(word)
         if not said:
             continue
         letters = sum(len(w) + 1 for w in said)

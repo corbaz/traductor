@@ -1963,7 +1963,7 @@ function seat(s) {
   Object.assign(s.env.video, { currentTime: 0, duration: 15 });
   s.run(600);
   s.env.video.currentTime = 5;
-  s.session("active", { action: "pause", seek_to: 300 });
+  s.session("active", { action: "pause" });
   s.run(600);
   const during = s.payload();
   check("in_an_advertisement_the_video_is_told_as_stopped_where_it_was",
@@ -1972,6 +1972,8 @@ function seat(s) {
     JSON.stringify([before.currentTime, during.ad, during.paused, during.currentTime, during.duration, during.audio_wish]));
   check("an_advertisement_is_left_to_play",
     s.env.video.paused === false && s.env.video.currentTime === 5, `paused=${s.env.video.paused} at=${s.env.video.currentTime}`);
+  s.session("active", { action: "play" });
+  s.run(200);
   s.player.setAd(false);
   Object.assign(s.env.video, { currentTime: 300.4, duration: 600 });
   s.session("active");
@@ -1999,6 +2001,34 @@ function seat(s) {
   Object.assign(s.env.video, { currentTime: 0.1, duration: 600 });
   s.run(400);
   check("the_video_after_it_waits_for_our_voice", s.env.video.paused === true, `paused=${s.env.video.paused}`);
+})();
+
+(function theAppStoppingTheVideoInAnAdvertisement() {
+  const after = (replies) => {
+    const s = open({ audio: AUDIO.single(), captions: englishCaptions() }, { at: 300, session: "active" });
+    s.run(4000);
+    s.audioButton("ours").click();
+    s.run(1000);
+    s.player.setAd(true);
+    s.env.video.currentTime = 3;
+    s.run(400);
+    for (const reply of replies) {
+      s.session("active", reply); // told once: the app does not repeat it
+      s.run(200);
+    }
+    s.session("active");
+    s.run(1000);
+    const adPlays = s.env.video.paused === false && s.env.video.currentTime === 3;
+    s.player.setAd(false);
+    s.env.video.currentTime = 300;
+    s.run(400);
+    return { adPlays, paused: s.env.video.paused, at: s.env.video.currentTime };
+  };
+  const stopped = after([{ action: "pause", seek_to: 298 }]);
+  check("a_video_the_app_stopped_in_an_advertisement_is_stopped_after_it",
+    stopped.adPlays && stopped.paused === true && stopped.at === 298, JSON.stringify(stopped));
+  const letGo = after([{ action: "pause" }, { action: "play" }]);
+  check("one_it_let_go_meanwhile_plays_on", letGo.adPlays && letGo.paused === false, JSON.stringify(letGo));
 })();
 
 (function anAdvertisementThatFindsTheVideoHeld() {

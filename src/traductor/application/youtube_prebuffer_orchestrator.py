@@ -1328,15 +1328,23 @@ class YoutubePreBufferOrchestrator:
         """These sentences are said as they are: nothing is left to translate."""
         self._translated_texts.update({(video_gen, seg.index): seg.english_text for seg in segments})
 
+    def _new_subtitles(self) -> list[RawSubtitleCue] | None:
+        """Subtitles on the screen that our voice is not reading yet; None without any."""
+        shown = self._subtitles_shown(self._active_video_id)
+        if shown is None or shown is self._subtitles_read:
+            return None
+        if shown == self._subtitles_read:
+            self._subtitles_read = shown  # the same ones, told again
+            return None
+        return shown
+
     def _take_up_new_subtitles(self) -> bool:
         """Subtitles that came to the screen after the dub began, or others than those being read,
         are what our voice says from here on. Whether there were any."""
-        shown = self._subtitles_shown(self._active_video_id)
-        if shown is None or shown is self._subtitles_read:
+        shown = self._new_subtitles()
+        if shown is None:
             return False
-        known, self._subtitles_read = self._subtitles_read, shown
-        if shown == known:
-            return False
+        self._subtitles_read = shown
         sentences = sentences_from_subtitles(shown)
         if not sentences:
             return False
@@ -1899,6 +1907,7 @@ class YoutubePreBufferOrchestrator:
                                     self._target_seg_idx >= len(self._segments)
                                     and not self._stop_event.is_set()
                                     and self._pending_voice_switch is None
+                                    and self._new_subtitles() is None
                                     and time.monotonic() < wait_until
                                 ):
                                     if (

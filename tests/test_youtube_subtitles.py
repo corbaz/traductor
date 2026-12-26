@@ -45,6 +45,7 @@ CHECKS = [
     "an_empty_answer_about_something_else_is_let_be",
     "subtitles_that_came_empty_are_loaded_again_in_a_moment",
     "and_not_once_more_when_they_come",
+    "loading_them_again_never_turns_the_switch_off",
     "subtitles_that_never_come_are_asked_for_a_few_times_only",
     "subtitles_switched_off_are_not_loaded_again",
     "a_track_youtube_drops_right_after_loading_is_asked_for_again",

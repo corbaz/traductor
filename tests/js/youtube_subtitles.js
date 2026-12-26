@@ -209,6 +209,17 @@ const englishOnly = () => [caption("en", true)];
   s.run(20000);
   check("and_not_once_more_when_they_come", s.player.reloads === 1, s.player.reloads);
 
+  // The player says "off" for a moment while it loads them: that is not the viewer's doing.
+  const blink = open({ audio: AUDIO.single(), captions: englishOnly() });
+  blink.run(6000);
+  blink.env.win.postMessage({ type: "TRADUCTOR_CAPTIONS_EMPTY", videoId: blink.player.videoId, lang: "es" }, "*");
+  while (blink.player.reloads === 0 && blink.env.sent.length < 500) blink.run(200);
+  blink.player.viewerTurnsSubtitles(false);
+  blink.run(4000);
+  check("loading_them_again_never_turns_the_switch_off",
+    blink.player.reloads === 1 && blink.player.shownLang() === "es" && isOn(blink.button()) && blink.env.storage[SUBS_KEY] !== "0",
+    `reloads=${blink.player.reloads} shown=${blink.player.shownLang()} kept=${blink.env.storage[SUBS_KEY]}`);
+
   const never = open({ audio: AUDIO.single(), captions: englishOnly() });
   never.run(4000);
   for (let n = 0; n < 60; n += 1) {

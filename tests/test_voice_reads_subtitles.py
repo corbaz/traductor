@@ -15,8 +15,10 @@ import numpy as np
 import pytest
 
 from tests.test_audio_wish_follow import HEADSET, SINK, _Mt, _Router
+from tests.test_fast_start import _Track
 from tests.test_voice_speed import RATE, _Bridge, _Fetcher, _Speaker, _tone, _Video
 from traductor.adapters.persistence.config_store import JsonConfigStore
+from traductor.adapters.youtube import speed_bridge as speed_bridge_module
 from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
 from traductor.adapters.youtube.subtitle_sentences import sentences_from_subtitles
 from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
@@ -73,12 +75,13 @@ def test_what_is_not_speech_is_not_said() -> None:
         RawSubtitleCue(2.0, 4.0, ">> Hola a todos. [Aplausos]"),
         RawSubtitleCue(4.0, 6.0, "-¿Cómo están?"),
         RawSubtitleCue(6.0, 8.0, "♪ ♪"),
-        RawSubtitleCue(8.0, 10.0, "[ __ ] bien, a -5 grados."),
+        RawSubtitleCue(8.0, 10.0, "[ __ ] bien, a -5 grados. -Con el sufijo -ito."),
     ]
     assert [s.english_text for s in sentences_from_subtitles(cues)] == [
         "Hola a todos.",
         "¿Cómo están?",
         "bien, a -5 grados.",
+        "Con el sufijo -ito.",
     ]
 
 
@@ -194,6 +197,14 @@ def test_whether_an_advertisement_plays_is_known() -> None:
     assert bridge.ad_showing is False
 
 
+def test_an_advertisement_is_not_waited_for_once_its_tab_is_gone(monkeypatch) -> None:
+    bridge = YoutubeSpeedBridgeServer(port=0)
+    _tick(bridge, ad=True, paused=True)
+    now = time.monotonic()
+    monkeypatch.setattr(speed_bridge_module.time, "monotonic", lambda: now + 10.0)
+    assert bridge.ad_showing is False
+
+
 # --- A whole dub ------------------------------------------------------------------------------
 
 
@@ -233,13 +244,13 @@ def _dub(monkeypatch, tmp_path: Path, bridge_of, until: float, *, own=(), viewer
     video.viewer = [(at, lambda act=act: act(bridge)) for at, act in viewer]
     said: list[tuple[float, str]] = []
     more.setdefault("mt_provider", _no_model)
+    more.setdefault("tts_provider", _Says)
     direction = more.pop("direction", "en_to_es")
     orch = YoutubePreBufferOrchestrator(
         route_guard=AudioRouteGuard(_Router(), JsonConfigStore(tmp_path)),
         playback_stream=_Speaker(video),
         media_transport=video,
         transcript_fetcher=_Fetcher(list(own)),
-        tts_provider=_Says,
         speed_bridge=bridge,
         on_translation=lambda event: said.append((video.position_sec, event.translated_text)),
         initial_buffer_seconds=5.0,
@@ -335,6 +346,47 @@ def test_subtitles_that_appear_in_the_middle_are_read_from_there_on(monkeypatch,
     lines = [int(re.search(r"\d+", text)[0]) for text in texts[first:]]
     assert lines == list(range(lines[0], lines[0] + len(lines))) and lines[0] in (2, 3) and len(lines) >= 4
     assert all(at == pytest.approx(int(re.search(r"\d+", t)[0]) * 4.0, abs=0.8) for at, t in said[first + 1 :])
+
+
+def test_subtitles_that_appear_while_the_sound_is_being_read_are_not_kept_waiting(monkeypatch, tmp_path: Path) -> None:
+    late = [RawSubtitleCue(n * 4.0, n * 4.0 + 4.0, f"Esta es la línea {n} de la pantalla.") for n in range(12)]
+    bridges: list[_Reading] = []
+    moments: dict[str, float] = {}
+
+    class _SlowReading(_Track):
+        """Reads the first sentences at once, and takes long over what follows."""
+
+        def transcribe_window(self, session, asr, start_sec: float, window_sec: float = 28.0):
+            if start_sec < 4.0:
+                return OWN[:1]
+            time.sleep(1.5)  # our voice has said what there was: the video waits for more
+            bridges[0].shown = late
+            moments.setdefault("shown", time.monotonic())
+            time.sleep(5.0)
+            return []
+
+    def _bridge_of(video: _Video) -> _Reading:
+        bridges.append(_Reading(video, None, on=False))
+        return bridges[0]
+
+    class _Heard(_Says):
+        def synthesize_spanish(self, text: str, length_scale: float = 1.0):
+            if text.startswith("Esta"):
+                moments.setdefault("read", time.monotonic())
+            return super().synthesize_spanish(text, length_scale)
+
+    said, _ = _dub(
+        monkeypatch,
+        tmp_path,
+        _bridge_of,
+        12.0,
+        mt_provider=lambda: _Mt(),
+        audio_transcriber=_SlowReading([]),
+        asr_provider=lambda: object(),
+        tts_provider=_Heard,
+    )
+    assert said[0][1] == "ES: This is sentence number 0." and said[1][1].startswith("Esta es la línea")
+    assert moments["read"] - moments["shown"] < 1.0
 
 
 def test_the_same_subtitles_told_again_change_nothing(monkeypatch, tmp_path: Path) -> None:

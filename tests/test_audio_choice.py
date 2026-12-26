@@ -320,6 +320,8 @@ CHECKS = [
     "after_the_advertisement_the_video_is_told_again",
     "an_advertisement_before_the_video_is_not_taken_for_it",
     "the_video_after_it_waits_for_our_voice",
+    "a_video_the_app_stopped_in_an_advertisement_is_stopped_after_it",
+    "one_it_let_go_meanwhile_plays_on",
     "an_advertisement_that_finds_the_video_held_goes_on",
     "one_the_viewer_pauses_stays_so",
     "and_the_video_is_held_again_after_it",

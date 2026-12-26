@@ -258,6 +258,10 @@
   // was, so that our voice does not talk over it nor lose its place.
   let ownPlace = { videoId: "", sec: 0, duration: 0 };
   let adWasShowing = false;
+  // What the app asked of the video while an advertisement played, for when it is over. The app
+  // asks once and does not repeat it.
+  let stopAfterAd = false;
+  let seekAfterAd = null;
 
   function adShowing(video) {
     const player = (video && typeof video.closest === "function" && video.closest(".html5-video-player")) || findPlayer();
@@ -819,6 +823,7 @@
     const view = subtitlesView();
     if (view.on && view.lang === VIEWER_LANG && Date.now() - subsEmpty.at >= SUBS_EMPTY_WAITS_MS[subsEmpty.tries]) {
       subsEmpty = { videoId: subsEmpty.videoId, at: 0, tries: subsEmpty.tries + 1 };
+      reapplySubtitles(); // off for a moment meanwhile: not the viewer's doing
       window.postMessage({ type: "TRADUCTOR_CAPTIONS_RELOAD" }, "*");
     }
   }
@@ -2688,8 +2693,20 @@
       pausedByHold = false;
       pausedByApp = false;
     }
-    if (adWasShowing && !ad && isFreezeActive()) {
-      enforceFreeze(video, localHoldAt); // the video itself begins: it waits for our voice
+    if (adWasShowing && !ad) {
+      if (isFreezeActive()) {
+        enforceFreeze(video, localHoldAt); // the video itself begins: it waits for our voice
+      } else if (choice.audio === "ours") {
+        if (seekAfterAd !== null) {
+          video.currentTime = seekAfterAd;
+        }
+        if (stopAfterAd && !video.paused) {
+          video.pause();
+          pausedByApp = true;
+        }
+      }
+      stopAfterAd = false;
+      seekAfterAd = null;
     }
     adWasShowing = ad;
     // What is heard and read on this video is settled here, with or without the app.
@@ -2708,6 +2725,10 @@
     const currentUrl = location.href;
     const urlChanged = Boolean(lastSeenUrl && currentUrl !== lastSeenUrl);
     lastSeenUrl = currentUrl;
+    if (urlChanged) {
+      stopAfterAd = false; // asked of the video before
+      seekAfterAd = null;
+    }
 
     // STRICT ZERO-LEAK GUARD: our dub goes on with the next video, frozen at 0:00 until it is ready.
     if (urlChanged && choice.audio === "ours" && latestState.session_state === "active") {
@@ -2868,7 +2889,14 @@
           ) {
             releaseFreeze(video, appDubbingAlready && data.action !== "pause");
           }
-          if (!isFreezeActive() && !adShowing(video)) {
+          if (adShowing(video)) {
+            if (typeof data.seek_to === "number" && Number.isFinite(data.seek_to)) {
+              seekAfterAd = Math.max(0, data.seek_to);
+            }
+            if (data.action === "pause" || data.action === "play") {
+              stopAfterAd = data.action === "pause";
+            }
+          } else if (!isFreezeActive()) {
             if (typeof data.seek_to === "number" && Number.isFinite(data.seek_to)) {
               const desired = Math.max(0, data.seek_to);
               if (Math.abs(video.currentTime - desired) > 0.20) {
