@@ -188,6 +188,42 @@ const englishOnly = () => [caption("en", true)];
     `shown=${picked.player.shownLang()} calls=${picked.player.shownCalls.length}/${before}`);
 })();
 
+(function youtubeAnsweringWithNothing() {
+  const s = open({ audio: AUDIO.single(), captions: englishOnly() });
+  s.run(4000);
+  const vid = s.player.videoId;
+  const nothing = (videoId, lang) => s.env.win.postMessage({ type: "TRADUCTOR_CAPTIONS_EMPTY", videoId, lang }, "*");
+  nothing("other123456", "es");
+  nothing(vid, "en");
+  s.run(5000);
+  check("an_empty_answer_about_something_else_is_let_be", s.player.reloads === 0, s.player.reloads);
+  nothing(vid, "es");
+  s.run(200);
+  const atOnce = s.player.reloads;
+  s.run(1500);
+  check("subtitles_that_came_empty_are_loaded_again_in_a_moment",
+    atOnce === 0 && s.player.reloads === 1 && s.player.shownLang() === "es" && s.lastShown().translationLanguage.languageCode === "es" &&
+      isOn(s.button()) && s.env.storage[SUBS_KEY] !== "0",
+    `${atOnce}/${s.player.reloads} shown=${s.player.shownLang()} kept=${s.env.storage[SUBS_KEY]}`);
+  s.env.win.postMessage({ type: "TRADUCTOR_CAPTIONS_CAPTURED", videoId: vid, lang: "es", translated: true, cues: [{ start_sec: 0, end_sec: 1, text: "Hola" }] }, "*");
+  s.run(20000);
+  check("and_not_once_more_when_they_come", s.player.reloads === 1, s.player.reloads);
+
+  const never = open({ audio: AUDIO.single(), captions: englishOnly() });
+  never.run(4000);
+  for (let n = 0; n < 60; n += 1) {
+    never.env.win.postMessage({ type: "TRADUCTOR_CAPTIONS_EMPTY", videoId: never.player.videoId, lang: "es" }, "*");
+    never.run(1000);
+  }
+  check("subtitles_that_never_come_are_asked_for_a_few_times_only", never.player.reloads >= 3 && never.player.reloads <= 6, never.player.reloads);
+
+  const off = open({ audio: AUDIO.single(), captions: englishOnly() }, { storage: { [SUBS_KEY]: "0" } });
+  off.run(4000);
+  off.env.win.postMessage({ type: "TRADUCTOR_CAPTIONS_EMPTY", videoId: off.player.videoId, lang: "es" }, "*");
+  off.run(10000);
+  check("subtitles_switched_off_are_not_loaded_again", off.player.reloads === 0, off.player.reloads);
+})();
+
 (function youtubeNotTakingIt() {
   const dropped = open({ audio: AUDIO.single(), captions: englishOnly() });
   dropped.run(1000);

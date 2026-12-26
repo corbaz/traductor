@@ -130,7 +130,26 @@
     window.postMessage({ type: "TRADUCTOR_CAPTIONS_CAPTURED", videoId, lang, translated, cues }, "*");
   }
 
+  // YouTube answers with nothing at all to a player that asks before it is ready.
+  function tellEmpty(urlStr) {
+    try {
+      const asked = new URL(urlStr, location.origin).searchParams;
+      window.postMessage(
+        {
+          type: "TRADUCTOR_CAPTIONS_EMPTY",
+          videoId: asked.get("v") || currentPageVideoId(),
+          lang: normLang(asked.get("tlang") || asked.get("lang") || "en")
+        },
+        "*"
+      );
+    } catch (_e) {}
+  }
+
   function handleCapturedTimedText(urlStr, bodyText) {
+    if (!String(bodyText || "").trim()) {
+      tellEmpty(urlStr);
+      return;
+    }
     try {
       const cues = parseTimedTextBody(bodyText);
       if (!cues.length) {
@@ -196,9 +215,7 @@
             } else if (this.responseType === "arraybuffer" && this.response) {
               bodyText = new TextDecoder("utf-8").decode(new Uint8Array(this.response));
             }
-            if (bodyText) {
-              handleCapturedTimedText(this.__traductorUrl, bodyText);
-            }
+            handleCapturedTimedText(this.__traductorUrl, bodyText);
           } catch (_e) {}
         },
         { once: true }

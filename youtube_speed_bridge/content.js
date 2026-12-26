@@ -754,6 +754,11 @@
   let subsReport = null; // last answer of captions_control.js
   const NO_SUBS_PICK = { videoId: "", at: 0, tries: 0, okSince: 0, landed: false, seenOn: false };
   let subsPick = NO_SUBS_PICK;
+  // Subtitles that came empty, because the player asked for them before YouTube was ready to give
+  // them, are loaded again: this long after each empty answer.
+  const SUBS_EMPTY_WAITS_MS = [800, 1500, 3000, 6000, 12000];
+  const NO_SUBS_EMPTY = { videoId: "", at: 0, tries: 0 };
+  let subsEmpty = NO_SUBS_EMPTY; // `at`: when the last one came; 0 with none to answer for
 
   function subtitlesView() {
     const videoId = pageVideoId();
@@ -797,6 +802,25 @@
 
   function reapplySubtitles() {
     subsPick = Object.assign({}, subsPick, { at: 0, tries: 0, okSince: 0, landed: false });
+  }
+
+  function noteEmptySubtitles(videoId, lang) {
+    if (videoId !== pageVideoId() || lang !== VIEWER_LANG) {
+      return;
+    }
+    const known = subsEmpty.videoId === videoId ? subsEmpty : NO_SUBS_EMPTY;
+    subsEmpty = { videoId, at: known.at || Date.now(), tries: known.tries };
+  }
+
+  function reloadEmptySubtitles() {
+    if (!subsEmpty.at || subsEmpty.videoId !== pageVideoId() || subsEmpty.tries >= SUBS_EMPTY_WAITS_MS.length) {
+      return;
+    }
+    const view = subtitlesView();
+    if (view.on && view.lang === VIEWER_LANG && Date.now() - subsEmpty.at >= SUBS_EMPTY_WAITS_MS[subsEmpty.tries]) {
+      subsEmpty = { videoId: subsEmpty.videoId, at: 0, tries: subsEmpty.tries + 1 };
+      window.postMessage({ type: "TRADUCTOR_CAPTIONS_RELOAD" }, "*");
+    }
   }
 
   // Puts YouTube's subtitles the way the viewer's switch says, then follows YouTube's own CC
@@ -943,6 +967,7 @@
     followApp();
     followAudioChoice(facts);
     followSubtitles();
+    reloadEmptySubtitles();
   }
 
   function onPageMessage(event) {
@@ -982,12 +1007,19 @@
       }
       return;
     }
+    if (event.data.type === "TRADUCTOR_CAPTIONS_EMPTY") {
+      noteEmptySubtitles(String(event.data.videoId || ""), String(event.data.lang || ""));
+      return;
+    }
     if (event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
       return;
     }
     const { videoId, lang, translated, cues } = event.data;
     if (!videoId || !Array.isArray(cues) || cues.length === 0) {
       return;
+    }
+    if (videoId === subsEmpty.videoId && lang === VIEWER_LANG) {
+      subsEmpty = NO_SUBS_EMPTY; // here they are
     }
     if (!contextAlive()) {
       cleanup();

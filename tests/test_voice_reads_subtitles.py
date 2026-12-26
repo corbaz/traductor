@@ -82,6 +82,11 @@ def test_what_is_not_speech_is_not_said() -> None:
     ]
 
 
+def test_invisible_marks_are_not_given_to_the_voice() -> None:
+    cues = [RawSubtitleCue(0.0, 3.0, "Es la serie Llama, y \u200b\u200beste es \ufeffel modelo.")]
+    assert [s.english_text for s in sentences_from_subtitles(cues)] == ["Es la serie Llama, y este es el modelo."]
+
+
 def test_a_word_said_twice_is_read_twice() -> None:
     cues = [RawSubtitleCue(0.0, 2.0, "Hola, hola, hola,"), RawSubtitleCue(2.0, 4.0, "hola, bienvenidos todos.")]
     assert sentences_from_subtitles(cues)[0].english_text == "Hola, hola, hola, hola, bienvenidos todos."

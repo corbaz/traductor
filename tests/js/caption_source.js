@@ -22,6 +22,7 @@ function makePage(loadedBefore) {
   const messageListeners = [];
   const posted = [];
   const fetched = [];
+  const page = { answerNothing: false };
   const win = {
     addEventListener(evt, fn) {
       if (evt === "message") messageListeners.push(fn);
@@ -34,8 +35,9 @@ function makePage(loadedBefore) {
     fetch(url) {
       fetched.push(String(url));
       const u = new URL(String(url), "https://www.youtube.com");
-      const body = BODIES[u.searchParams.get("tlang") || u.searchParams.get("lang")] || "";
-      const response = { ok: Boolean(body), status: body ? 200 : 404, text: () => Promise.resolve(body) };
+      const body = page.answerNothing ? "" : BODIES[u.searchParams.get("tlang") || u.searchParams.get("lang")] || "";
+      const found = Boolean(body) || page.answerNothing;
+      const response = { ok: found, status: found ? 200 : 404, text: () => Promise.resolve(body) };
       response.clone = () => response;
       return Promise.resolve(response);
     }
@@ -57,7 +59,7 @@ function makePage(loadedBefore) {
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: "caption_sniffer.js" });
   const captured = () => posted.filter((m) => m.type === "TRADUCTOR_CAPTIONS_CAPTURED");
-  return { win, posted, fetched, captured };
+  return Object.assign(page, { win, posted, fetched, captured });
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -145,6 +147,16 @@ const TIMEDTEXT = "https://www.youtube.com/api/timedtext?v=abc12345678&kind=asr&
     reloaded.fetched.length === 1 && reloaded.fetched[0] === loaded[1] && reloaded.captured().length === 1 &&
       reloaded.captured()[0].lang === "es" && reloaded.captured()[0].translated === true,
     JSON.stringify([reloaded.fetched, reloaded.captured().map((m) => m.lang)]));
+
+  // 8. YouTube answers with nothing to a player that asks before it is ready.
+  const early = makePage();
+  early.answerNothing = true;
+  await early.win.fetch(`${TIMEDTEXT}&lang=en&tlang=es`);
+  await settle();
+  const nothing = early.posted.filter((m) => m.type === "TRADUCTOR_CAPTIONS_EMPTY");
+  check("an_empty_answer_is_told",
+    nothing.length === 1 && nothing[0].videoId === "abc12345678" && nothing[0].lang === "es" && early.captured().length === 0,
+    JSON.stringify(early.posted));
 
   process.stdout.write(JSON.stringify(checks));
 })();

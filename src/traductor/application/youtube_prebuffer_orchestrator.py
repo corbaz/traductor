@@ -83,9 +83,9 @@ _SPEAKER_SAMPLE_SEC = 45.0
 _SPEAKER_SECOND_LOOK_SEC = 60.0
 
 
-# How long YouTube is given to load the subtitles our voice is to read; later they are taken up in
-# the middle of the dub.
-_SUBTITLES_WAIT_SEC = 4.0
+# How long YouTube is given to load the subtitles our voice is to read: about 3 s as a rule, 8 s for
+# the translation of a long video. Those that come later are taken up in the middle of the dub.
+_SUBTITLES_WAIT_SEC = 9.0
 
 
 def _clock_text(seconds: float) -> str:

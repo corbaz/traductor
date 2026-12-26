@@ -62,6 +62,7 @@ function givePlayer(env, spec) {
     selected: [], // audio tracks asked for, in order
     shownCalls: [], // captions tracks asked for, in order
     toggles: 0,
+    reloads: 0, // times the track on was let go, to be chosen again
     subsOn: Boolean(spec.subsOn),
     shown: spec.shown || null,
     deafToAudio: Boolean(spec.deafToAudio),
@@ -148,6 +149,7 @@ function givePlayer(env, spec) {
     },
     setOption(moduleName, name, value) {
       if (moduleName !== "captions" || name !== "track") return;
+      if (state.subsOn && !(value && value.languageCode)) state.reloads += 1;
       state.shownCalls.push(value);
       if (state.deafToCaptions) return;
       if (value && value.languageCode) {

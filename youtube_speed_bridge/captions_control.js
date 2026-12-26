@@ -11,10 +11,10 @@
 //   isSubtitlesOn() / toggleSubtitles()                        the state of the CC button, and pressing it
 
 (() => {
-  if (window.__traductorCaptionsControlV1) {
+  if (window.__traductorCaptionsControlV2) {
     return;
   }
-  window.__traductorCaptionsControlV1 = true;
+  window.__traductorCaptionsControlV2 = true;
 
   function pageVideoId() {
     try {
@@ -201,6 +201,22 @@
     } catch (_e) {}
   }
 
+  // Loads the subtitles that are on once more. Chosen again from none, the player asks for them
+  // anew; told only to reload, it repeats the request that was answered with nothing.
+  function reload() {
+    const player = getPlayer();
+    if (!player || adShowing(player) || !isOn(player)) {
+      return;
+    }
+    try {
+      const track = player.getOption("captions", "track");
+      if (track && track.languageCode) {
+        player.setOption("captions", "track", {});
+        player.setOption("captions", "track", track);
+      }
+    } catch (_e) {}
+  }
+
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data) {
       return;
@@ -210,6 +226,8 @@
     } else if (event.data.type === "TRADUCTOR_CAPTIONS_SHOW") {
       show(baseLang(event.data.lang || "es"), baseLang(event.data.videoLang || ""));
       report();
+    } else if (event.data.type === "TRADUCTOR_CAPTIONS_RELOAD") {
+      reload();
     } else if (event.data.type === "TRADUCTOR_CAPTIONS_HIDE") {
       hide();
       report();

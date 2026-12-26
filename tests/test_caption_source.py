@@ -29,6 +29,7 @@ CHECKS = [
     "nothing_is_fetched_for_captions_youtube_never_asked_for",
     "a_translation_into_the_language_is_not_fetched_as_its_source",
     "subtitles_loaded_before_the_extension_are_read_too",
+    "an_empty_answer_is_told",
 ]
 
 
