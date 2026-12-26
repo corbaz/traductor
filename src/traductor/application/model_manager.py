@@ -15,6 +15,7 @@ from traductor.adapters.ml.nllb_mt import NllbCTranslate2Translator
 from traductor.adapters.ml.piper_tts import PiperSpanishSynthesizer
 from traductor.adapters.ml.silero_vad import SileroOnnxVad
 from traductor.adapters.ml.whisper_asr import FasterWhisperRecognizer
+from traductor.application.download_errors import naming_a_web_filter
 from traductor.domain.models import SpanishVoiceProfile
 from traductor.domain.ports import SpeechSynthesizerPort, TextTranslatorPort
 
@@ -407,7 +408,10 @@ class LocalModelManager:
             return self._asr
         if on_progress:
             on_progress(f"Loading local Whisper ({whisper_model} INT8)...")
-        self._asr = FasterWhisperRecognizer(model_size=whisper_model, cache_dir=self._whisper_dir)
+        with naming_a_web_filter():
+            self._asr = FasterWhisperRecognizer(
+                model_size=whisper_model, cache_dir=self._whisper_dir
+            )
         self._loaded_whisper_key = whisper_model
         return self._asr
 
@@ -425,16 +429,17 @@ class LocalModelManager:
                 on_progress(
                     "Downloading Meta NLLB-200 600M INT8 translator (~615 MB, one-time)..."
                 )
-            snapshot_download(
-                repo_id=NLLB_CT2_REPO_ID,
-                local_dir=str(self._nllb_dir),
-                allow_patterns=[
-                    "config.json",
-                    "model.bin",
-                    "sentencepiece.bpe.model",
-                    "shared_vocabulary.txt",
-                ],
-            )
+            with naming_a_web_filter():
+                snapshot_download(
+                    repo_id=NLLB_CT2_REPO_ID,
+                    local_dir=str(self._nllb_dir),
+                    allow_patterns=[
+                        "config.json",
+                        "model.bin",
+                        "sentencepiece.bpe.model",
+                        "shared_vocabulary.txt",
+                    ],
+                )
         elif on_progress:
             on_progress("Loading Meta NLLB-200 600M INT8 translator...")
 
@@ -476,7 +481,8 @@ class LocalModelManager:
                     f"Downloading {lang_label} voice {profile.persona_name} "
                     f"({profile.onnx_model_id})..."
                 )
-            download_voice(profile.onnx_model_id, self._piper_dir)
+            with naming_a_web_filter():
+                download_voice(profile.onnx_model_id, self._piper_dir)
         elif on_progress:
             on_progress(
                 f"Loading {lang_label} voice {profile.persona_name} ({profile.gender})..."
