@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from traductor.adapters.audio.device_catalog import SystemAudioDeviceCatalog
@@ -108,9 +109,16 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    # Left for the version an update opens after this one: the installer hands down the environment.
+    minimized = args.minimized or os.environ.get("TRADUCTOR_MINIMIZED") == "1"
+    if minimized:
+        os.environ["TRADUCTOR_MINIMIZED"] = "1"
+
     search = None
     if not args.doctor and not args.preload_models:
-        if installed_folder() is not None and not args.update_failed:
+        # On macOS it is Traductor.app that opens the new version, and it always shows the window.
+        would_show = minimized and sys.platform == "darwin"
+        if installed_folder() is not None and not args.update_failed and not would_show:
             search = Search()  # meanwhile Traductor goes on opening
         # Shut down any older running Traductor tray instances so port 18765 & audio routing stay clean
         ensure_single_traductor_instance()
@@ -156,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         if update.ends_here:
             return 0
         problem = update.problem
-    controller = TraductorTrayApp(qt_app, show_panel_on_start=not args.minimized)
+    controller = TraductorTrayApp(qt_app, show_panel_on_start=not minimized)
     qt_app.when_asked_to_quit(controller.close_everything)
     if problem:
         controller.tell_a_problem(problem)

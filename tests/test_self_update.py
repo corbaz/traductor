@@ -418,6 +418,8 @@ def opening(monkeypatch):
     from traductor.ui import application, tray_app, update_window
 
     happened: list[str] = []
+    monkeypatch.setattr(os, "environ", dict(os.environ))  # what one Traductor leaves for the next ends with the test
+    monkeypatch.setattr(sys, "platform", "win32")
 
     def open_it(arguments: list[str], installed: bool = True, outcome=update_window.Outcome()):
         for name in ("JsonConfigStore", "AudioRouteGuard", "create_os_audio_router"):
@@ -432,7 +434,11 @@ def opening(monkeypatch):
         monkeypatch.setattr(application, "TraductorApplication", lambda _arguments: qt)
         monkeypatch.setattr(application, "listen_to_signals", MagicMock())
         controller = MagicMock()
-        monkeypatch.setattr(tray_app, "TraductorTrayApp", lambda *_a, **_k: happened.append("open") or controller)
+        monkeypatch.setattr(
+            tray_app,
+            "TraductorTrayApp",
+            lambda *_a, show_panel_on_start: happened.append("open" if show_panel_on_start else "open minimized") or controller,
+        )
         monkeypatch.setattr(
             update_window, "update_before_opening", lambda _app, version: happened.append(f"update {version}") or outcome
         )
@@ -476,3 +482,22 @@ def test_any_other_copy_opens_as_always(opening):
     _, happened, _ = opening([], installed=False)
 
     assert happened == ["trust", "one", "open"]
+
+
+@pytest.mark.parametrize("how", [[], ["--update-failed"]])
+def test_asked_to_open_minimized_the_one_that_follows_an_update_does_too(opening, how):
+    from traductor.ui.update_window import Outcome
+
+    opening(["--minimized"], outcome=Outcome(ends_here=True))
+    _, happened, _ = opening(how)  # opened by the installer, which has what the first one was left with
+
+    assert happened[-1] == "open minimized"
+
+
+def test_on_a_mac_one_asked_to_open_minimized_is_not_updated_then(opening, monkeypatch):
+    # There it is Traductor.app that opens the new version, and it always shows the window.
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    _, happened, _ = opening(["--minimized"])
+
+    assert happened == ["trust", "one", "open minimized"]
