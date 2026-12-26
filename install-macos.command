@@ -14,7 +14,10 @@ else
   echo "[1/4] uv is already installed."
 fi
 
-if command -v brew >/dev/null 2>&1; then
+if [ -n "${TRADUCTOR_UPDATE:-}" ]; then
+  # The app updates itself: nobody is there to give the Mac's password, which BlackHole asks for.
+  echo "[2/4] BlackHole 2ch is left as it is."
+elif command -v brew >/dev/null 2>&1; then
   if ! brew list --cask blackhole-2ch >/dev/null 2>&1; then
     echo "[2/4] Installing BlackHole 2ch (silent virtual audio bridge for macOS)..."
     brew install --cask blackhole-2ch || true

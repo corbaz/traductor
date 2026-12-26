@@ -20,7 +20,7 @@ echo [2/4] Setting up Python 3.12 environment and local AI libraries...
 uv sync --python 3.12
 if errorlevel 1 (
     echo ERROR: Failed to sync Python dependencies.
-    pause
+    if not defined TRADUCTOR_UPDATE pause
     exit /b 1
 )
 
@@ -35,4 +35,5 @@ echo [4/4] Launching Traductor...
 start "" "%~dp0.venv\Scripts\pythonw.exe" -m traductor
 echo.
 echo Done! A 'Traductor' shortcut has been added to your Desktop.
-timeout /t 3 >nul
+if not defined TRADUCTOR_UPDATE timeout /t 3 >nul
+exit /b 0

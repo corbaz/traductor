@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -43,7 +47,9 @@ def _app_files(marker: str) -> dict[str, str]:
     }
 
 
-def _run_windows(install_dir: Path, source: Path, setup: bool = False) -> subprocess.CompletedProcess[str]:
+def _run_windows(
+    install_dir: Path, source: Path, setup: bool = False, update: bool = False
+) -> subprocess.CompletedProcess[str]:
     command = [
         WINDOWS_POWERSHELL,
         "-NoProfile",
@@ -58,6 +64,8 @@ def _run_windows(install_dir: Path, source: Path, setup: bool = False) -> subpro
     ]
     if not setup:
         command.append("-SkipSetup")
+    if update:
+        command.append("-Update")
     return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=120)
 
 
@@ -101,6 +109,14 @@ def _run_macos(
     )
 
 
+def _tree(folder: Path) -> dict[str, str]:
+    """Every file and folder in it, with what the files say."""
+    return {
+        path.relative_to(folder).as_posix(): path.read_text() if path.is_file() else "folder"
+        for path in folder.rglob("*")
+    }
+
+
 def _runners() -> list:
     windows = pytest.param(
         "windows", marks=pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
@@ -111,10 +127,10 @@ def _runners() -> list:
 
 @pytest.fixture(params=_runners())
 def install(request, tmp_path):
-    def run(install_dir: Path, source: Path) -> subprocess.CompletedProcess[str]:
+    def run(install_dir: Path, source: Path, setup: bool = False) -> subprocess.CompletedProcess[str]:
         if request.param == "windows":
-            return _run_windows(install_dir, source)
-        return _run_macos(install_dir, source, tmp_path)
+            return _run_windows(install_dir, source, setup)
+        return _run_macos(install_dir, source, tmp_path, setup)
 
     return run
 
@@ -197,10 +213,12 @@ def test_windows_an_update_stopped_by_a_file_in_use_can_be_run_again(tmp_path):
     source = _make_download(tmp_path / "download.zip", files)
     assert _run_windows(target, source).returncode == 0
     (target / ".venv").mkdir()
+    before = _tree(target)
     with open(target / "uv.lock"):
         stopped = _run_windows(target, source)
     assert stopped.returncode != 0
     assert "run the installer again" in stopped.stdout + stopped.stderr
+    assert _tree(target) == before  # not half of each version
 
     result = _run_windows(target, source)
 
@@ -215,6 +233,7 @@ def test_macos_an_update_whose_copy_fails_can_be_run_again(tmp_path, monkeypatch
     source = _make_download(tmp_path / "download.zip", _app_files("26.0101.0000"))
     assert _run_macos(target, source, tmp_path).returncode == 0
     (target / ".venv").mkdir()
+    before = _tree(target)
     full_disk = tmp_path / "full-disk"
     full_disk.mkdir()
     (full_disk / "cp").write_text(
@@ -225,6 +244,7 @@ def test_macos_an_update_whose_copy_fails_can_be_run_again(tmp_path, monkeypatch
     with monkeypatch.context() as patch:
         patch.setenv("PATH", f"{full_disk}{os.pathsep}{os.environ['PATH']}")
         assert _run_macos(target, source, tmp_path).returncode != 0
+    assert _tree(target) == before  # not half of each version
 
     result = _run_macos(target, source, tmp_path)
 
@@ -462,3 +482,146 @@ def test_windows_the_download_is_opened_without_the_archive_module(tmp_path, mon
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (target / "pyproject.toml").is_file()
+
+
+_FAILS_THIS_TIME = {
+    "install-windows.bat": "@echo off\r\nexit /b 7\r\n",
+    "install-macos.command": "#!/bin/bash\nexit 7\n",
+}
+_WORKS = {
+    "install-windows.bat": "@echo off\r\ncd /d \"%~dp0\"\r\necho [%TRADUCTOR_UPDATE%]> setup-ran.txt\r\nexit /b 0\r\n",
+    "install-macos.command": '#!/bin/bash\ncd "$(dirname "$0")"\necho "[${TRADUCTOR_UPDATE:-}]" > setup-ran.txt\n',
+}
+
+
+def test_an_update_whose_setup_fails_leaves_the_earlier_version(install, tmp_path):
+    target = tmp_path / "Traductor"
+    earlier = {**_app_files("26.0101.0000"), "only_in_the_earlier.py": "still needed by it\n"}
+    assert install(target, _make_download(tmp_path / "first.zip", earlier)).returncode == 0
+    (target / ".venv").mkdir()
+    (target / ".venv" / "library.txt").write_text("the environment")
+    before = _tree(target)
+    later = {**_app_files("26.0202.0000"), **_FAILS_THIS_TIME, "only_in_the_later.py": "\n"}
+
+    result = install(target, _make_download(tmp_path / "second.zip", later), setup=True)
+
+    assert result.returncode == 7
+    assert _tree(target) == before
+    assert "26.0101.0000 is back" in result.stdout + result.stderr
+
+
+def test_an_update_that_works_leaves_nothing_of_the_earlier_version(install, tmp_path):
+    target = tmp_path / "Traductor"
+    assert install(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000"))).returncode == 0
+    later = {**_app_files("26.0202.0000"), **_WORKS}
+
+    result = install(target, _make_download(tmp_path / "second.zip", later), setup=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(path.name for path in target.iterdir()) == sorted(
+        {name.split("/")[0] for name in later} | {".traductor-install", "setup-ran.txt"}
+    )
+    assert (target / "setup-ran.txt").read_text().strip() == "[]"  # run by hand: it may ask and wait
+
+
+@contextmanager
+def _open_traductor(version: str) -> Iterator[tuple[str, list[str]]]:
+    """A Traductor that answers at its address, and what it was asked."""
+    asked: list[str] = []
+
+    class Traductor(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(f"{self.command} {self.path}")
+            body = f'{{"status": "ok", "version": "{version}"}}'.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Traductor) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_port}", asked
+        server.shutdown()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_the_app_updates_itself_with_nothing_to_answer(tmp_path, monkeypatch):
+    target = tmp_path / "Traductor"
+    assert _run_windows(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000"))).returncode == 0
+    later = _make_download(tmp_path / "second.zip", {**_app_files("26.0202.0000"), **_WORKS})
+
+    with _open_traductor("26.0202.0000") as (address, asked):
+        monkeypatch.setenv("TRADUCTOR_ADDRESS", address)
+        result = _run_windows(target, later, setup=True, update=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "setup-ran.txt").read_text().strip() == "[1]"  # told that nobody is there to answer
+    assert asked == ["GET /health"]  # its window stays until the new version is open
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_an_update_that_fails_opens_the_earlier_version_again(tmp_path):
+    # The earlier version here is a stand-in that writes down how it was opened.
+    target = tmp_path / "Traductor"
+    stand_in = (
+        "import pathlib, sys\n"
+        "pathlib.Path('opened.tmp').write_text(' '.join(sys.argv[1:]))\n"
+        "pathlib.Path('opened.tmp').rename('opened.txt')\n"
+    )
+    earlier = {**_app_files("26.0101.0000"), "traductor/__main__.py": stand_in}
+    assert _run_windows(target, _make_download(tmp_path / "first.zip", earlier)).returncode == 0
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(target / ".venv")], check=True, timeout=60)
+    later = _make_download(tmp_path / "second.zip", {**_app_files("26.0202.0000"), **_FAILS_THIS_TIME})
+
+    result = _run_windows(target, later, setup=True, update=True)
+
+    assert result.returncode == 7
+    deadline = time.monotonic() + 15
+    while not (target / "opened.txt").exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert (target / "opened.txt").read_text() == "--update-failed"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_an_update_that_stops_unexpectedly_says_so_and_ends(tmp_path):
+    target = tmp_path / "Traductor"
+    assert _run_windows(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000"))).returncode == 0
+    before = _tree(target)
+
+    result = _run_windows(target, tmp_path / "removed-meanwhile.zip", setup=True, update=True)
+
+    assert result.returncode == 1
+    assert "ERROR: The update stopped" in result.stdout
+    assert _tree(target) == before
+
+
+@pytest.mark.skipif(_bash() is None, reason="no shell to run the macOS installer")
+def test_macos_the_app_updates_itself_and_is_not_closed_by_it(tmp_path, monkeypatch):
+    # There the window that says so is the app's own, and it is the app that waits for the installer.
+    target = tmp_path / "Traductor"
+    assert _run_macos(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000")), tmp_path).returncode == 0
+    stopped = _stand_in_pkill(tmp_path, monkeypatch)
+    monkeypatch.setenv("TRADUCTOR_UPDATE", "1")
+    later = _make_download(tmp_path / "second.zip", {**_app_files("26.0202.0000"), **_WORKS})
+
+    with _open_traductor("26.0101.0000") as (address, asked):
+        result = _run_macos(target, later, tmp_path, setup=True, address=address)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "setup-ran.txt").read_text().strip() == "[1]"
+    assert not stopped.exists() and asked == []
+
+
+def test_the_real_setups_wait_for_nobody_when_the_app_updates_itself():
+    windows = (REPO_ROOT / "install-windows.bat").read_text(encoding="utf-8").splitlines()
+    waiting = [line.strip() for line in windows if re.search(r"(^|\s)(pause|timeout /t)\b", line)]
+    assert waiting and all(line.startswith("if not defined TRADUCTOR_UPDATE ") for line in waiting)
+
+    # Installing BlackHole asks for the Mac's password: only by hand.
+    macos = (REPO_ROOT / "install-macos.command").read_text(encoding="utf-8")
+    assert macos.index('if [ -n "${TRADUCTOR_UPDATE:-}" ]') < macos.index("brew install --cask blackhole-2ch ||")
