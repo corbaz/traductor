@@ -16,7 +16,7 @@ Branch: `feat/auto-update` (from `main` at `6b05240`) | Delivery: fast-forward `
 - [x] **T1** (S1, S4) | Route: inline | The installers put the earlier version back when they fail, and have a way to be run by the app: `installer/`, `install-windows.bat`, `install-macos.command`. Commit `e3271b1`. Risk: item 5.
 - [x] **T2** (S1, S3, S4, S5) | Route: inline | The app: looking for the version, preparing and trying it, the window, handing over. Risk: item 5.
 - [x] **T3** (S2) | Route: inline | The extension: reloads once for each version, and its page scripts take over from earlier ones.
-- [ ] **T4** (S1 to S5) | Route: inline | A real update on Windows from an installed copy, README, CI, publication.
+- [x] **T4** (S1 to S5) | Route: inline | A real update on Windows from an installed copy, README, CI, publication.
 
 ## Log
 
@@ -29,3 +29,4 @@ Branch: `feat/auto-update` (from `main` at `6b05240`) | Delivery: fast-forward `
 - **L7** Known limits: the new version comes from the tip of `main`, as with the installer run by hand, so whoever can push there reaches every installed copy; an update cut short in the instant the names change, or while the libraries are being replaced, needs the installer run once more; and none of it has been run on a real Mac.
 - **L8** (2026-12-26, native review of `770aa10..b3b6668`, lenses resilience and reliability: approved; verifier's recheck: libraries and untried versions fixed, one instant left). Corrected in the commit that brings this line, tests seen failing first: the earlier version is thrown away under another name (`.discarded`), so that what is left of it after a cut is never taken for a whole version; on Windows, libraries that cannot be put back are said; the test of the installer's sign no longer depends on what else is running.
 - **L9** (2026-12-26, native review of `b3b6668..1203cfc`: approved). Its two remarks corrected in the commit that brings this line, with a test seen failing on both systems: what is left of a discarded version and cannot be removed yet is in nobody's way. Found on the way and fixed: `test_browser_authenticated_captions_endpoint...` failed one time in six, because it looked before its simulated browser had heard the answer; 25 runs in a row pass.
+- **L10** (2026-12-26, native review of `1203cfc..4dacc55`: approved, three suggestions). Whole suite on Windows with Git's bash for the macOS installer and app: 987 passed, 8 that need macOS itself skipped. One more real update on this PC with the final installers: the new version open in 16 s, nothing left behind. Published on `main` with this line. Next: the user runs the installer once more on the Mac, which has a version from before this.
