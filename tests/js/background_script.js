@@ -153,6 +153,12 @@ const youtube = (id, mutedInfo) => ({ id, url: "https://www.youtube.com/watch?v=
   check("an_extension_that_reloading_does_not_update_is_not_reloaded_without_end", first === 1 && again === 0,
     JSON.stringify({ first, again }));
   check("it_is_tried_again_for_the_next_version", later === 1, later);
+  const awake = { extension: "26.1220.1200", app: "26.1220.1345", kept: { reloadedFor: "26.1220.1345" } };
+  const same_worker = load({}, awake);
+  await same_worker.tick();
+  awake.app = "26.1221.0900"; // the app was updated while the extension's script stayed awake
+  const next = await same_worker.tick();
+  check("so_it_is_when_the_script_has_not_ended_in_between", next === 1, next);
 
   process.stdout.write(JSON.stringify(checks));
 })();

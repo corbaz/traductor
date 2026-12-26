@@ -192,6 +192,15 @@ def test_libraries_that_cannot_be_brought_leave_all_as_it_was(published, tmp_pat
         _prepare(folder, tmp_path)
 
 
+def test_without_uv_new_libraries_are_not_put_in_place_untried(published, tmp_path, monkeypatch):
+    folder = _installed(tmp_path / "Traductor", _app(HERE))
+    published(_app(LATER, **{"uv.lock": "something else\n"}))
+    monkeypatch.setattr(self_update, "_uv", lambda: None)
+
+    with pytest.raises(UpdateError, match="uv was not found.*installer"):
+        _prepare(folder, tmp_path)
+
+
 def test_a_download_that_is_not_newer_after_all_is_no_update(published, tmp_path):
     folder = _installed(tmp_path / "Traductor", _app(HERE))
     published(_app(HERE))
@@ -389,6 +398,25 @@ def test_not_now_opens_this_version_at_once(window, how):
     assert time.monotonic() - started < 3
 
 
+def test_its_window_closed_while_installing_how_it_ends_still_counts(window, tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from traductor.ui.update_window import UpdateWindow
+
+    (tmp_path / "update.log").write_text("ERROR: The disk is full.\n")
+
+    class _Closed(_Installer):
+        def poll(self) -> int | None:
+            for view in QApplication.topLevelWidgets():
+                if isinstance(view, UpdateWindow):
+                    view.close()
+            return super().poll()
+
+    outcome, _ = window(LATER, installer=_Closed(1))
+
+    assert not outcome.ends_here and "The disk is full." in outcome.problem
+
+
 def test_once_it_is_being_installed_it_cannot_be_sent_away(window):
     seen: list[bool] = []
 
@@ -421,7 +449,8 @@ def opening(monkeypatch):
     monkeypatch.setattr(os, "environ", dict(os.environ))  # what one Traductor leaves for the next ends with the test
     monkeypatch.setattr(sys, "platform", "win32")
 
-    def open_it(arguments: list[str], installed: bool = True, outcome=update_window.Outcome()):
+    def open_it(arguments: list[str], installed: bool = True, outcome=update_window.Outcome(), under_way: bool = False):
+        monkeypatch.setattr(entry, "another_under_way", lambda: under_way)
         for name in ("JsonConfigStore", "AudioRouteGuard", "create_os_audio_router"):
             monkeypatch.setattr(entry, name, MagicMock())
         monkeypatch.setattr(entry, "trust_the_computers_certificates", lambda: happened.append("trust") or True)
@@ -501,3 +530,22 @@ def test_on_a_mac_one_asked_to_open_minimized_is_not_updated_then(opening, monke
     _, happened, _ = opening(["--minimized"])
 
     assert happened == ["trust", "one", "open minimized"]
+
+
+def test_opened_again_while_it_is_being_updated_it_leaves_the_update_alone(opening):
+    code, happened, _ = opening([], under_way=True)
+
+    assert code == 0
+    assert happened == ["trust"]  # closes nobody, looks for nothing: the new version is about to open
+
+
+def test_the_version_the_installer_opens_does_open(opening, monkeypatch):
+    monkeypatch.setenv("TRADUCTOR_UPDATE", "1")  # the installer waits for it, and has not ended yet
+
+    _, happened, _ = opening([], under_way=True)
+
+    assert happened[-1] == "open"
+
+
+def test_nobody_is_updating_most_of_the_time():
+    assert self_update.another_under_way() is False

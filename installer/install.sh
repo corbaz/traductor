@@ -35,7 +35,8 @@ app_version() {
 # The app in folder $1, one name after another: not its environment, nor what this installer keeps
 # there. The trailing slash makes a folder reached through a link be looked into too.
 app_files() {
-  find "$1/" -mindepth 1 -maxdepth 1 ! -name .venv ! -name .traductor-install ! -name .previous -print0
+  find "$1/" -mindepth 1 -maxdepth 1 ! -name .venv ! -name .traductor-install \
+    ! -name .previous ! -name .leaving ! -name .next -print0
 }
 
 # Moves the app in folder $1 to folder $2.
@@ -47,21 +48,28 @@ move_app() {
 }
 
 # Puts the version that was in folder $1 back in its place and says so; without one, says nothing.
-# With "copied" as $2, what is in its place is the new version, whole or not.
+# Also the one an installer that was cut short had set aside: whole, in .previous, or in .leaving,
+# still on its way there.
 put_back() {
-  local previous="$1/.previous" entry
-  [ -n "$(ls -A "$previous" 2>/dev/null)" ] || return 0
-  if [ "${2:-}" = "copied" ]; then
+  local entry lost=" Traductor could not be put back as it was: it is in $1, in .previous or .leaving."
+  if [ -d "$1/.previous" ]; then
     while IFS= read -r -d '' entry; do
-      rm -rf "$entry"
+      rm -rf "$entry" || { echo "$lost"; return 0; }
     done < <(app_files "$1")
+    mv "$1/.previous" "$1/.leaving" || { echo "$lost"; return 0; }
   fi
-  if move_app "$previous" "$1"; then
-    rm -rf "$previous"
-    echo " Traductor $(app_version "$1") is back."
-  else
-    echo " Traductor could not be put back as it was: what is missing is in $previous"
-  fi
+  [ -d "$1/.leaving" ] || return 0
+  move_app "$1/.leaving" "$1" || { echo "$lost"; return 0; }
+  rm -rf "$1/.leaving"
+  echo " Traductor $(app_version "$1") is back."
+}
+
+# Whether the versions in folders $1 and $2 need the same libraries.
+same_libraries() {
+  local name
+  for name in uv.lock .python-version; do
+    [ "$(cat "$1/$name" 2>/dev/null || true)" = "$(cat "$2/$name" 2>/dev/null || true)" ] || return 1
+  done
 }
 
 # Everything runs from one function called on the last line, so a download cut short runs nothing.
@@ -154,21 +162,28 @@ main() {
 
   mkdir -p "$install_dir"
   echo "Traductor is installed in this folder by its installer." > "$marker"
-  # Everything of the earlier version goes aside until the new one is set up, except the
-  # environment, which takes long to build.
-  local previous="$install_dir/.previous" back
-  rm -rf "$previous"
-  mkdir "$previous"
-  if ! move_app "$install_dir" "$previous"; then
+  # The new version is copied beside the earlier one first, so that taking its place is only a change
+  # of names. The earlier one goes aside until the new one is set up, except the environment, which
+  # takes long to build.
+  local previous="$install_dir/.previous" leaving="$install_dir/.leaving" next="$install_dir/.next" back
+  put_back "$install_dir" >/dev/null
+  rm -rf "$next"
+  if ! { mkdir "$next" && cp -R "$root"/. "$next"/; }; then
+    rm -rf "$next"
+    stop_install "The files could not all be copied into $install_dir. Free some space, then run the installer again."
+  fi
+  local moved=1
+  if [ -n "$(app_files "$install_dir" | tr -d '\0')" ]; then
+    { mkdir "$leaving" && move_app "$install_dir" "$leaving" && mv "$leaving" "$previous"; } || moved=0
+  fi
+  if [ "$moved" -eq 0 ] || ! move_app "$next" "$install_dir"; then
     back="$(put_back "$install_dir")"
+    rm -rf "$next"
     stop_install "The files in $install_dir could not all be replaced.$back Close Traductor and run the installer again."
   fi
-  if ! cp -R "$root"/. "$install_dir"/; then
-    back="$(put_back "$install_dir" copied)"
-    stop_install "The files could not all be copied into $install_dir.$back Free some space or close Traductor, then run the installer again."
-  fi
+  rm -rf "$next"
 
-  local version code=0
+  local version code=0 same=1
   version="$(app_version "$install_dir")"
   echo "Traductor $version is in $install_dir"
 
@@ -177,7 +192,12 @@ main() {
     bash "$install_dir/install-macos.command" || code=$?
   fi
   if [ "$code" -ne 0 ]; then
-    back="$(put_back "$install_dir" copied)"
+    [ ! -d "$previous" ] || same_libraries "$previous" "$install_dir" || same=0
+    back="$(put_back "$install_dir")"
+    if [ "$same" -eq 0 ]; then
+      (export PATH="$PATH:$HOME/.local/bin" && cd "$install_dir" && uv sync --python 3.12) \
+        || echo "Its libraries could not be put back."
+    fi
     echo "ERROR: Traductor $version could not be set up.$back" >&2
     exit "$code"
   fi

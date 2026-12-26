@@ -80,6 +80,7 @@ class UpdateWindow(QWidget):
         self.not_now = QPushButton("Not now")
         self.not_now.setToolTip(f"Open Traductor {APP_VERSION}; it is updated the next time")
         self.not_now.clicked.connect(self.close)
+        self._installing = False
 
         names = QVBoxLayout()
         names.setSpacing(2)
@@ -128,7 +129,8 @@ class UpdateWindow(QWidget):
         self.activateWindow()
 
     def installing(self) -> None:
-        """From here on it goes on by itself, whatever becomes of this window."""
+        """From here on there is no going back. Closed, this window goes; the update goes on."""
+        self._installing = True
         self.step.setText("Traductor opens by itself when it is ready.")
         policy = self.not_now.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
@@ -136,7 +138,8 @@ class UpdateWindow(QWidget):
         self.not_now.hide()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
-        self.sent_away.emit()
+        if not self._installing:
+            self.sent_away.emit()
         super().closeEvent(event)
 
 
@@ -203,8 +206,7 @@ def update_before_opening(app: QApplication, version: str | None) -> Outcome:
 
     def _on_sent_away() -> None:
         sent_away.set()
-        # Once it is being installed there is no going back: this one ends, and the new one opens.
-        _end(Outcome(ends_here=bool(installer)))
+        _end(Outcome())
 
     watch = QTimer()
     watch.timeout.connect(_look_at_the_installer)

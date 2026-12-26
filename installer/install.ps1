@@ -51,16 +51,20 @@ function Get-Version([string]$dir) {
 # The app in the folder: not its environment, nor what this installer keeps there.
 function Get-AppFiles {
     Get-ChildItem -LiteralPath $InstallDir -Force |
-        Where-Object { $_.Name -notin '.venv', '.traductor-install', '.previous' }
+        Where-Object { $_.Name -notin '.venv', '.traductor-install', '.previous', '.leaving', '.next' }
 }
 
-# Puts the version that was there back in its place and says so; without one, says nothing.
-function Restore-Previous([switch]$Copied) {
-    if (-not (Get-ChildItem -LiteralPath $previous -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) { return '' }
+# Puts the version that was there back in its place and says so; without one, says nothing. Also
+# the one an installer that was cut short had set aside: whole, in $previous, or still $leaving.
+function Restore-Previous {
     try {
-        if ($Copied) { Get-AppFiles | Remove-Item -Recurse -Force }
-        Get-ChildItem -LiteralPath $previous -Force | Move-Item -Destination $InstallDir -Force
-        Remove-Item -LiteralPath $previous -Recurse -Force
+        if (Test-Path -LiteralPath $previous) {
+            Get-AppFiles | Remove-Item -Recurse -Force
+            Rename-Item -LiteralPath $previous -NewName (Split-Path $leaving -Leaf)
+        }
+        if (-not (Test-Path -LiteralPath $leaving)) { return '' }
+        Get-ChildItem -LiteralPath $leaving -Force | Move-Item -Destination $InstallDir -Force
+        Remove-Item -LiteralPath $leaving -Recurse -Force
         return " Traductor $(Get-Version $InstallDir) is back."
     } catch {
         return " Traductor could not be put back as it was ($($_.Exception.Message))."
@@ -72,6 +76,30 @@ if ($Update) { . (Join-Path $PSScriptRoot 'updating-window.ps1') }
 trap {
     if (-not $Update) { break }
     Stop-Install "The update stopped ($($_.Exception.Message))."
+}
+
+function Test-SameLibraries([string]$one, [string]$other) {
+    foreach ($name in 'uv.lock', '.python-version') {
+        $said = foreach ($dir in $one, $other) {
+            $file = Join-Path $dir $name
+            if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { '' }
+        }
+        if ($said[0] -ne $said[1]) { return $false }
+    }
+    return $true
+}
+
+# The new version was put in place and does not work: the one before it is back, with its libraries.
+function Undo-Install([string]$problem, [int]$code = 1) {
+    $same = -not (Test-Path -LiteralPath $previous) -or (Test-SameLibraries $previous $InstallDir)
+    $back = Restore-Previous
+    if (-not $same) {
+        $env:PATH = "$env:PATH;$env:USERPROFILE\.local\bin"
+        Push-Location -LiteralPath $InstallDir
+        try { & uv sync --python 3.12 } catch { Write-Host "Its libraries could not be put back ($($_.Exception.Message))." }
+        Pop-Location
+    }
+    Stop-Install "$problem$back" $code
 }
 
 function Test-TraductorTree([string]$dir) {
@@ -88,8 +116,11 @@ Write-Host '============================================================'
 $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
 # Written before anything is removed, so an install stopped half way is still known as ours.
 $marker = Join-Path $InstallDir '.traductor-install'
-# The version that was there, kept until the new one is set up.
+# The version that was there: on its way out, and then whole, until the new one is open. The new one
+# is copied beside it first, so that taking its place is only a change of names.
+$leaving = Join-Path $InstallDir '.leaving'
 $previous = Join-Path $InstallDir '.previous'
+$next = Join-Path $InstallDir '.next'
 
 # Only an empty folder or an earlier install (a folder holding the marker) is written over.
 if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -First 1)) {
@@ -102,6 +133,8 @@ if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -LiteralPath $Insta
 }
 
 if ($Update) {
+    # Held until this ends: a Traductor opened meanwhile sees it, and leaves the update alone.
+    $underWay = New-Object Threading.Mutex($true, 'Local\TraductorUpdate')
     $env:TRADUCTOR_UPDATE = '1'  # for the setup: it waits for no key
     [Console]::OutputEncoding = [Text.Encoding]::UTF8  # what is said here goes to a file
     Show-UpdatingWindow (Get-Version $InstallDir) (Get-Version (Split-Path $PSScriptRoot))
@@ -159,18 +192,29 @@ try {
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     Set-Content -LiteralPath $marker -Value 'Traductor is installed in this folder by its installer.' -Encoding ASCII
-    $copied = $false
+    [void](Restore-Previous)
     try {
-        # Everything of the earlier version goes aside, except the environment, which takes long to build.
-        if (Test-Path -LiteralPath $previous) { Remove-Item -LiteralPath $previous -Recurse -Force }
-        New-Item -ItemType Directory -Path $previous | Out-Null
-        Get-AppFiles | Move-Item -Destination $previous
-        $copied = $true
-        Get-ChildItem -LiteralPath $root -Force |
-            Copy-Item -Destination $InstallDir -Recurse -Force
+        if (Test-Path -LiteralPath $next) { Remove-Item -LiteralPath $next -Recurse -Force }
+        New-Item -ItemType Directory -Path $next | Out-Null
+        Get-ChildItem -LiteralPath $root -Force | Copy-Item -Destination $next -Recurse -Force
     } catch {
         $problem = $_.Exception.Message
-        $back = Restore-Previous -Copied:$copied
+        Remove-Item -LiteralPath $next -Recurse -Force -ErrorAction SilentlyContinue
+        Stop-Install "The files could not all be copied into $InstallDir ($problem). Free some space, then run the installer again."
+    }
+    try {
+        # Everything of the earlier version goes aside, except the environment, which takes long to build.
+        if (Get-AppFiles) {
+            New-Item -ItemType Directory -Path $leaving | Out-Null
+            Get-AppFiles | Move-Item -Destination $leaving
+            Rename-Item -LiteralPath $leaving -NewName (Split-Path $previous -Leaf)
+        }
+        Get-ChildItem -LiteralPath $next -Force | Move-Item -Destination $InstallDir
+        Remove-Item -LiteralPath $next -Recurse -Force
+    } catch {
+        $problem = $_.Exception.Message
+        $back = Restore-Previous
+        Remove-Item -LiteralPath $next -Recurse -Force -ErrorAction SilentlyContinue
         Stop-Install "The files in $InstallDir could not all be replaced ($problem).$back Close Traductor and any window or program using that folder, then run the installer again."
     }
 } finally {
@@ -189,10 +233,9 @@ Write-Host '[3/3] Setting up (the first time this downloads Python and the libra
 # Called by PowerShell itself: through "cmd /c" a folder named with & or ( ) loses its quotes.
 & (Join-Path $InstallDir 'install-windows.bat')
 $code = $LASTEXITCODE
-if ($code -ne 0) {
-    $back = Restore-Previous -Copied
-    Stop-Install "Traductor $version could not be set up.$back" $code
+if ($code -ne 0) { Undo-Install "Traductor $version could not be set up." $code }
+if ($Update -and -not (Wait-ForTraductor $version $environment)) {
+    Undo-Install "Traductor $version did not stay open on this computer."
 }
 Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue
-if ($Update) { Wait-ForTraductor $version }
 Exit-Installer 0

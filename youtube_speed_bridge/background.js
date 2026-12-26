@@ -27,12 +27,13 @@ async function reloadForNewerApp(appVer) {
   reloadScheduled = true;
   try {
     const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
-    if (reloadedFor === appVer) {
+    if (reloadedFor !== appVer) {
+      await chrome.storage.local.set({ reloadedFor: appVer });
+      setTimeout(() => chrome.runtime.reload(), 350);
       return;
     }
-    await chrome.storage.local.set({ reloadedFor: appVer });
-    setTimeout(() => chrome.runtime.reload(), 350);
   } catch (_e) {}
+  reloadScheduled = false;
 }
 
 let lastState = {

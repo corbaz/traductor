@@ -52,7 +52,8 @@ function Show-UpdatingWindow([string]$from, [string]$to) {
             $window.Add_Loaded({  # its size is known, and it has not been seen yet
                 $area = [Windows.SystemParameters]::WorkArea
                 $window.Left = $area.Left + [Math]::Floor(($area.Width - $window.ActualWidth) / 2)
-                $window.Top = $area.Top + [Math]::Floor(($area.Height - $window.ActualHeight) / 2)
+                $unseen = ($window.ActualWidth - 420) / 2  # Windows' own border: at the sides and below, not above
+                $window.Top = $area.Top + [Math]::Floor(($area.Height - $window.ActualHeight + $unseen) / 2)
             })
             $window.Add_ContentRendered({ $updating.Shown = $true })
             # Left open, the window would keep the installer from ending.
@@ -79,11 +80,13 @@ function Close-UpdatingWindow {
     if ($script:updatingWork) { [void]$script:updatingWork.AsyncWaitHandle.WaitOne(3000) }
 }
 
-# Until the new version answers at its address and its own window is there, or 30 seconds.
-function Wait-ForTraductor([string]$version) {
+# Until the new version answers at its address and its own window is there. False if it ended without
+# answering: no program of its environment, $environment, is open. One that is only slow is left be.
+function Wait-ForTraductor([string]$version, [string]$environment) {
     $address = $env:TRADUCTOR_ADDRESS
     if (-not $address) { $address = 'http://127.0.0.1:18765' }
     $until = [DateTime]::Now.AddSeconds(30)
+    $seen = [DateTime]::Now
     while ([DateTime]::Now -lt $until) {
         try {
             $asked = [Net.WebRequest]::Create("$address/health")
@@ -95,10 +98,16 @@ function Wait-ForTraductor([string]$version) {
                 while (-not (Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'Traductor*' }) -and [DateTime]::Now -lt $until) {
                     Start-Sleep -Milliseconds 100
                 }
-                return
+                return $true
             }
         } catch { }
+        if (Get-Process -Name pythonw -ErrorAction SilentlyContinue | Where-Object { "$($_.Path)".StartsWith($environment, [StringComparison]::OrdinalIgnoreCase) }) {
+            $seen = [DateTime]::Now
+        } elseif (([DateTime]::Now - $seen).TotalSeconds -gt 4) {
+            return $false
+        }
         Start-Sleep -Milliseconds 200
     }
     Write-Host "Traductor $version was opened and has not answered yet."
+    return $true
 }

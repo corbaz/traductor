@@ -33,6 +33,7 @@ CHECKS = [
     "the_extension_stays_for_an_older_app",
     "an_extension_that_reloading_does_not_update_is_not_reloaded_without_end",
     "it_is_tried_again_for_the_next_version",
+    "so_it_is_when_the_script_has_not_ended_in_between",
 ]
 
 

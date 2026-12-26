@@ -16,7 +16,7 @@ from traductor.application.headset_matcher import (
     match_headset_profiles,
 )
 from traductor.application.model_manager import LocalModelManager
-from traductor.application.self_update import Search, installed_folder, why_it_failed
+from traductor.application.self_update import Search, another_under_way, installed_folder, why_it_failed
 from traductor.application.single_instance import ensure_single_traductor_instance
 
 
@@ -108,6 +108,11 @@ def main(argv: list[str] | None = None) -> int:
             " connections the online voices and the captions may not be reached.",
             file=sys.stderr,
         )
+
+    # The one the installer itself opens is told so in its environment.
+    opened_by_hand = os.environ.get("TRADUCTOR_UPDATE") != "1"
+    if opened_by_hand and installed_folder() is not None and another_under_way():
+        return 0  # the new version is about to open by itself
 
     # Left for the version an update opens after this one: the installer hands down the environment.
     minimized = args.minimized or os.environ.get("TRADUCTOR_MINIMIZED") == "1"

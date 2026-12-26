@@ -625,3 +625,83 @@ def test_the_real_setups_wait_for_nobody_when_the_app_updates_itself():
     # Installing BlackHole asks for the Mac's password: only by hand.
     macos = (REPO_ROOT / "install-macos.command").read_text(encoding="utf-8")
     assert macos.index('if [ -n "${TRADUCTOR_UPDATE:-}" ]') < macos.index("brew install --cask blackhole-2ch ||")
+
+
+@pytest.mark.parametrize("cut", ["while the earlier files were leaving", "while the new ones were coming"])
+def test_an_update_cut_short_loses_nothing_even_if_the_next_one_fails(install, tmp_path, cut):
+    # The computer was turned off half way: what was set aside is the only whole version there is.
+    target = tmp_path / "Traductor"
+    earlier = {**_app_files("26.0101.0000"), "only_in_the_earlier.py": "still needed by it\n"}
+    assert install(target, _make_download(tmp_path / "first.zip", earlier)).returncode == 0
+    before = _tree(target)
+    aside = target / (".leaving" if "leaving" in cut else ".previous")
+    aside.mkdir()
+    shutil.move(target / "src", aside / "src")
+    if aside.name == ".previous":
+        for path in [p for p in target.iterdir() if p.name not in (".traductor-install", ".previous")]:
+            shutil.move(path, aside / path.name)
+        (target / "src").mkdir()
+        (target / "only_in_the_later.py").write_text("")
+        (target / ".next").mkdir()
+
+    result = install(
+        target,
+        _make_download(tmp_path / "second.zip", {**_app_files("26.0202.0000"), **_FAILS_THIS_TIME}),
+        setup=True,
+    )
+
+    assert result.returncode == 7
+    assert _tree(target) == before
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_an_update_that_fails_puts_the_earlier_libraries_back_too(install, request, tmp_path, monkeypatch, changed):
+    target = tmp_path / "Traductor"
+    earlier = {**_app_files("26.0101.0000"), "uv.lock": "earlier\n", ".python-version": "3.12\n"}
+    assert install(target, _make_download(tmp_path / "first.zip", earlier)).returncode == 0
+    tools = tmp_path / "uv-tools"
+    tools.mkdir()
+    (tools / "uv.bat").write_text("@echo off\r\n(echo %*& type uv.lock)> uv-ran.txt\r\n")
+    (tools / "uv").write_text('#!/bin/bash\n{ echo "$*"; cat uv.lock; } > uv-ran.txt\n', newline="\n")
+    (tools / "uv").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    later = {**earlier, **_app_files("26.0202.0000"), **_FAILS_THIS_TIME, "uv.lock": "later\n" if changed else "earlier\n"}
+
+    result = install(target, _make_download(tmp_path / "second.zip", later), setup=True)
+
+    assert result.returncode == 7
+    ran = target / "uv-ran.txt"
+    assert ran.exists() == changed
+    if changed:
+        assert ran.read_text().split() == ["sync", "--python", "3.12", "earlier"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_a_new_version_that_ends_as_it_opens_gives_way_to_the_earlier_one(tmp_path, monkeypatch):
+    target = tmp_path / "Traductor"
+    assert _run_windows(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000"))).returncode == 0
+    before = _tree(target)
+    works_and_opens_nothing = {**_app_files("26.0202.0000"), "install-windows.bat": "@echo off\r\nexit /b 0\r\n"}
+    monkeypatch.setenv("TRADUCTOR_ADDRESS", "http://127.0.0.1:9")
+
+    result = _run_windows(target, _make_download(tmp_path / "second.zip", works_and_opens_nothing), setup=True, update=True)
+
+    assert result.returncode == 1
+    assert "did not stay open" in result.stdout and "26.0101.0000 is back" in result.stdout
+    assert _tree(target) == before
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows installer needs Windows")
+def test_windows_a_traductor_opened_meanwhile_is_told_that_it_is_being_updated(tmp_path, monkeypatch):
+    target = tmp_path / "Traductor"
+    assert _run_windows(target, _make_download(tmp_path / "first.zip", _app_files("26.0101.0000"))).returncode == 0
+    ask = "from traductor.application.self_update import another_under_way as a; print(a())"
+    setup = f'@echo off\r\nset "PYTHONPATH={REPO_ROOT / "src"}"\r\n"{sys.executable}" -c "{ask}" > "%~dp0told.txt"\r\nexit /b 0\r\n'
+    later = {**_app_files("26.0202.0000"), "install-windows.bat": setup}
+
+    with _open_traductor("26.0202.0000") as (address, _):
+        monkeypatch.setenv("TRADUCTOR_ADDRESS", address)
+        result = _run_windows(target, _make_download(tmp_path / "second.zip", later), setup=True, update=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "told.txt").read_text().strip() == "True"

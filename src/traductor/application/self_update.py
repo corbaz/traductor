@@ -56,6 +56,24 @@ def installed_folder(own_file: Path = Path(__file__)) -> Path | None:
     return None
 
 
+def another_under_way() -> bool:
+    """Whether an installer is at work on Traductor, on Windows, where opening it again is one click away.
+
+    On macOS the click goes to the Traductor.app that is open.
+    """
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    held = kernel.OpenMutexW(0x00100000, False, "Local\\TraductorUpdate")  # by installer/install.ps1
+    if not held:
+        return False
+    kernel.CloseHandle(ctypes.c_void_p(held))
+    return True
+
+
 def newer_version() -> str | None:
     """The version published, if it is later than this one. None too when that cannot be known."""
     try:
@@ -97,11 +115,11 @@ def prepare(folder: Path, workshop: Path, cancelled: Callable[[], bool]) -> NewV
     version = _version_in((root / "src" / "traductor" / "_version.py").read_text(encoding="utf-8"))
     if version is None or version <= APP_VERSION:
         return None
-    environment: Path | None = Path(sys.prefix)
+    environment = Path(sys.prefix)
     if not _same_libraries(root, folder):
-        environment = _bring_libraries(root, workshop / "environment", cancelled)
-    if environment is not None:
-        _try(root, environment, cancelled)
+        environment = workshop / "environment"
+        _bring_libraries(root, environment, cancelled)
+    _try(root, environment, cancelled)
     return NewVersion(version, root, download)
 
 
@@ -185,21 +203,19 @@ def _uv() -> str | None:
     return shutil.which("uv") or (str(own) if own.is_file() else None)
 
 
-def _bring_libraries(root: Path, environment: Path, cancelled: Callable[[], bool]) -> Path | None:
+def _bring_libraries(root: Path, environment: Path, cancelled: Callable[[], bool]) -> None:
     """Bring what the new version needs into an environment of its own, which takes long, with this one whole.
 
-    The setup then finds everything on this computer. Without uv there is nothing to bring it with:
-    the setup installs uv itself.
+    The setup then finds everything on this computer.
     """
     uv = _uv()
     if uv is None:
-        return None
+        raise UpdateError("The new version needs new libraries and uv was not found: run the installer once more.")
     env = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
     env["UV_PROJECT_ENVIRONMENT"] = str(environment)
     code, said = _run([uv, "sync", "--python", "3.12"], root, env, cancelled)
     if code != 0:
         raise UpdateError(f"What the new version needs could not be downloaded ({_last_line(said)}).")
-    return environment
 
 
 def _try(root: Path, environment: Path, cancelled: Callable[[], bool]) -> None:
