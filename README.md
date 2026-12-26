@@ -88,6 +88,8 @@ From then on it opens like any other app, with no Terminal: from the Apps menu, 
 
 **The browser extension, once per browser** — Chrome only lets an extension outside its store be added by hand. In the app's window click **Connect Browser** and follow its two steps: open `chrome://extensions`, turn on *Developer mode*, and drag in the `youtube_speed_bridge` folder the app shows. After that the extension updates itself whenever the app does.
 
+**On a company's network** — the offline models (the reader, the translator and the voices) are downloaded from Hugging Face the first time they are needed. A web filter such as Zscaler may refuse it, and then Traductor says so by its name. Whoever manages that computer or its network can allow `huggingface.co` and `*.hf.co`. Until then YouTube's own sound and its Spanish track work as always, from the pill; our voices and the live translation need the models.
+
 **What the installer will not touch** — a folder that is not empty and was not made by this installer (a copy of the app unzipped by hand included), and a Git checkout of this repository (there, run `install-windows.bat` or `install-macos.command` inside it). A download that is not the app changes nothing. An install or update stopped half way (a file in use, a full disk, a closed window) is put right by running the installer again. An update replaces everything in the install folder except the Python environment, so keep nothing of your own in it.
 
 ## Quick Start (from a checkout)
@@ -116,7 +118,7 @@ Or launch directly via:
 # Inspect detected headsets (speakers + microphone) and silent capture bridges
 uv run traductor --doctor
 
-# Pre-download and warm up all ~220 MB of local INT8/ONNX models
+# Pre-download and warm up the ~1.2 GB of local INT8/ONNX models
 uv run traductor --preload-models
 
 # Start directly minimized in the Windows System Tray / macOS Menu Bar

@@ -6,7 +6,7 @@ import platform
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QGuiApplication, QTextOption
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QShowEvent, QTextOption
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -212,21 +212,24 @@ class ControlPanelWindow(QWidget):
         # 3. Compact Browser Controls Guide + Live Status Card
         monitor_card = QFrame()
         monitor_card.setObjectName("Card")
-        monitor_card.setFixedHeight(88)
+        monitor_card.setMinimumHeight(88)
         mc_layout = QVBoxLayout(monitor_card)
         mc_layout.setContentsMargins(12, 8, 12, 8)
         mc_layout.setSpacing(3)
 
         self.status_label = QLabel(
-            "Ready — use the top-right bar on YouTube (▶ / ⏸ / ■ • EN → ES | ES → EN • Our dub | YouTube audio • Male / Female voice • Voices)"
+            "Ready — choose the sound, the voice and the direction in the bar on the YouTube video"
         )
         self.status_label.setObjectName("StatusLabel")
+        self.status_label.setWordWrap(True)
         self.en_preview_label = QLabel("EN: (controlled directly from your YouTube video)")
         self.en_preview_label.setObjectName("TranscriptEnLabel")
         self.en_preview_label.setWordWrap(False)
         self.es_preview_label = QLabel("ES: (translated voice plays directly in your headset)")
         self.es_preview_label.setObjectName("TranscriptEsLabel")
         self.es_preview_label.setWordWrap(False)
+        for line in (self.en_preview_label, self.es_preview_label):
+            line.setMinimumWidth(1)  # a long line does not make the card ask for more than the window
         mc_layout.addWidget(self.status_label)
         mc_layout.addWidget(self.en_preview_label)
         mc_layout.addWidget(self.es_preview_label)
@@ -556,6 +559,10 @@ class ControlPanelWindow(QWidget):
         self.error_card.hide()
         self._fit_height()
 
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._fit_height()  # until it is shown, the lines its texts take are not known
+
     def _fit_height(self) -> None:
         """Give or take the room its contents need, leaving the window's width as it is."""
         layout = self.layout()
@@ -570,6 +577,14 @@ class ControlPanelWindow(QWidget):
         )
         self.copy_error_btn.setText("Copied")
 
+    def _say(self, text: str) -> None:
+        """Show what is going on, whole: a text that takes other lines changes the window's height."""
+        label = self.status_label
+        before = label.heightForWidth(label.width())
+        label.setText(text)
+        if label.heightForWidth(label.width()) != before:
+            QTimer.singleShot(0, self._fit_height)  # once the card has taken the new text in
+
     def update_status(self, status: SessionStatus, message: str | None = None) -> None:
         controls_enabled = status in (SessionStatus.IDLE, SessionStatus.ERROR)
         self.headset_combo.setEnabled(controls_enabled)
@@ -578,9 +593,9 @@ class ControlPanelWindow(QWidget):
             self.clear_error()  # a new start: the last error is no longer what is going on
 
         if message:
-            self.status_label.setText(message)
+            self._say(message)
         else:
-            self.status_label.setText(f"Status: {status.value.capitalize()}")
+            self._say(f"Status: {status.value.capitalize()}")
 
     def update_translation_preview(
         self,
@@ -591,7 +606,7 @@ class ControlPanelWindow(QWidget):
         tgt_tag = "EN" if direction == "es_to_en" else "ES"
         self.en_preview_label.setText(_clamp_preview_line(src_tag, event.source_text))
         self.es_preview_label.setText(_clamp_preview_line(tgt_tag, event.translated_text))
-        self.status_label.setText(f"Translating live ({src_tag} → {tgt_tag})")
+        self._say(f"Translating live ({src_tag} → {tgt_tag})")
 
     def _refresh_detail_labels(self) -> None:
         profile = self.selected_headset()

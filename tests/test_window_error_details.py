@@ -46,6 +46,27 @@ def test_a_long_error_is_shown_whole_inside_the_window(window) -> None:
     assert window.height() >= height_before + window.error_card.height()
 
 
+def test_what_the_window_says_is_never_cut_at_its_side(window) -> None:
+    label = window.status_label
+
+    def _is_whole() -> bool:
+        QApplication.processEvents()
+        return label.wordWrap() and label.height() >= label.heightForWidth(label.width())
+
+    assert _is_whole()  # the text it opens with
+    window.update_status(SessionStatus.IDLE, "Ready")
+    assert _is_whole()
+    short = window.height()
+
+    window.update_status(SessionStatus.IDLE, "Output selected from YouTube: " + "a long name " * 20)
+    assert _is_whole()
+    assert window.height() > short
+
+    window.update_status(SessionStatus.IDLE, "Ready")
+    assert _is_whole()
+    assert window.height() == short
+
+
 def test_a_huge_error_scrolls_and_does_not_grow_the_window(window) -> None:
     window.show_error(LONG_ERROR)
     QApplication.processEvents()
