@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 
 from tests.simulated_video import SimulatedVideo
-from traductor.adapters.audio.dsp import speed_up_speech, trim_audio_silence
+from traductor.adapters.audio.dsp import speech_at_speed, trim_audio_silence
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.transcript_fetcher import (
     RawSubtitleCue,
@@ -50,7 +50,7 @@ def test_trim_silence_and_faster_speech_fit_exact_duration() -> None:
     assert 1.98 <= trimmed_sec <= 2.08
 
     # Compress 2.0s audio by 1.25x -> ~1.60s without NaNs or clipping
-    stretched = speed_up_speech(trimmed, sample_rate=sr, speed=1.25)
+    stretched = speech_at_speed(trimmed, sample_rate=sr, speed=1.25)
     stretched_sec = stretched.shape[0] / sr
     assert 1.52 <= stretched_sec <= 1.68
     assert not np.isnan(stretched).any()

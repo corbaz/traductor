@@ -1,8 +1,8 @@
-"""Our voice keeps up with a video that is played faster.
+"""Our voice goes at the speed of the video, faster or slower, at its own pitch.
 
-The pill's arrows take the video to twice its speed. The voice planned for the normal speed fell
-behind from 1.5x on and left whole sentences unsaid at 2x: above the normal speed it is played as
-fast as the video goes, at its own pitch.
+The pill's arrows take the video from a quarter of its speed to twice as fast. The voice planned for
+the normal speed fell behind from 1.5x on and left whole sentences unsaid at 2x, and ran ahead of
+the subtitles below 1x.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pytest
 
 from tests.simulated_video import SimulatedVideo
 from tests.test_audio_wish_follow import HEADSET, SINK, _Mt, _Router
-from traductor.adapters.audio.dsp import speed_up_speech
+from traductor.adapters.audio.dsp import speech_at_speed
 from traductor.adapters.persistence.config_store import JsonConfigStore
 from traductor.adapters.youtube.transcript_fetcher import RawSubtitleCue
 from traductor.application import youtube_prebuffer_orchestrator as orchestrator_module
@@ -41,24 +41,23 @@ def _pitch(samples: np.ndarray) -> float:
     return float(np.argmax(spectrum) * RATE / samples.size)
 
 
-# --- Faster at the same pitch -----------------------------------------------------------------
+# --- Faster or slower at the same pitch -------------------------------------------------------
 
 
-@pytest.mark.parametrize("speed", [1.1, 1.25, 1.5, 1.75, 2.0, 3.0])
-def test_speech_is_sped_up_to_the_exact_length_at_its_own_pitch(speed: float) -> None:
-    fast = speed_up_speech(_tone(4.0), RATE, speed)
+@pytest.mark.parametrize("speed", [0.25, 0.5, 0.75, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0])
+def test_speech_takes_the_exact_length_at_its_own_pitch(speed: float) -> None:
+    changed = speech_at_speed(_tone(4.0), RATE, speed)
 
-    assert fast.dtype == np.float32 and fast.ndim == 1
-    assert fast.size / RATE == pytest.approx(4.0 / speed, abs=0.03)
-    assert _pitch(fast) == pytest.approx(200.0, abs=2.0)
-    assert 0.3 < float(np.abs(fast).max()) <= 1.0  # as loud as it was
+    assert changed.dtype == np.float32 and changed.ndim == 1
+    assert changed.size / RATE == pytest.approx(4.0 / speed, rel=0.02)
+    assert _pitch(changed) == pytest.approx(200.0, abs=2.0)
+    assert 0.3 < float(np.abs(changed).max()) <= 1.0  # as loud as it was
 
 
-def test_speech_at_the_normal_speed_or_slower_is_left_as_it_is() -> None:
+def test_speech_at_the_normal_speed_is_left_as_it_is() -> None:
     voice = _tone(0.5)
-    for speed in (1.0, 0.5):
-        assert speed_up_speech(voice, RATE, speed) is voice
-    assert speed_up_speech(np.empty(0, dtype=np.float32), RATE, 2.0).size == 0
+    assert speech_at_speed(voice, RATE, 1.0) is voice
+    assert speech_at_speed(np.empty(0, dtype=np.float32), RATE, 2.0).size == 0
 
 
 # --- A whole dub ------------------------------------------------------------------------------
@@ -209,28 +208,30 @@ def test_every_sentence_of_a_real_talk_is_said_at_a_faster_speed(monkeypatch, tm
 
 def test_nothing_is_done_to_the_voice_at_the_normal_speed(monkeypatch, tmp_path: Path) -> None:
     def _never(*_a: object) -> np.ndarray:
-        raise AssertionError("the voice was sped up")
+        raise AssertionError("the voice was changed")
 
-    monkeypatch.setattr(orchestrator_module, "speed_up_speech", _never)
+    monkeypatch.setattr(orchestrator_module, "speech_at_speed", _never)
     said, speaker = _dub(monkeypatch, tmp_path, [(1.0, 4.0, 2.5), (5.0, 8.0, 2.5)], 1.0)
 
     assert [number for number, _ in said] == [0, 1]
     assert [sound.size / RATE for _, sound, _ in speaker.played] == pytest.approx([2.5 * UNHURRIED] * 2, abs=0.05)
 
 
-def test_a_slower_video_keeps_the_voice_at_its_own_pace(monkeypatch, tmp_path: Path) -> None:
-    said, speaker = _dub(monkeypatch, tmp_path, [(1.0, 4.0, 2.5), (5.0, 8.0, 2.5)], 0.5)
+@pytest.mark.parametrize("speed", [0.25, 0.5, 0.75, 1.25, 1.5, 1.75, 2.0])
+def test_at_every_speed_a_sentence_fills_the_same_stretch_of_the_video(
+    monkeypatch, tmp_path: Path, speed: float
+) -> None:
+    said, speaker = _dub(monkeypatch, tmp_path, [(1.0, 4.0, 2.5), (5.0, 8.0, 2.5)], speed)
 
     assert [number for number, _ in said] == [0, 1]
-    assert [sound.size / RATE for _, sound, _ in speaker.played] == pytest.approx([2.5 * UNHURRIED] * 2, abs=0.05)
+    assert [at for _, at in said] == pytest.approx([1.0, 5.0], abs=0.15)
+    on_the_video = [heard * speed for _, _, heard in speaker.played]
+    assert on_the_video == pytest.approx([2.5 * UNHURRIED] * 2, abs=0.1)
 
 
-@pytest.mark.parametrize(
-    ("before", "after", "rest_sec"),
-    [(1.0, 2.0, 4.5), (2.0, 1.0, 9.0)],  # nine seconds of the sentence are left when it changes
-)
+@pytest.mark.parametrize(("before", "after"), [(1.0, 2.0), (2.0, 1.0), (1.0, 1.25), (1.25, 0.75), (1.0, 0.25)])
 def test_a_speed_changed_in_the_middle_of_a_sentence_is_taken_at_once(
-    monkeypatch, tmp_path: Path, before: float, after: float, rest_sec: float
+    monkeypatch, tmp_path: Path, before: float, after: float
 ) -> None:
     def _change(video: _Video) -> None:
         video.speed = after
@@ -241,7 +242,8 @@ def test_a_speed_changed_in_the_middle_of_a_sentence_is_taken_at_once(
     assert [number for number, _ in said] == [0, 1]
     (_, _, first_heard), (_, rest, rest_heard), _last = speaker.played
     assert first_heard * before == pytest.approx(1.0, abs=0.2)
-    assert rest_heard == pytest.approx(rest.size / RATE) == pytest.approx(rest_sec, abs=0.3)
+    assert rest_heard == pytest.approx(rest.size / RATE)
+    assert rest_heard * after == pytest.approx(9.0, abs=0.3)  # what was left of it when it changed
 
 
 def test_a_speed_that_changes_and_comes_back_loses_nothing_of_the_sentence(monkeypatch, tmp_path: Path) -> None:
@@ -284,7 +286,7 @@ def test_a_voice_that_cannot_be_sped_up_is_still_said(monkeypatch, tmp_path: Pat
     def _broken(*_a: object) -> np.ndarray:
         raise RuntimeError("no such filter")
 
-    monkeypatch.setattr(orchestrator_module, "speed_up_speech", _broken)
+    monkeypatch.setattr(orchestrator_module, "speech_at_speed", _broken)
     told: list[str] = []
     said, speaker = _dub(
         monkeypatch, tmp_path, [(1.0, 4.0, 2.5), (8.0, 11.0, 2.5), (14.0, 17.0, 2.5)], 2.0, on_info=told.append
@@ -293,7 +295,7 @@ def test_a_voice_that_cannot_be_sped_up_is_still_said(monkeypatch, tmp_path: Pat
     assert [number for number, _ in said] == [0, 1, 2]
     assert len(speaker.played) == 3  # each in one go
     assert [text for text in told if "cannot" in text] == [
-        "Our voice cannot be played as fast as the video on this computer (no such filter)"
+        "Our voice cannot follow the speed of the video on this computer (no such filter)"
     ]  # once, not for every sentence
 
 
@@ -301,7 +303,7 @@ def test_a_voice_that_cannot_be_sped_up_is_planned_for_the_speed_of_the_video(mo
     def _broken(*_a: object) -> np.ndarray:
         raise RuntimeError("no such filter")
 
-    monkeypatch.setattr(orchestrator_module, "speed_up_speech", _broken)
+    monkeypatch.setattr(orchestrator_module, "speech_at_speed", _broken)
     dense = [(n * 3.0, n * 3.0 + 2.9, 2.8) for n in range(16)]
     _, speaker = _dub(monkeypatch, tmp_path, dense, 1.5)
 

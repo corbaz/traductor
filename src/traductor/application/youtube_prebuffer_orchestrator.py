@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 import threading
 import time
 
-from traductor.adapters.audio.dsp import speed_up_speech
+from traductor.adapters.audio.dsp import speech_at_speed
 from traductor.adapters.ml.glossary import extract_video_context
 from traductor.adapters.youtube.audio_track_transcriber import (
     YouTubeAudioTrackSession,
@@ -16,6 +16,7 @@ from traductor.adapters.youtube.audio_track_transcriber import (
     merge_rolling_cues,
 )
 from traductor.adapters.youtube.speed_bridge import YoutubeSpeedBridgeServer
+from traductor.adapters.youtube.subtitle_sentences import sentences_from_subtitles
 from traductor.adapters.youtube.transcript_fetcher import (
     RawSubtitleCue,
     SubtitleSegment,
@@ -82,6 +83,11 @@ _SPEAKER_SAMPLE_SEC = 45.0
 _SPEAKER_SECOND_LOOK_SEC = 60.0
 
 
+# How long YouTube is given to load the subtitles our voice is to read; later they are taken up in
+# the middle of the dub.
+_SUBTITLES_WAIT_SEC = 4.0
+
+
 def _clock_text(seconds: float) -> str:
     whole = max(0, int(seconds))
     return f"{whole // 60}:{whole % 60:02d}"
@@ -97,6 +103,48 @@ class _SameLanguage:
     def translate(self, text: str, source_lang: str = "es", target_lang: str = "es") -> str:
         del source_lang, target_lang
         return text
+
+
+class _TranslatorWhenNeeded:
+    """The app's translator, loaded for the first sentence it has to translate: subtitles that are
+    in Spanish already need none."""
+
+    def __init__(self, provider: Callable[[], TextTranslatorPort]) -> None:
+        self._provider = provider
+        self._loaded: TextTranslatorPort | None = None
+        self._terms: list[str] | None = None
+        self._lock = threading.Lock()
+
+    def set_extra_glossary(self, terms: list[str]) -> None:
+        with self._lock:
+            self._terms = list(terms)
+            self._tell_terms()
+
+    def _tell_terms(self) -> None:
+        if self._terms is not None and hasattr(self._loaded, "set_extra_glossary"):
+            self._loaded.set_extra_glossary(list(self._terms))  # type: ignore[union-attr]
+
+    def translate(self, text: str, source_lang: str = "en", target_lang: str = "es") -> str:
+        with self._lock:
+            if self._loaded is None:
+                self._loaded = self._provider()
+                self._tell_terms()
+        return self._loaded.translate(text, source_lang=source_lang, target_lang=target_lang)  # type: ignore[call-arg]
+
+
+@dataclass(frozen=True)
+class _VideoText:
+    """What a dub says of a video, and what comes with it."""
+
+    segments: list[SubtitleSegment]
+    ready_to_say: bool = False
+    """In the language of the dub already: the subtitles on the screen."""
+    terms: list[str] | None = None
+    """Names not to be translated, when the video's audio track told them."""
+    sound: YouTubeAudioTrackSession | None = None
+    """The video's audio track, to tell who speaks."""
+    rolling: tuple[YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float] | None = None
+    """The reading of the audio track to go on with as the video plays."""
 
 
 @dataclass(frozen=True)
@@ -180,7 +228,7 @@ class YoutubePreBufferOrchestrator:
         # Where the running dub's voice comes out; None while nothing is dubbed.
         self._output_device_id: str | None = None
         self._voice_volume_set: float | None = None
-        self._speed_up_failed = False  # this computer cannot speed our voice up: planned for as such
+        self._speed_change_failed = False  # this computer cannot change our voice's speed: plan
         self._voice_follows_bar = False  # only while a dub of ours holds the output
         self._playback_abort_event = threading.Event()
         self._transport_abort_reason = ""
@@ -189,6 +237,8 @@ class YoutubePreBufferOrchestrator:
         self._segments: list[SubtitleSegment] = []
         self._buffered: dict[int, BufferedDubChunk] = {}
         self._translated_texts: dict[tuple[int, int], str] = {}
+        # The subtitles on the screen our voice is reading, as the browser told them.
+        self._subtitles_read: list[RawSubtitleCue] | None = None
         self._current_video_sec = 0.0
         self._target_seg_idx = 0
         self._active_media_title = ""
@@ -328,7 +378,7 @@ class YoutubePreBufferOrchestrator:
             if rest.shape[0] == 0:
                 return heard_sec
             rest, speed = self._at_speed(rest, sample_rate, wanted_speed)
-            if self._speed_up_failed:
+            if self._speed_change_failed:
                 wanted_speed = 1.0
             # Kept once seen: what changed can be back as it was before the cut sound has closed,
             # and the rest of the sentence still has to be said.
@@ -371,23 +421,22 @@ class YoutubePreBufferOrchestrator:
                 return heard_sec
 
     def _voice_speed(self) -> float:
-        """How much faster our voice is played: as fast as a video above its normal speed. Under
-        it the voice keeps its own pace, which leaves it time to spare."""
-        return 1.0 if self._speed_up_failed else max(1.0, self._playback_rate())
+        """How fast our voice is played: as fast as the video, so it stays with the subtitles."""
+        return 1.0 if self._speed_change_failed else self._playback_rate()
 
     def _at_speed(self, samples: FloatAudio, sample_rate: int, speed: float) -> tuple[FloatAudio, float]:
-        """The samples at a speed, and the speed they are at: 1.0 when they cannot be sped up."""
-        if speed <= 1.0:
+        """The samples at a speed, and the speed they are at: 1.0 when it cannot be changed."""
+        if speed == 1.0:
             return samples, 1.0
         try:
-            faster = speed_up_speech(samples, sample_rate, speed)
+            changed = speech_at_speed(samples, sample_rate, speed)
         except Exception as exc:
             # Said late rather than not at all; the sentences after it are planned knowing it.
-            self._speed_up_failed = True
+            self._speed_change_failed = True
             if self._on_info:
-                self._on_info(f"Our voice cannot be played as fast as the video on this computer ({exc})")
+                self._on_info(f"Our voice cannot follow the speed of the video on this computer ({exc})")
             return samples, 1.0
-        return faster, (1.0 if faster is samples else speed)  # a tail too short is left as it is
+        return changed, (1.0 if changed is samples else speed)  # a tail too short is left as it is
 
     def _fetch_cues_browser_first(
         self,
@@ -859,6 +908,7 @@ class YoutubePreBufferOrchestrator:
                 self._segments = []
                 self._buffered = {}
                 self._translated_texts = {}
+                self._subtitles_read = None
                 self._active_video_id = None
                 self._audio_session = None
                 self._audio_frontier_sec = 0.0
@@ -936,25 +986,21 @@ class YoutubePreBufferOrchestrator:
                     f"Paused at {_clock_text(start_pos)} — loading {src_name} captions for '{label}'..."
                 )
 
-            raw_cues, pending_audio_terms, pending_asr_launch = self._load_sentences(
+            text = self._load_sentences(
                 query,
                 start_pos=start_pos,
                 hold_at=start_pos if bridge_connected else None,
                 expected_duration_sec=expected_dur,
             )
-            used_audio_track = pending_asr_launch is not None
+            pending_asr_launch = text.rolling
             _leave_if_stopped()
 
-            segments = (
-                self._cues_to_segments(raw_cues)
-                if used_audio_track
-                else coalesce_subtitle_cues(raw_cues)
-            )
+            segments = text.segments
             if not segments:
                 raise RuntimeError("No readable subtitle lines found in this video.")
 
-            if pending_asr_launch is not None:
-                speaker_pace = self._pace_for_speaker(pending_asr_launch[0], start_pos, _stopped)
+            if text.sound is not None:
+                speaker_pace = self._pace_for_speaker(text.sound, start_pos, _stopped)
                 _leave_if_stopped()
                 if speaker_pace is not None:
                     base_length_scale = speaker_pace
@@ -963,9 +1009,15 @@ class YoutubePreBufferOrchestrator:
             if self._on_info:
                 tgt_name = "English" if self._target_lang == "en" else "Spanish"
                 self._on_info(f"Loading local translator + {tgt_name} voice...")
-            mt = _SameLanguage() if self._source_lang == self._target_lang else self._mt_provider()
-            if used_audio_track:
-                self._apply_video_glossary(mt, pending_audio_terms)
+            mt: TextTranslatorPort = (
+                _SameLanguage()
+                if self._source_lang == self._target_lang
+                else _TranslatorWhenNeeded(self._mt_provider)
+            )
+            if text.ready_to_say:
+                self._keep_as_said(segments, start_gen)
+            elif text.terms is not None:
+                self._apply_video_glossary(mt, text.terms)
             else:
                 title_terms: list[str] = []
                 if clock is not None and clock.title:
@@ -1148,19 +1200,22 @@ class YoutubePreBufferOrchestrator:
         hold_at: float | None,
         expected_duration_sec: float | None = None,
         required: bool = True,
-    ) -> tuple[
-        list[RawSubtitleCue],
-        list[str],
-        tuple[YouTubeAudioTrackSession, SpeechRecognizerPort, list[RawSubtitleCue], float] | None,
-    ]:
-        """The video's text with its timing: ``(cues, glossary terms, rolling transcription to start)``.
+    ) -> _VideoText:
+        """What our voice is to say of the video, sentence by sentence, with its timing.
 
-        Full sentences read from the video's own audio track are preferred: they carry real
+        The subtitles the viewer reads come first: what is heard is what is read. Without them,
+        full sentences read from the video's own audio track are preferred: they carry real
         sentence boundaries, which caption cues (short rolling fragments) do not. Caption cues are
-        the fallback when the audio track cannot be had; the third value is ``None`` then.
+        the fallback when the audio track cannot be had.
         """
         audio_error: Exception | None = None
         self._sentences_video_sec = None
+        video_id = extract_youtube_video_id(query)
+        read = self._text_of_subtitles(self._subtitles_to_read(video_id, hold_at))
+        if read is not None:
+            return replace(read, sound=self._sound_of_the_video(query, hold_at))
+        if self._stop_event.is_set():
+            raise DubStopped("Stopped while waiting for the subtitles.")
         if (
             self._audio_transcriber is not None
             and self._asr_provider is not None
@@ -1174,12 +1229,17 @@ class YoutubePreBufferOrchestrator:
                     hold_at=hold_at,
                 )
                 if audio_cues:
+                    # They may have come while the audio was being read.
+                    read = self._text_of_subtitles(self._subtitles_shown(video_id))
+                    if read is not None:
+                        return replace(read, sound=audio_sess)
                     self._sentences_video_sec = float(audio_sess.duration_sec)
                     self._audio_frontier_sec = float(frontier_sec)
-                    return (
-                        audio_cues,
-                        list(audio_sess.protected_terms),
-                        (audio_sess, asr_engine, audio_cues, frontier_sec),
+                    return _VideoText(
+                        self._cues_to_segments(audio_cues),
+                        terms=list(audio_sess.protected_terms),
+                        sound=audio_sess,
+                        rolling=(audio_sess, asr_engine, audio_cues, frontier_sec),
                     )
             except DubStopped:
                 raise
@@ -1194,12 +1254,105 @@ class YoutubePreBufferOrchestrator:
                 raise
             cues = []
         if cues:
-            return cues, [], None
+            return _VideoText(coalesce_subtitle_cues(cues))
         if audio_error is not None:
             raise audio_error
         if required:
             raise RuntimeError("No readable subtitle lines found in this video.")
-        return [], [], None
+        return _VideoText([])
+
+    def _text_of_subtitles(self, shown: list[RawSubtitleCue] | None) -> _VideoText | None:
+        if shown is None:
+            return None
+        self._subtitles_read = shown
+        sentences = sentences_from_subtitles(shown)
+        return _VideoText(sentences, ready_to_say=True) if sentences else None
+
+    def _subtitles_to_read(
+        self, video_id: str | None, hold_at: float | None
+    ) -> list[RawSubtitleCue] | None:
+        """The subtitles on the screen in the language of the dub; None without any.
+
+        A page just opened is given a moment to load them. Switched off, they are not waited for.
+        """
+        shown = self._subtitles_shown(video_id)
+        if shown is not None or video_id is None or self._target_lang != "es":
+            return shown
+        ask = getattr(self._speed_bridge, "request_shown_subtitles", None)
+        if ask is None or getattr(self._speed_bridge, "subtitles_on", False) is not True:
+            return None
+        self._speed_bridge.set_hud_state(  # type: ignore[union-attr]
+            busy_message="Leyendo los subtítulos...",
+            hold_paused_at=hold_at,
+        )
+        deadline = time.monotonic() + _SUBTITLES_WAIT_SEC
+        while not self._stop_event.is_set():
+            left = deadline - time.monotonic()
+            shown = ask(video_id, "es", timeout_sec=min(0.5, max(0.0, left)))
+            if isinstance(shown, list) and shown:
+                return shown
+            if left <= 0.0 or self._speed_bridge.subtitles_on is not True:  # type: ignore[union-attr]
+                return None  # the player has none after all, or they were switched off
+            time.sleep(0.03)  # it answers at once when the tab is not there
+        return None
+
+    def _subtitles_shown(self, video_id: str | None) -> list[RawSubtitleCue] | None:
+        """The subtitles in the language of the dub that YouTube has loaded for this video."""
+        if video_id is None or self._target_lang != "es":
+            return None  # the subtitles are always in Spanish
+        look = getattr(self._speed_bridge, "shown_subtitles", None)
+        shown = look(video_id, "es") if look is not None else None
+        return shown if isinstance(shown, list) and shown else None
+
+    def _sound_of_the_video(self, query: str, hold_at: float | None) -> YouTubeAudioTrackSession | None:
+        """The video's audio track, when somebody wants to know who speaks. Never raises."""
+        if self._speaker_voice is None or not hasattr(self._audio_transcriber, "read_audio"):
+            return None
+        if self._speed_bridge is not None:
+            self._speed_bridge.set_hud_state(busy_message="Descargando el audio...", hold_paused_at=hold_at)
+        try:
+            return self._audio_transcriber.fetch_metadata_and_audio(  # type: ignore[union-attr]
+                query, source_lang=self._source_lang
+            )
+        except Exception:
+            return None  # the voice in use reads them
+
+    def _keep_as_said(self, segments: list[SubtitleSegment], video_gen: int) -> None:
+        """These sentences are said as they are: nothing is left to translate."""
+        self._translated_texts.update({(video_gen, seg.index): seg.english_text for seg in segments})
+
+    def _take_up_new_subtitles(self) -> bool:
+        """Subtitles that came to the screen after the dub began, or others than those being read,
+        are what our voice says from here on. Whether there were any."""
+        shown = self._subtitles_shown(self._active_video_id)
+        if shown is None or shown is self._subtitles_read:
+            return False
+        known, self._subtitles_read = self._subtitles_read, shown
+        if shown == known:
+            return False
+        sentences = sentences_from_subtitles(shown)
+        if not sentences:
+            return False
+        clock = self._query_clock(include_url=False)
+        with self._buffer_cond:
+            if clock is not None:
+                self._current_video_sec = clock.position_sec
+            self._video_generation += 1  # ends the reading of the audio and what was being prepared
+            self._audio_session = None
+            self._sentences_video_sec = None
+            self._segments = sentences
+            self._buffered = {}
+            self._translated_texts = {}
+            self._keep_as_said(sentences, self._video_generation)
+            # The one that is about to begin: those before it have been said, in other words.
+            now = self._current_video_sec
+            self._target_seg_idx = next(
+                (seg.index for seg in sentences if seg.start_sec >= now - 0.5), len(sentences)
+            )
+            self._buffer_cond.notify_all()
+        if self._on_info:
+            self._on_info("Our voice goes on with the subtitles on the screen.")
+        return True
 
     @staticmethod
     def _raw_cue_slot_for_segment(segments: list[SubtitleSegment], seg_idx: int) -> float:
@@ -1280,10 +1433,9 @@ class YoutubePreBufferOrchestrator:
         return 1.0
 
     def _planned_speed(self) -> float:
-        """The speed of the video a sentence of ours is placed for. Above the normal one the voice
-        is played as fast as the video, so it takes the place it takes at the normal speed."""
-        rate = self._playback_rate()
-        return rate if self._speed_up_failed else min(1.0, rate)
+        """The speed of the video a sentence of ours is placed for. The voice is played as fast as
+        the video, so it takes at any speed the place it takes at the normal one."""
+        return self._playback_rate() if self._speed_change_failed else 1.0
 
     def _fastest_video_speed(self) -> float:
         """How fast the video can be moving: the viewer's speed with some slack when the browser
@@ -1547,6 +1699,7 @@ class YoutubePreBufferOrchestrator:
             self._segments = []
             self._buffered = {}
             self._translated_texts = {}
+            self._subtitles_read = None
             self._target_seg_idx = 0
             self._current_video_sec = 0.0
             self._active_video_id = new_vid
@@ -1585,14 +1738,13 @@ class YoutubePreBufferOrchestrator:
 
         try:
             self._apply_video_glossary(mt, [])
-            raw_cues, audio_terms, pending_asr_launch = self._load_sentences(
-                new_url, start_pos=0.0, hold_at=0.0, required=False
-            )
-            used_audio_track = pending_asr_launch is not None
-            if used_audio_track:
-                self._apply_video_glossary(mt, audio_terms)
-
-            if not used_audio_track:
+            text = self._load_sentences(new_url, start_pos=0.0, hold_at=0.0, required=False)
+            pending_asr_launch = text.rolling
+            if text.ready_to_say:
+                self._keep_as_said(text.segments, my_gen)
+            elif text.terms is not None:
+                self._apply_video_glossary(mt, text.terms)
+            else:
                 clk_title = ""
                 clk_now = self._query_clock(include_url=False)
                 if clk_now is not None and clk_now.title:
@@ -1603,18 +1755,14 @@ class YoutubePreBufferOrchestrator:
                 self._apply_video_glossary(mt, title_terms)
                 self._refresh_glossary_async(new_url, mt, my_gen, title_terms)
 
-            new_segments = (
-                self._cues_to_segments(raw_cues)
-                if used_audio_track
-                else coalesce_subtitle_cues(raw_cues)
-            )
+            new_segments = text.segments
             if not new_segments or self._stop_event.is_set():
                 if self._on_info:
                     self._on_info("New video has no captions available.")
                 return False
 
-            if pending_asr_launch is not None:
-                speaker_pace = self._pace_for_speaker(pending_asr_launch[0], 0.0)
+            if text.sound is not None:
+                speaker_pace = self._pace_for_speaker(text.sound, 0.0)
                 if speaker_pace is not None:
                     speaker_tts = self._tts_provider()
                     with self._buffer_cond:
@@ -1711,6 +1859,11 @@ class YoutubePreBufferOrchestrator:
                     anchor_pos = 0.0
                     anchor_wall = time.monotonic()
                     last_pos = 0.0
+                continue
+
+            # 3. Say what the subtitles say from the moment there are some to read.
+            if self._take_up_new_subtitles():
+                paused_resume_state = None
                 continue
 
             if self._target_seg_idx >= len(self._segments):

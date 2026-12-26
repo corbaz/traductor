@@ -75,9 +75,9 @@ def trim_audio_silence(
     return np.ascontiguousarray(trimmed, dtype=np.float32)
 
 
-def speed_up_speech(samples: FloatAudio, sample_rate: int, speed: float) -> FloatAudio:
-    """The same speech said `speed` times faster, at its own pitch. Left as it is up to 1.0."""
-    if speed <= 1.0 or sample_rate <= 0 or samples.size == 0:
+def speech_at_speed(samples: FloatAudio, sample_rate: int, speed: float) -> FloatAudio:
+    """The same speech said `speed` times as fast, at its own pitch: slower under 1.0."""
+    if speed == 1.0 or speed <= 0.0 or sample_rate <= 0 or samples.size == 0:
         return samples
     import av
 
@@ -85,9 +85,14 @@ def speed_up_speech(samples: FloatAudio, sample_rate: int, speed: float) -> Floa
     source = graph.add_abuffer(
         format="flt", sample_rate=sample_rate, layout="mono", time_base=Fraction(1, sample_rate)
     )
+    last = source
+    while speed < 0.5:  # the slowest one filter goes: the rest is for the next one
+        half = graph.add("atempo", "0.5")
+        last.link_to(half)
+        last, speed = half, speed / 0.5
     tempo = graph.add("atempo", f"{speed:.4f}")
     sink = graph.add("abuffersink")
-    source.link_to(tempo)
+    last.link_to(tempo)
     tempo.link_to(sink)
     graph.configure()
 
@@ -103,6 +108,8 @@ def speed_up_speech(samples: FloatAudio, sample_rate: int, speed: float) -> Floa
         except (av.error.EOFError, av.error.BlockingIOError):
             break
     return np.concatenate(parts) if parts else samples
+
+
 def format_for_output_device(
     mono_samples: NDArray[np.generic],
     source_rate: int,
