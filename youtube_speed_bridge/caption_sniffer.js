@@ -1,17 +1,19 @@
 // Runs in YouTube's MAIN world at document_start.
-// Read-only observer of YouTube's own /api/timedtext responses: the app dubs from the captions in
-// the language the video is spoken in. It never touches the player or its subtitles.
-// The viewer reads YouTube's translation of those captions, so the answer observed is often a
-// translation: that one is never passed off as the source. The source is the same request
-// without its translation, and is fetched only when the app asks for it.
+// Read-only observer of YouTube's own /api/timedtext responses. It never touches the player or its
+// subtitles. What the viewer reads, often YouTube's translation of the video's captions, is what our
+// voice says: it is told to the app, marked as a translation, and never passed off as the source.
+// The source, the captions in the language the video is spoken in, is the same request without its
+// translation, and is fetched only when the app asks for it.
 
 (() => {
-  if (window.__traductorCaptionSnifferV4) {
+  if (window.__traductorCaptionSnifferV5) {
     return;
   }
-  window.__traductorCaptionSnifferV4 = true;
+  window.__traductorCaptionSnifferV5 = true;
 
   const captionCache = new Map();
+  // The subtitles last loaded for a video in a language, translated or not: what is read there.
+  const shownCache = new Map();
   // Where the captions of a video and language come from, as YouTube itself asked for them.
   const sourceUrls = new Map();
   const fetching = new Set();
@@ -124,6 +126,10 @@
     return [];
   }
 
+  function tell(videoId, lang, translated, cues) {
+    window.postMessage({ type: "TRADUCTOR_CAPTIONS_CAPTURED", videoId, lang, translated, cues }, "*");
+  }
+
   function handleCapturedTimedText(urlStr, bodyText) {
     try {
       const cues = parseTimedTextBody(bodyText);
@@ -136,22 +142,15 @@
         return;
       }
       const lang = normLang(u.searchParams.get("lang") || "en");
-      const translated = Boolean(u.searchParams.get("tlang"));
+      const translation = u.searchParams.get("tlang");
       u.searchParams.delete("tlang");
       sourceUrls.set(`${videoId}:${lang}`, u.href);
-      if (translated) {
-        return; // a translation of the captions, not the captions
+      const readIn = translation ? normLang(translation) : lang;
+      shownCache.set(`${videoId}:${readIn}`, { translated: Boolean(translation), cues });
+      if (!translation) {
+        captionCache.set(`${videoId}:${lang}`, cues);
       }
-      captionCache.set(`${videoId}:${lang}`, cues);
-      window.postMessage(
-        {
-          type: "TRADUCTOR_CAPTIONS_CAPTURED",
-          videoId,
-          lang,
-          cues
-        },
-        "*"
-      );
+      tell(videoId, readIn, Boolean(translation), cues);
     } catch (_e) {}
   }
 
@@ -208,9 +207,25 @@
     return origSend.apply(this, args);
   };
 
-  // The captions the app asks for, when YouTube only ever fetched their translation.
-  function fetchSource(key) {
-    const url = sourceUrls.get(key);
+  // Subtitles YouTube had loaded before this script was here (the extension was reloaded): the
+  // address it used, for them to be fetched once more.
+  function shownBefore(videoId, lang) {
+    try {
+      const found = performance
+        .getEntriesByType("resource")
+        .map((entry) => String(entry.name || ""))
+        .filter((name) => name.includes("/api/timedtext"))
+        .filter((name) => {
+          const asked = new URL(name, location.origin).searchParams;
+          return asked.get("v") === videoId && normLang(asked.get("tlang") || asked.get("lang")) === lang;
+        });
+      return found[found.length - 1] || "";
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function fetchOnce(key, url) {
     if (!url || fetching.has(key) || typeof origFetch !== "function") {
       return;
     }
@@ -237,19 +252,22 @@
     if (!targetVid) {
       return;
     }
-    const cached = captionCache.get(`${targetVid}:${targetLang}`);
-    if (cached && cached.length > 0) {
-      window.postMessage(
-        {
-          type: "TRADUCTOR_CAPTIONS_CAPTURED",
-          videoId: targetVid,
-          lang: targetLang,
-          cues: cached
-        },
-        "*"
-      );
+    const key = `${targetVid}:${targetLang}`;
+    if (event.data.shown) {
+      const shown = shownCache.get(key);
+      if (shown) {
+        tell(targetVid, targetLang, shown.translated, shown.cues);
+      } else {
+        fetchOnce(`shown:${key}`, shownBefore(targetVid, targetLang));
+      }
       return;
     }
-    fetchSource(`${targetVid}:${targetLang}`);
+    const cached = captionCache.get(key);
+    if (cached && cached.length > 0) {
+      tell(targetVid, targetLang, false, cached);
+      return;
+    }
+    // The captions themselves, when YouTube only ever fetched their translation.
+    fetchOnce(key, sourceUrls.get(key));
   });
 })();

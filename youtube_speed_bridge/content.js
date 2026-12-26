@@ -741,6 +741,13 @@
     };
   }
 
+  // Whether the viewer reads subtitles on this video, or is about to: not when they are switched
+  // off, nor when the player has none to show.
+  function subtitlesToRead() {
+    const view = subtitlesView();
+    return subsWanted && !(view.ready && !view.has);
+  }
+
   function rememberSubtitles(on) {
     subsWanted = Boolean(on);
     try {
@@ -951,7 +958,7 @@
     if (event.data.type !== "TRADUCTOR_CAPTIONS_CAPTURED") {
       return;
     }
-    const { videoId, lang, cues } = event.data;
+    const { videoId, lang, translated, cues } = event.data;
     if (!videoId || !Array.isArray(cues) || cues.length === 0) {
       return;
     }
@@ -963,7 +970,7 @@
       chrome.runtime.sendMessage(
         {
           type: "traductor_yt_captions",
-          payload: { video_id: String(videoId), lang: String(lang || "en"), cues }
+          payload: { video_id: String(videoId), lang: String(lang || "en"), translated: Boolean(translated), cues }
         },
         () => {
           try {
@@ -2665,6 +2672,7 @@
         dub_direction: facts.known ? dubDirection(facts, choice.target) : "",
         dub_from: choice.audio === "ours" ? choice.dubFrom : 0,
         mutes_tab: !tabMuteFailed, // this tab silences the video's own sound itself when told to
+        subtitles_on: subtitlesToRead(), // our voice says what they say
         volume: playerVolume(video), // our voice is as loud as the player's volume bar says
         video_lang: facts.videoLang,
         audio_track_name: youtubeTrack ? youtubeTrack.name : ""
@@ -2719,7 +2727,8 @@
         };
 
         if (data.need_captions && data.need_captions.video_id) {
-          const capKey = `${data.need_captions.video_id}:${data.need_captions.lang || "en"}`;
+          const shown = data.need_captions.shown === true;
+          const capKey = `${data.need_captions.video_id}:${data.need_captions.lang || "en"}:${shown}`;
           const nowMs = Date.now();
           if (capKey !== lastTriggeredCaptionKey || nowMs - lastTriggeredCaptionAt > 1600) {
             lastTriggeredCaptionKey = capKey;
@@ -2728,7 +2737,8 @@
               {
                 type: "TRADUCTOR_TRIGGER_CAPTIONS",
                 videoId: String(data.need_captions.video_id),
-                lang: String(data.need_captions.lang || "en")
+                lang: String(data.need_captions.lang || "en"),
+                shown // the subtitles as they are read, not the captions of the video's language
               },
               "*"
             );

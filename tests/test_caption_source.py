@@ -19,12 +19,16 @@ SNIFFER = ROOT / "youtube_speed_bridge" / "caption_sniffer.js"
 
 CHECKS = [
     "a_translation_is_not_passed_off_as_captions_in_that_language",
+    "the_translation_shown_is_told_as_what_is_read",
+    "what_is_read_is_told_again_when_the_app_asks",
     "the_source_is_fetched_when_the_app_asks_for_it",
     "the_source_reaches_the_app_in_its_own_language",
     "the_source_is_fetched_once",
     "captions_shown_untranslated_are_the_source",
+    "a_track_in_spanish_is_what_is_read_too",
     "nothing_is_fetched_for_captions_youtube_never_asked_for",
     "a_translation_into_the_language_is_not_fetched_as_its_source",
+    "subtitles_loaded_before_the_extension_are_read_too",
 ]
 
 

@@ -86,6 +86,37 @@ const englishOnly = () => [caption("en", true)];
   check("spanish_subtitles_already_showing_are_left_alone", already.player.shownCalls.length === 0 && already.player.toggles === 0);
 })();
 
+(function whatTheAppIsTold() {
+  const ticks = (s) => s.env.sent.filter((m) => m.type === "traductor_yt_sync").map((m) => m.payload);
+  const last = (s) => ticks(s)[ticks(s).length - 1];
+  const on = open({ captions: englishOnly() });
+  on.run(3000);
+  check("the_app_is_told_that_there_are_subtitles_to_read", last(on).subtitles_on === true, JSON.stringify(last(on).subtitles_on));
+  const off = open({ captions: englishOnly() }, { storage: { [SUBS_KEY]: "0" } });
+  off.run(3000);
+  check("the_app_is_told_that_they_are_off", last(off).subtitles_on === false, JSON.stringify(last(off).subtitles_on));
+  const none = open({ captions: [] });
+  none.run(3000);
+  check("the_app_is_told_that_there_are_none", last(none).subtitles_on === false, JSON.stringify(last(none).subtitles_on));
+
+  const cues = [{ start_sec: 0, end_sec: 2, text: "Hola" }];
+  const vid = String(last(on).url).split("v=")[1].slice(0, 11);
+  on.env.win.postMessage({ type: "TRADUCTOR_CAPTIONS_CAPTURED", videoId: vid, lang: "es", translated: true, cues }, "*");
+  const told = on.env.sent.filter((m) => m.type === "traductor_yt_captions").map((m) => m.payload);
+  check("the_subtitles_read_reach_the_app_as_a_translation",
+    told.length === 1 && told[0].lang === "es" && told[0].translated === true && told[0].cues[0].text === "Hola",
+    JSON.stringify(told));
+
+  const asked = [];
+  on.env.win.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "TRADUCTOR_TRIGGER_CAPTIONS") asked.push(e.data);
+  });
+  on.env.state.reply = Object.assign({}, on.env.state.reply, { need_captions: { video_id: vid, lang: "es", shown: true } });
+  on.run(1000);
+  check("the_page_is_asked_for_the_subtitles_it_shows",
+    asked.length === 1 && asked[0].shown === true && asked[0].lang === "es" && asked[0].videoId === vid, JSON.stringify(asked));
+})();
+
 (function translatedByYoutube() {
   const s = open({ audio: AUDIO.single(), captions: englishOnly() });
   s.run(4000);

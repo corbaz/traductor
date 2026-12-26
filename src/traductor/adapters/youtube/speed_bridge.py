@@ -139,7 +139,11 @@ class YoutubeSpeedBridgeServer:
         self._claim_wall: float = 0.0  # when the viewer last acted in the tab followed
         self._last_ext_version: str = ""
         self._browser_captions: dict[tuple[str, str], list[RawSubtitleCue]] = {}
-        self._caption_request: tuple[str, str] | None = None
+        # What the viewer reads: YouTube's subtitles in a language, its translations included.
+        self._shown_subtitles: dict[tuple[str, str], list[RawSubtitleCue]] = {}
+        self._subtitles_on = False
+        # What the tab is asked for: a video, a language, and whether as it is shown there.
+        self._caption_request: tuple[str, str, bool] | None = None
 
         self._last_tick_wall = 0.0
         self._last_url = ""
@@ -454,6 +458,26 @@ class YoutubeSpeedBridgeServer:
                 source_url=self._last_url or None,
             )
 
+    @property
+    def subtitles_on(self) -> bool:
+        """Whether the viewer reads subtitles on the video, or is about to."""
+        with self._lock:
+            return self._subtitles_on
+
+    def shown_subtitles(self, video_id: str, lang: str = "es") -> list[RawSubtitleCue] | None:
+        """The subtitles in a language the viewer reads, or has read, on a video."""
+        with self._lock:
+            return self._shown_subtitles.get((video_id, lang))
+
+    def request_shown_subtitles(
+        self,
+        video_id: str,
+        lang: str = "es",
+        timeout_sec: float = 4.0,
+    ) -> list[RawSubtitleCue] | None:
+        """The same, waiting for YouTube to load them: a page just opened has not shown any yet."""
+        return self._ask_the_tab(self._shown_subtitles, video_id, lang, True, timeout_sec)
+
     def get_cached_browser_captions(
         self,
         video_id: str,
@@ -472,31 +496,42 @@ class YoutubeSpeedBridgeServer:
     ) -> list[RawSubtitleCue] | None:
         """Ask the active logged-in YouTube tab to push authenticated captions via POST /captions."""
         norm_lang = "es" if str(lang).lower().startswith("es") else "en"
-        key = (video_id, norm_lang)
+        found = self._ask_the_tab(self._browser_captions, video_id, norm_lang, False, timeout_sec)
+        return list(found) if found else None
+
+    def _ask_the_tab(
+        self,
+        kept: dict[tuple[str, str], list[RawSubtitleCue]],
+        video_id: str,
+        lang: str,
+        shown: bool,
+        timeout_sec: float,
+    ) -> list[RawSubtitleCue] | None:
+        key = (video_id, lang)
+        request = (video_id, lang, shown)
         with self._caption_cond:
-            cached = self._browser_captions.get(key)
-            if cached:
-                return list(cached)
+            if kept.get(key):
+                return kept[key]
             if (time.monotonic() - self._last_tick_wall) > _CONNECTION_TTL_SEC:
                 return None
-            self._caption_request = key
+            self._caption_request = request
             deadline = time.monotonic() + max(0.2, float(timeout_sec))
-            while key not in self._browser_captions:
+            while key not in kept:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
                 self._caption_cond.wait(timeout=min(0.15, remaining))
-            if self._caption_request == key:
+            if self._caption_request == request:
                 self._caption_request = None
-            cached = self._browser_captions.get(key)
-            return list(cached) if cached else None
+            return kept.get(key)
 
     def _handle_captions_upload(self, data: dict[str, object]) -> int:
         video_id = str(data.get("video_id") or "").strip()
         raw_lang = str(data.get("lang") or "en").strip().lower()
-        norm_lang = "es" if raw_lang.startswith("es") else "en"
+        translated = data.get("translated") is True
+        norm_lang = raw_lang.split("-")[0]
         raw_cues = data.get("cues")
-        if not video_id or not isinstance(raw_cues, list):
+        if not video_id or norm_lang not in ("es", "en") or not isinstance(raw_cues, list):
             return 0
         parsed: list[RawSubtitleCue] = []
         for item in raw_cues:
@@ -512,12 +547,11 @@ class YoutubeSpeedBridgeServer:
         key = (video_id, norm_lang)
         with self._caption_cond:
             if parsed:
-                if len(self._browser_captions) >= 32:
-                    oldest_key = next(iter(self._browser_captions))
-                    self._browser_captions.pop(oldest_key, None)
-                self._browser_captions[key] = parsed
-            if self._caption_request == key:
-                self._caption_request = None
+                # A translation is only what is read; the captions themselves can be both.
+                for kept in (self._shown_subtitles,) if translated else (self._shown_subtitles, self._browser_captions):
+                    if key not in kept and len(kept) >= 32:
+                        kept.pop(next(iter(kept)))
+                    kept[key] = parsed
             self._caption_cond.notify_all()
         return len(parsed)
 
@@ -642,6 +676,7 @@ class YoutubeSpeedBridgeServer:
                 self._active_tab_priority = 4 if (claimed and is_foreground) else incoming_priority
                 self._active_tab_wall = now
             self._tab_can_mute = bool(data.get("mutes_tab"))
+            self._subtitles_on = data.get("subtitles_on") is True
             volume = data.get("volume")
             if isinstance(volume, (int, float)) and not isinstance(volume, bool) and math.isfinite(volume):
                 self._voice_volume = min(1.0, max(0.0, float(volume)))
@@ -715,11 +750,13 @@ class YoutubeSpeedBridgeServer:
             self._pending_action = "none"
             seek_to = self._pending_seek_sec
             self._pending_seek_sec = None
-            need_cap: dict[str, str] | None = None
+            need_cap: dict[str, object] | None = None
             if self._caption_request is not None:
-                req_vid, req_lang = self._caption_request
+                req_vid, req_lang, req_shown = self._caption_request
                 if new_vid is None or req_vid == new_vid:
                     need_cap = {"video_id": req_vid, "lang": req_lang}
+                    if req_shown:
+                        need_cap["shown"] = True
 
             reply = {
                 "app_version": APP_VERSION,
