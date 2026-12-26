@@ -457,7 +457,8 @@ class TraductorTrayApp:
         ext_ver = self._speed_bridge.last_ext_version
         if bridge_ok and ext_ver and ext_ver < APP_VERSION:
             bridge_ok = False
-            bridge_msg = f"Outdated (v{ext_ver} vs v{APP_VERSION}) — click Reload ↻ in chrome://extensions"
+            # It reloads itself for a newer app: one that stays behind is not the one in the app's folder.
+            bridge_msg = f"Outdated (v{ext_ver} vs v{APP_VERSION}) — added from another folder: connect it again"
         elif bridge_ok:
             ver_tag = f"v{ext_ver}" if ext_ver else f"{int(round(self._speed_bridge.last_reported_rate * 100))}% speed"
             bridge_msg = f"Connected ({ver_tag})"
@@ -1437,6 +1438,10 @@ class TraductorTrayApp:
         self._window.update_status(cur, message)
         if cur == SessionStatus.PREPARING and self._floating_subtitles_wanted():
             self._subtitle_overlay.show_preparing_state(f"EN: {message}")
+
+    def tell_a_problem(self, message: str) -> None:
+        """Show something that went wrong and keeps nothing from working."""
+        self._window.show_error(message)
 
     def _on_error_ui(self, message: str) -> None:
         self._window.update_status(SessionStatus.ERROR, "Something failed — see the error details below")

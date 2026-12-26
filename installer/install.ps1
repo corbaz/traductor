@@ -104,7 +104,7 @@ if ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -LiteralPath $Insta
 if ($Update) {
     $env:TRADUCTOR_UPDATE = '1'  # for the setup: it waits for no key
     [Console]::OutputEncoding = [Text.Encoding]::UTF8  # what is said here goes to a file
-    Show-UpdatingWindow
+    Show-UpdatingWindow (Get-Version $InstallDir) (Get-Version (Split-Path $PSScriptRoot))
 }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('traductor-install-' + [guid]::NewGuid().ToString('N'))

@@ -33,6 +33,7 @@ def _terminate_stale_windows_traductor_processes() -> None:
             ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
             text=True,
             timeout=5.0,
+            creationflags=0x08000000,  # CREATE_NO_WINDOW: "Hidden" alone shows a console for an instant
         ).strip()
         if not raw:
             return

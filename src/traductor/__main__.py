@@ -15,6 +15,7 @@ from traductor.application.headset_matcher import (
     match_headset_profiles,
 )
 from traductor.application.model_manager import LocalModelManager
+from traductor.application.self_update import Search, installed_folder, why_it_failed
 from traductor.application.single_instance import ensure_single_traductor_instance
 
 
@@ -97,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         default="es_ES-davefx-medium",
         help="Local Piper TTS Spanish voice ID (default: es_ES-davefx-medium).",
     )
+    # Said by the installer when it opens this version again (see installer/install.ps1).
+    parser.add_argument("--update-failed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not trust_the_computers_certificates():
         print(
@@ -105,7 +108,10 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    search = None
     if not args.doctor and not args.preload_models:
+        if installed_folder() is not None and not args.update_failed:
+            search = Search()  # meanwhile Traductor goes on opening
         # Shut down any older running Traductor tray instances so port 18765 & audio routing stay clean
         ensure_single_traductor_instance()
 
@@ -138,13 +144,22 @@ def main(argv: list[str] | None = None) -> int:
     from traductor.ui.icons import build_app_icon
     from traductor.ui.macos_dock import leave_the_dock_to_the_app
     from traductor.ui.tray_app import TraductorTrayApp
+    from traductor.ui.update_window import LOG, could_not_update, update_before_opening
 
     with leave_the_dock_to_the_app():
         qt_app = TraductorApplication(sys.argv)
     qt_app.setApplicationName("Traductor")
     qt_app.setWindowIcon(build_app_icon())
+    problem = could_not_update(why_it_failed(LOG)) if args.update_failed else ""
+    if search is not None:
+        update = update_before_opening(qt_app, search.result())
+        if update.ends_here:
+            return 0
+        problem = update.problem
     controller = TraductorTrayApp(qt_app, show_panel_on_start=not args.minimized)
     qt_app.when_asked_to_quit(controller.close_everything)
+    if problem:
+        controller.tell_a_problem(problem)
     _listening = listen_to_signals(quit=controller.quit_application, show=controller.show_control_panel)
     return int(qt_app.exec())
 
